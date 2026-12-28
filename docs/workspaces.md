@@ -16,7 +16,7 @@ Workspace and connection identities survive renames. Removing a workspace preser
 
 ## Configure without an interface
 
-On Linux and macOS, use `$XDG_CONFIG_HOME/rednib`, falling back to `~/.config/rednib`. Support `--config <path>` for an explicit configuration file. Use TOML for settings and Markdown for criteria and profiles.
+On Linux and macOS, use `$XDG_CONFIG_HOME/rednib`, falling back to `~/.config/rednib`. Support `--config <path>` for an explicit configuration file. A single `config.toml` can define all settings. Includes, separate files and directories are optional. The following layout illustrates a split configuration:
 
 ```text
 config.toml
@@ -55,6 +55,8 @@ Bind each connection to a credential source and expected account. Support existi
 
 Delegate AI authentication to installed agents through supported interfaces. Discover their availability, authentication status and models. If an agent is absent, explain why it is unavailable and keep manual review working.
 
-Reload external edits after validation. Report invalid edits and retain the last valid configuration. Block new agent runs if the applicable policy cannot be validated. Capture effective criteria and model settings when a run starts, excluding secrets. Ordinary preference changes affect subsequent runs. If policy tightens, prevent further prohibited activity and cancel affected runs where supported.
+Resolve installed skills by name and read selected `SKILL.md` directories and external Markdown criteria in place. Use the installed agent's configuration for capabilities and permissions. RedNib can narrow existing permissions. Never rewrite the agent's settings. Keep discovery results in memory only and revalidate at launch. Reuse compatible trust decisions. For version-specific approvals, remember only the source, approved content identifier and scope.
 
-Provide `rednib config validate`, `rednib config show --effective` and `rednib doctor` for validation, resolved preferences and integration diagnostics. Redact secrets from all output.
+Reload external edits after validation. Report invalid edits and retain the last valid preferences for the interface. When each agent starts, including after queueing, resolve current dotfiles, trusted instructions, skills and permissions. If required inputs are missing, invalid or no longer authorized, report the blocker instead of using stale values. Ordinary edits affect subsequent launches. If restrictions tighten, prevent further prohibited activity and cancel affected runs where supported.
+
+Provide `rednib config validate`, `rednib config show --effective` and `rednib doctor` for validation, resolved preferences and integration diagnostics. Show the current source of each effective value where available. Redact secrets from all output.

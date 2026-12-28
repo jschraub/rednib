@@ -39,7 +39,11 @@ Track explicit file and hunk markers. Derive partial progress and changed-line c
 
 Use the [batch workflow](inbox.md#start-agent-reviews-from-the-inbox). Default to three concurrent runs globally, with configurable workspace and agent caps. Show real activity, execution logs and reported usage. Allow queue pause and reorder, individual or batch cancellation, retry and opening results as they arrive without disrupting other tabs.
 
-Each run retains its revision, agent, model, effective criteria, context, status, conversation and findings. Combine compatible scopes: the whole change, files, hunks, lines, pending questions, changes since a human or agent review, prior feedback, conversations or findings. Run saved questions together or with a broader review.
+The reviewer owns every review. Agent findings are advice. Preserve the reviewer's questions, the reviewed revision, conversation, findings and status for review and recovery. Do not build a historical audit trail of resolved settings, skill versions, instructions or supplied context. Keep those details out of diagnostic logs.
+
+Queue the reviewer's intent, including scope and explicit selections. Resolve defaults and external references [at launch](workspaces.md#authenticate-and-handle-failures). If a reviewer updates a trusted skill after six of ten reviews have started, the remaining four use the updated skill. Keep each review pinned to its selected code revision.
+
+Combine compatible scopes: the whole change, files, hunks, lines, pending questions, changes since a human or agent review, prior feedback, conversations or findings. Run saved questions together or with a broader review.
 
 Preview context before execution. Default to title, description, diff, relevant source, criteria and directed questions. Require selection for existing discussions, private notes, unpublished comments, earlier findings, linked issues and documents. Allow independent reviews without prior findings and informed reviews with selected findings. Apply local workspace restrictions throughout.
 
@@ -61,13 +65,13 @@ Agents can finish on their pinned revisions. Show uncovered changes and offer ca
 
 ## Save and recover work
 
-Store session state in SQLite separately from portable configuration and disposable caches. Save completed actions transactionally. Autosave unfinished text after about 500 ms of inactivity and flush on file, tab or workspace switches and normal exit. Include summary drafts, annotations, editor text, progress, navigation, run settings, conversations and dispositions. Cache removal must never destroy unpublished work.
+Store session state in SQLite separately from portable configuration and disposable caches. Save completed actions transactionally. Autosave unfinished text after about 500 ms of inactivity and flush on file, tab or workspace switches and normal exit. Include summary drafts, annotations, editor text, progress, navigation, pending reviewer selections, conversations and dispositions. Cache removal must never destroy unpublished work.
 
 On persistence failure, retain unsaved edits in memory, warn persistently, block destructive actions and offer retry, copy or export. Report success only after saving. After a crash, restore recoverable work automatically and identify interruptions. Recent keystrokes since the last successful save can be lost.
 
 Allow parallel instances across workspaces and changes. Each session has one writer and additional read-only viewers. Explicit takeover must prevent stale writes from the previous owner.
 
-On exit with active runs, offer to wait, cancel and exit, or return. Persist queued work and interrupted runs. Label partial results incomplete and retain findings, conversation, instructions, metadata and revision. Offer inspection, supported resume, restart as a new run or discard. Confirm before restarting interrupted work.
+On exit with active runs, offer to wait, cancel and exit, or return. Persist queued work and interrupted runs. Label partial results incomplete and retain findings, conversation, reviewer questions, revision and the minimum state needed for recovery. Offer inspection, supported resume, restart as a new run or discard. Confirm before restarting interrupted work.
 
 Immediately before publication, revalidate the comparison. Reconcile stale revisions and repair or explicitly exclude uncertain public anchors. Record each operation as pending, confirmed or uncertain. After interruption, check the host before offering a retry. A timeout leaves the outcome unknown. Never publish automatically on reconnect. If feedback was submitted elsewhere, compare it with local drafts, flag possible overlap and offer to continue or complete locally. Preserve drafts until the reviewer decides.
 
