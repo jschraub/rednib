@@ -35,7 +35,7 @@ workspaces/<name>/
 
 Optional `.local.toml` files override preferences at their corresponding scope, such as executable paths and cache locations. Keep machine overrides, credentials, caches and unpublished review data out of shared dotfiles. Respect read-only configuration. Preserve comments, formatting and key order when editing TOML.
 
-When no configuration exists, offer guided setup or import. Guide the reviewer through creating a default workspace, connecting accounts, choosing repositories and inbox rules, discovering optional agents, and choosing review defaults. Support `rednib init --defaults` for noninteractive setup. Existing configuration skips onboarding.
+When no configuration exists, offer setup or import. Create the default workspace automatically. The reviewer connects an account, chooses repositories and enters the inbox. Apply the default inbox and review settings and discover optional agents without requiring setup. Offer customization later. Support `rednib init --defaults` for noninteractive setup. Existing configuration skips onboarding.
 
 ## Resolve preferences and enforce policy
 
