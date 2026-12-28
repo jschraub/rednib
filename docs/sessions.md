@@ -49,7 +49,7 @@ Combine compatible scopes: the whole change, files, hunks, lines, pending questi
 
 Preview context before execution. Default to title, description, diff, relevant source, criteria and directed questions. Require selection for existing discussions, private notes, unpublished comments, earlier findings, linked issues and documents. Allow independent reviews without prior findings and informed reviews with selected findings. Apply local workspace restrictions throughout.
 
-Record severity, category, explanation, evidence, source references, agent-reported confidence and a suggested comment where available. Support general and finding-specific follow-ups with navigable references. Group suspected duplicates conservatively and retain each source. Let reviewers accept or edit into a draft, dismiss, flag a false positive, investigate, ask follow-ups, convert to a note, link duplicates or confirm resolution. Allow reversal before publication.
+Use [Accept, Dismiss and Investigate](findings.md#work-through-findings) to assess findings. By default, accepting a concern requests wording and keeps the current finding in focus. Only the reviewer can add suggested wording to the submission.
 
 Offer an editable summary from explicitly selected material. Surface outstanding findings, pending questions and running agents in preview. They do not block publication by default. Only an explicit local requirement can make agent review mandatory.
 

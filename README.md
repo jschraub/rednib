@@ -8,6 +8,14 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
-RedNib is in design. Follow the [Wayfinder map](https://github.com/jschraub/rednib/issues/1) for open decisions. See the [workspace specification](docs/workspaces.md), [review inbox](docs/inbox.md), [review sessions](docs/sessions.md), [repository access](docs/repositories.md), [agent permissions](docs/agents.md) and [glossary](GLOSSARY.md).
+RedNib is in design. Follow the [Wayfinder map](https://github.com/jschraub/rednib/issues/1) for open decisions.
+
+- [Workspaces and defaults](docs/workspaces.md)
+- [Review inbox](docs/inbox.md)
+- [Review sessions](docs/sessions.md)
+- [Repository access](docs/repositories.md)
+- [Agent permissions](docs/agents.md)
+- [Review criteria and findings](docs/findings.md)
+- [Glossary](GLOSSARY.md)
 
 Licensed under the [MIT License](LICENSE).

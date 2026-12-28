@@ -26,7 +26,31 @@ A reviewer's explicit selection of content to download and retain for use withou
 Limits the reviewer configures locally for a workspace, including which agents, providers and models may receive code. A repository can tighten these limits.
 
 **Review profile**:
-A named, reusable set of review criteria that a reviewer can select for a proposed change.
+A named, reusable combination of review settings, criteria and skills.
+
+**Review depth**:
+How extensively the agent investigates a change.
+
+**Review focus**:
+The concerns the reviewer wants investigated, such as correctness or testing.
+
+**Finding scope**:
+How closely a reported concern must relate to the proposed change.
+
+**Reporting selectivity**:
+How significant a concern must be for the agent to report it.
+
+**Review brief**:
+The reviewer's private instructions for a particular proposed change, separate from the author's description and the public review summary.
+
+**Writing style**:
+Reusable guidance for expressing feedback in the reviewer's voice. It can differ between inline comments and review summaries.
+
+**Review agent**:
+The agent role that investigates code and returns answers, findings and evidence to the human reviewer.
+
+**Writing agent**:
+The agent role that turns selected evidence and reviewer input into proposed wording while preserving technical meaning. The reviewer decides what to include in the review.
 
 **Execution mode**:
 How RedNib limits agent access during a review. Managed restricts the agent to approved review capabilities. Native, planned for a later release, delegates permissions to the installed agent.
@@ -89,7 +113,13 @@ An annotation directing an agent to investigate a question or check specific cod
 An annotation for the reviewer alone. The reviewer can explicitly copy or convert it to an AI instruction or draft review comment.
 
 **Agent run**:
-One AI investigation within a review session, with its own instructions, model, status and findings. Runs can overlap across proposed changes.
+One execution of an agent within a review session. A run can address several investigations. Runs can overlap across proposed changes.
+
+**Investigation**:
+A reviewer-directed inquiry about a proposed change. It can span several runs, follow-up questions and revisions.
+
+**Answer**:
+An agent's response to a particular investigation. It can explain the behavior without raising a finding.
 
 **Local completion**:
 Finishing a review session without publishing feedback. Any outstanding review request on the host remains open.
@@ -102,3 +132,15 @@ Instructions the reviewer gives an agent about what to check. They can apply acr
 
 **Finding**:
 An observation from an agent for the reviewer to evaluate. The reviewer decides whether to turn it into a comment.
+
+**Disposition**:
+The reviewer's decision about a finding. Accepting a concern leaves the wording and publication of feedback up to the reviewer.
+
+**Severity**:
+The potential impact of a concern if it is correct.
+
+**Confidence**:
+The agent's assessment of how strongly the available evidence supports a finding.
+
+**Blocking concern**:
+A concern the human reviewer wants addressed before approval. The reviewer makes this judgment independently of severity and confidence.

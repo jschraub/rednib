@@ -1,0 +1,72 @@
+# Review criteria and findings
+
+[Decision history](https://github.com/jschraub/rednib/issues/10) · [Review sessions](sessions.md) · [Agent permissions](agents.md)
+
+## Choose what to review
+
+Start a review with configured defaults in one action. Offer a detailed preview of the effective criteria, scope, pending questions and context before launch. Preserve [batch confirmation and eligibility checks](inbox.md#start-agent-reviews-from-the-inbox).
+
+Profiles combine four independent choices. For example, investigate thoroughly but report only significant concerns.
+
+| Choice | Options |
+| --- | --- |
+| Depth | Quick, Standard, Thorough |
+| Focus | Correctness, maintainability, architecture, error handling, performance, security, testing, documentation, requirements |
+| Finding scope | Changed lines, change-related (default), broader context |
+| Reporting selectivity | Critical only, Significant, Balanced (default), Detailed, Exhaustive |
+
+The default Standard review covers correctness, maintainability, error handling and testing. Quick sanity check combines Quick depth with Significant reporting on correctness and error handling. Comprehensive review uses Thorough depth and Detailed reporting across applicable areas. Offer focused presets for architecture, performance, security, test coverage, documentation and requirements. Positive observations are off by default. When enabled, keep specific, evidence-backed praise separate.
+
+Ship built-ins without generating files. Allow extension, replacement and duplication. Reset one or all built-ins by removing overrides while preserving custom profiles. Reference existing Markdown and installed skills [at launch](workspaces.md#authenticate-and-handle-failures). Instructions about writing code cannot authorize tool execution.
+
+Combine built-in, global, workspace, repository, selected profile, change-specific and line-specific guidance in that order. Prefer more specific optional guidance when a conflict is clear. Show sources so the reviewer can resolve ambiguous instructions. Preserve mandatory criteria and permissions. Allow repositories to replace optional defaults. Simple path rules can add profiles. A migration can trigger database criteria that also apply to related Rust callers.
+
+Keep the editable review brief separate from the author's description, line questions and public summary. Default new guidance to this session. Allow one-run instructions or explicit promotion to the change, repository, workspace or global settings.
+
+## Investigate a question
+
+Accept questions, hypotheses and instructions in ordinary language. Include the pinned selection, surrounding context and relevant diff. Support multiple references across files and explicitly selected conversations. Offer **Ask now** and **Save for later** in the same editor. Let reviewers edit, reorder, remove and run pending questions individually or together. Include them by default in full reviews with individual opt-outs.
+
+During a run, offer a separate investigation, queued follow-up or deferral. Add instructions to the running review only when supported and acknowledged. Preserve unanswered questions. Filter investigations by status, file, agent and revision.
+
+Track each answer independently of run success. An agent can confirm or disprove a concern, explain behavior, answer partially, report inconclusive evidence or identify a blocker. Distinguish these from execution failure. An answer can produce zero or more findings.
+
+Preserve conversation context for follow-ups. Default second opinions to independent assessment. Offer editable prompts to challenge a claim, find contradictory evidence, check callers or tests, compare prior behavior or verify requirements. Open validated references at the pinned revision and preserve navigation history. Flag unverifiable locations. When code changes, retain the old answer and offer explicit reassessment. Turn selected answers into findings, notes, comments or summary material.
+
+## Present evidence
+
+By default report concerns introduced or worsened by the change, assumptions it invalidates and necessary changes it omits. Explain the triggering conditions, practical consequence, supporting references and possible remedy. Label speculation. Record:
+
+- Severity: Critical, High, Medium, Low or Informational.
+- Agent-reported confidence: High, Medium, Low or Unknown. Only the reviewer decides whether an issue blocks approval.
+- One primary category and optional tags. Support custom categories alongside the focus areas, concurrency, data integrity, compatibility, accessibility, conventions and Other.
+
+Offer inline indicators, a collapsible panel and compact or full-screen views. Show concise summaries with expandable evidence. Group by severity by default and navigate in source order within a file. Remember grouping, ordering and expansion preferences. Show findings as they arrive, on completion or only on explicit reveal, according to reviewer preference.
+
+Group likely duplicates conservatively using locations, categories and evidence. Preserve each original. Allow splitting, confirming, selecting evidence and combining feedback. Surface conflicting conclusions where identifiable and allow manual flags. Compare evidence without voting. Keep usable results of interrupted runs clearly labeled. Distinguish no actionable findings from incomplete review. Show limitations, reliable coverage counts and reported omissions. Offer optional severity and count limits with no default hard cap.
+
+## Work through findings
+
+Show **Needs review**, **Investigating** and **Handled**. Keep the detailed dispositions available as filters. A finding's disposition and the state of any proposed wording are independent.
+
+| Primary action | Default behavior |
+| --- | --- |
+| Accept | Agree with the concern and request wording. Stay on this finding. |
+| Dismiss | Move to Handled without requiring a reason. |
+| Investigate | Keep the concern open for follow-up. |
+
+Offer secondary actions through **More** and direct shortcuts: write manually, include in summary, accept without comment, save a private note, mark blocking, flag false positive, link duplicate, mark addressed, seek a second opinion or add guidance. Saving a note is independent of disposition.
+
+Support skip, previous, undo and reopen. Allow dismissal for an occurrence, session or change. Surface earlier decisions on likely repeats and offer reassessment when relevant code changes. Broader suppression requires explicit edits to review criteria. If reversing a decision affects an edited draft, offer to keep it independently, convert it to a note or remove it. Published comments require a separate host action.
+
+## Review proposed wording
+
+The writer receives selected evidence, location, reviewer intent and writing guidance only. Give it no independent repository, shell, network lookup or publication tools. The review and writing roles can use the same agent and model or separate approved choices.
+
+Default to generating wording on acceptance. Support manual invocation and optional generation on review completion. Generation runs in the background. Keep focus on the current finding unless the reviewer moves or enables automatic advancement. Show progress without stealing focus or overwriting later edits. Let reviewers work through all findings first and then inspect wording together.
+
+Show the suggestion alongside the evidence and any original text. Support editing, rewriting, changing style and rejection. Preserve meaning, uncertainty, severity and intent. Avoid invented claims, demands or redundant references. Route unresolved technical questions back to investigation. Use separate instructions for summaries and inline feedback. Default to concise, constructive writing. Provide resettable Direct, Collaborative, Question-led, Explanatory and Mentoring styles and references to external styles at global, workspace, repository or review level.
+
+Offer overlap detection with manual drafts. Keep the reviewer's text unless they choose to enrich, combine or replace it. Support bulk dispositions, reassessment, notes and drafting. Combine findings into one comment only on request. Require individual approval of generated wording to add it to the review. Approve suggested code replacements separately.
+
+Keep readiness advisory: summarize progress, unanswered questions, unresolved concerns and pending wording. Late findings notify the reviewer without changing a prepared submission. Only the reviewer authorizes publication.
