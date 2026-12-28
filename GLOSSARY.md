@@ -127,6 +127,12 @@ Finishing a review session without publishing feedback. Any outstanding review r
 **Published review**:
 Feedback the reviewer has submitted to GitHub or GitLab. Anyone with access can read it on the proposed change from another machine.
 
+**Publication receipt**:
+A local link between an item of feedback and its confirmed counterpart on the host. It records the provider ID, URL and publication time where available.
+
+**Prepared submission**:
+The feedback and verdict a reviewer has selected for a particular account, proposed change and comparison. The reviewer confirms this selection before publication.
+
 **Review criteria**:
 Instructions the reviewer gives an agent about what to check. They can apply across reviews or to a single proposed change.
 

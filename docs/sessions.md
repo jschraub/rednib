@@ -10,7 +10,7 @@ Opening an unfinished review restores the file, selection, scroll position, layo
 
 From an in-progress session, enter **Ready to submit** to preview feedback. **Mark all reviewed and submit** marks all files and hunks in the pinned review and enters this preview at any time. Preserve annotations and show outstanding work separately from the public payload. Only explicit confirmation starts submission.
 
-- Successful publication ends the session. A later review links back to this one.
+- A fully confirmed [review submission](submission.md) ends the session. Posting an individual comment or reply immediately leaves the session open. A later review links back to this one.
 - Completing locally retains the reviewed revision and history. It leaves the host request outstanding.
 - Discarding moves the session to recoverable discarded work. Permanent local deletion requires confirmation. Neither action changes host content.
 - If a change closes or merges, retain unfinished work in history. Allow export, local completion and discard. Disable invalid remote actions. Offer to resume against the current revision if reopened.

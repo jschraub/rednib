@@ -17,6 +17,7 @@ RedNib is in design. Follow the [Wayfinder map](https://github.com/jschraub/redn
 - [Repository access](docs/repositories.md)
 - [Agent permissions](docs/agents.md)
 - [Review criteria and findings](docs/findings.md)
+- [Review submission and recovery](docs/submission.md)
 - [Glossary](GLOSSARY.md)
 
 Licensed under the [MIT License](LICENSE).

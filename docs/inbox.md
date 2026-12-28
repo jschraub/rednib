@@ -26,7 +26,7 @@ Track review progress separately from attention reasons. A review can be in prog
 | Explicit start, draft comment, AI-directed instruction, agent run or marking a file reviewed | Start or resume an in-progress review. |
 | Approval submitted | Move to Reviewed and clear the completed request from attention. |
 | Changes requested | Move to Waiting. |
-| Comment-only review submitted | Let the reviewer choose Waiting or Reviewed. |
+| Comment-only review submitted | Move to Reviewed by default, or Waiting if the reviewer selected **I'm waiting for a response**. |
 | New commits after review | By default, return to attention. Show commits, files and line changes since the reviewed revision. |
 | Direct reply, mention or reopened conversation involving the reviewer | Return to attention by default. Distinguish other thread participation, resolutions and general discussion. |
 | Merge or closure | Retain in searchable history. |
