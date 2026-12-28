@@ -5,7 +5,13 @@ RedNib lets reviewers inspect proposed changes, ask an agent for feedback, and s
 ## Language
 
 **Workspace**:
-A named collection of repositories with its own credentials, review criteria, and permitted agents. A reviewer can keep work and personal reviews in separate workspaces.
+A named collection of connections and repositories with its own review policies and local review sessions. The same repository can belong to multiple workspaces independently.
+
+**Connection**:
+A workspace's authenticated relationship with one account on a repository provider. A workspace can have multiple connections to the same provider.
+
+**Active workspace**:
+The workspace currently displayed to the reviewer. A running review stays with the workspace where it started.
 
 **Proposed change**:
 A GitHub pull request or GitLab merge request submitted for review.
