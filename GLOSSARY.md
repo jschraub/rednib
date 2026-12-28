@@ -13,6 +13,15 @@ A workspace's authenticated relationship with one account on a repository provid
 **Active workspace**:
 The workspace currently displayed to the reviewer. A running review stays with the workspace where it started.
 
+**Managed repository cache**:
+RedNib's local collection of Git objects for one repository in one workspace. Reviews share the cache independently of the developer's own clone.
+
+**Managed worktree**:
+A disposable checkout of a pinned revision that RedNib maintains for tools requiring files on disk.
+
+**Offline preparation**:
+A reviewer's explicit selection of content to download and retain for use without a connection.
+
 **Workspace policy**:
 Limits the reviewer configures locally for a workspace, including which agents, providers and models may receive code. A repository can tighten these limits.
 
