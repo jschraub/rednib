@@ -37,7 +37,9 @@ Track explicit file and hunk markers. Derive partial progress and changed-line c
 
 ## Run investigations in parallel
 
-Use the [batch workflow](inbox.md#start-agent-reviews-from-the-inbox). Default to three concurrent runs globally, with configurable workspace and agent caps. Show real activity, execution logs and reported usage. Allow queue pause and reorder, individual or batch cancellation, retry and opening results as they arrive without disrupting other tabs.
+Use the [batch workflow](inbox.md#start-agent-reviews-from-the-inbox). Default to three concurrent runs globally, with configurable workspace and agent caps. Show a compact status by default. Reveal reported activity, tool calls and usage on demand. Keep detailed activity transient. Allow queue pause and reorder, individual or batch cancellation, retry and opening results as they arrive without disrupting other tabs.
+
+Follow the [agent permissions and retry rules](agents.md). Preserve partial results and distinguish failed attempts from requests whose outcome is still unknown.
 
 The reviewer owns every review. Agent findings are advice. Preserve the reviewer's questions, the reviewed revision, conversation, findings and status for review and recovery. Do not build a historical audit trail of resolved settings, skill versions, instructions or supplied context. Keep those details out of diagnostic logs.
 

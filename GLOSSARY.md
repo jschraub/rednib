@@ -28,8 +28,8 @@ Limits the reviewer configures locally for a workspace, including which agents, 
 **Review profile**:
 A named, reusable set of review criteria that a reviewer can select for a proposed change.
 
-**Permission profile**:
-The access an agent can use during a review. Read-only is the default. Native delegates permissions to the installed agent and requires explicit opt-in.
+**Execution mode**:
+How RedNib limits agent access during a review. Managed restricts the agent to approved review capabilities. Native, planned for a later release, delegates permissions to the installed agent.
 
 **Effective criteria**:
 The combined instructions for a specific agent review, including mandatory workspace criteria and any instructions the reviewer adds for that change.
