@@ -1,0 +1,99 @@
+# Local review sessions
+
+[Decision history](https://github.com/jschraub/rednib/issues/7) · [Inbox](inbox.md) · [Workspaces](workspaces.md) · [Glossary](../GLOSSARY.md)
+
+## Start, resume and finish
+
+Keep one unfinished session per workspace, reviewer identity and proposed change on this machine. Browsing, searching and expanding context mark a change seen without starting a session. Start explicitly or on the first review marker, draft comment, AI instruction, private note or agent run. Pin the source, target and comparison base.
+
+Opening an unfinished review restores the file, selection, scroll position, layout, expanded context, panels and conversation. Support multiple tabs, keyboard switching and optional tab restoration. Closing a view preserves progress. Pausing deliberately sets work aside. Inbox alerts remain independent.
+
+From an in-progress session, enter **Ready to submit** to preview feedback. **Mark all reviewed and submit** marks all files and hunks in the pinned review and enters this preview at any time. Preserve annotations and show outstanding work separately from the public payload. Only explicit confirmation starts submission.
+
+- Successful publication ends the session. A later review links back to this one.
+- Completing locally retains the reviewed revision and history. It leaves the host request outstanding.
+- Discarding moves the session to recoverable discarded work. Permanent local deletion requires confirmation. Neither action changes host content.
+- If a change closes or merges, retain unfinished work in history. Allow export, local completion and discard. Disable invalid remote actions. Offer to resume against the current revision if reopened.
+
+## Inspect code and annotate
+
+Offer configurable standard and Vim-style keyboard presets, mouse support and help showing active bindings. Preserve position across unified (default), side-by-side and full-file layouts. Allow a workspace default. Navigate by line, range, file, hunk, conversation and finding.
+
+Expand either side by line count, enclosing function where supported or full file. Browse both pinned trees read-only, including unchanged files. Support file, text and symbol search. Restore revision, selection, scroll and view on back/forward navigation. Investigate language server navigation later under repository trust controls.
+
+| Destination | Behavior |
+| --- | --- |
+| Review comment | Save a local draft for explicit publication. |
+| AI instruction | Offer **Ask now** and **Save for later** in the same editor. Preserve the selection. Asking starts a focused investigation. Saving starts no agent. |
+| Private note | Keep local and exclude from publication and agent context by default. |
+
+Give each destination distinct indicators, shortcuts, navigation and visibility controls. Support copying or converting with origin history. Require deliberate selection for publication. Anchor to a whole change, file, hunk, line or range, including deleted and unchanged code. When inline posting is unavailable, offer a general draft with a source reference.
+
+Support plain Markdown by default, optional classifications and blocking indicators. The embedded editor supports multiline drafts, undo/redo, fences, paste, previews, mentions and references. External editing uses reviewer preferences, `$VISUAL` or `$EDITOR`. Preview editable replacement suggestions and require acceptance before adding them to a review. Use native suggestions where supported. Leave the checkout unchanged.
+
+Show existing, outdated and unresolved conversations. Support thread navigation, filters, agent investigation, replies, resolution, reopening and editing or deleting one's own comments where allowed. Require authorization for each external action.
+
+Track explicit file and hunk markers. Derive partial progress and changed-line coverage from reviewed hunks. Scrolling alone gives no credit. Show investigation, waiting for AI and changed-since-review indicators separately.
+
+## Run investigations in parallel
+
+Use the [batch workflow](inbox.md#start-agent-reviews-from-the-inbox). Default to three concurrent runs globally, with configurable workspace and agent caps. Show real activity, execution logs and reported usage. Allow queue pause and reorder, individual or batch cancellation, retry and opening results as they arrive without disrupting other tabs.
+
+Each run retains its revision, agent, model, effective criteria, context, status, conversation and findings. Combine compatible scopes: the whole change, files, hunks, lines, pending questions, changes since a human or agent review, prior feedback, conversations or findings. Run saved questions together or with a broader review.
+
+Preview context before execution. Default to title, description, diff, relevant source, criteria and directed questions. Require selection for existing discussions, private notes, unpublished comments, earlier findings, linked issues and documents. Allow independent reviews without prior findings and informed reviews with selected findings. Apply local workspace restrictions throughout.
+
+Record severity, category, explanation, evidence, source references, agent-reported confidence and a suggested comment where available. Support general and finding-specific follow-ups with navigable references. Group suspected duplicates conservatively and retain each source. Let reviewers accept or edit into a draft, dismiss, flag a false positive, investigate, ask follow-ups, convert to a note, link duplicates or confirm resolution. Allow reversal before publication.
+
+Offer an editable summary from explicitly selected material. Surface outstanding findings, pending questions and running agents in preview. They do not block publication by default. Only an explicit local requirement can make agent review mandatory.
+
+## Follow revisions
+
+Announce new commits and comparison changes without replacing the displayed code, moving focus or interrupting text entry. Offer to continue, inspect the delta or update. Distinguish pushes, rewrites, upstream movement and retargeting. Require acknowledgement of a new target branch.
+
+Returning reviewers see a clearly labeled incremental comparison by default, configurable. Allow the full proposed change, changes since the last publication, session start, agent review or local completion, a single commit or a custom range. Switching comparisons preserves progress.
+
+When updating, show affected files, progress, drafts and findings. Preserve unchanged files and reliably matched hunks across moves, renames, rebases and force pushes. Flag new, changed and uncertain matches. Preserve unpublished work even when the prior comparison is unavailable.
+
+Relocate annotations only on reliable matches and retain original anchors. For altered or removed code, offer original context where available, manual relocation, conversion to general feedback, marking addressed or discard. Apply these rules to notes, instructions, findings and suggestions. Revalidate replacement text.
+
+Agents can finish on their pinned revisions. Show uncovered changes and offer cancellation, restart or incremental follow-up. Distinguish current, potentially affected, outdated, reassessment requested and reviewer-confirmed addressed findings. Compare previous feedback with new code and replies, individually or with an agent. Never resolve a host thread automatically. Keep a navigable timeline distinguishing private activity from host events.
+
+## Save and recover work
+
+Store session state in SQLite separately from portable configuration and disposable caches. Save completed actions transactionally. Autosave unfinished text after about 500 ms of inactivity and flush on file, tab or workspace switches and normal exit. Include summary drafts, annotations, editor text, progress, navigation, run settings, conversations and dispositions. Cache removal must never destroy unpublished work.
+
+On persistence failure, retain unsaved edits in memory, warn persistently, block destructive actions and offer retry, copy or export. Report success only after saving. After a crash, restore recoverable work automatically and identify interruptions. Recent keystrokes since the last successful save can be lost.
+
+Allow parallel instances across workspaces and changes. Each session has one writer and additional read-only viewers. Explicit takeover must prevent stale writes from the previous owner.
+
+On exit with active runs, offer to wait, cancel and exit, or return. Persist queued work and interrupted runs. Label partial results incomplete and retain findings, conversation, instructions, metadata and revision. Offer inspection, supported resume, restart as a new run or discard. Confirm before restarting interrupted work.
+
+Immediately before publication, revalidate the comparison. Reconcile stale revisions and repair or explicitly exclude uncertain public anchors. Record each operation as pending, confirmed or uncertain. After interruption, check the host before offering a retry. A timeout leaves the outcome unknown. Never publish automatically on reconnect. If feedback was submitted elsewhere, compare it with local drafts, flag possible overlap and offer to continue or complete locally. Preserve drafts until the reviewer decides.
+
+## Access and local ownership
+
+Distinguish connectivity failures, expired credentials, confirmed revocation and repository deletion when the host provides enough evidence. Report ambiguous failures as unavailable. For confirmed revocation, show that access was revoked and stop operations requiring that access. Keep local source, worktrees, drafts, history, notes and agent results accessible. Loss of remote access never triggers local deletion, locking or accelerated expiry.
+
+Use [stable workspace and connection identities](workspaces.md#select-a-workspace). A new employer's `work` workspace starts empty even if the old one used the same name. Recover retained sessions explicitly under their original identity. Local inspection does not require reauthentication. Verify identity and access before resuming remote actions.
+
+Use restrictive local permissions, OS credential stores and secret redaction. Rely on the machine's disk encryption for protection at rest. RedNib provides no separate encryption layer or remote administrative controls.
+
+## Retention, export and upgrades
+
+Configure retention per workspace. Routine cleanup protects unfinished work and content required by retained annotations. Explicit discard starts the discarded-session retention period.
+
+| Data | Default |
+| --- | --- |
+| Active sessions, unpublished comments, private notes and published review history | Indefinite |
+| Discarded sessions | 30 days |
+| Completed agent conversations and findings | 90 days |
+| Agent execution logs | 14 days |
+| Inactive worktrees | 24 hours |
+| Unused repository caches | 30 days |
+
+Support storage limits, eligible cache cleanup and manual maintenance through the UI and `rednib storage status`, `rednib storage clean --dry-run` and `rednib storage clean`. Show usage and reclaimable space.
+
+Export Markdown, JSON, plain text or annotated unified diffs. Default to summary, draft comments and suggestions. Offer notes, findings, conversations and source excerpts separately. Warn about sensitive content and honor locally configured export restrictions.
+
+Version database and configuration schemas. Automatically migrate compatible data, back up before destructive migrations and refuse incompatible writes from older versions.

@@ -14,7 +14,7 @@ A workspace's authenticated relationship with one account on a repository provid
 The workspace currently displayed to the reviewer. A running review stays with the workspace where it started.
 
 **Workspace policy**:
-The limits a workspace places on review choices, including which agents, providers and models may receive code. A repository can tighten these limits.
+Limits the reviewer configures locally for a workspace, including which agents, providers and models may receive code. A repository can tighten these limits.
 
 **Review profile**:
 A named, reusable set of review criteria that a reviewer can select for a proposed change.
@@ -50,7 +50,37 @@ An event or condition that calls for the reviewer's attention. A proposed change
 The reviewer has opened the proposed change. Opening it alone does not start a review.
 
 **Review session**:
-A reviewer's work in progress on a proposed change. It stays on the machine where the reviewer started it.
+A reviewer's local record of one round of review on a proposed change. Only one session can be unfinished for the same workspace, reviewer and change. A later round links to the previous session.
+
+**Pinned comparison**:
+The exact source, target and comparison base revisions selected for review. New commits leave this comparison in place until the reviewer updates it.
+
+**Incremental comparison**:
+The differences between a selected earlier revision and a later one, such as the changes since the last published review.
+
+**Annotation anchor**:
+The revision and location an annotation refers to. When an annotation moves, its original anchor remains available.
+
+**Reconciliation**:
+Checking which review progress and annotations still apply after a revision changes, and deciding what to do about uncertain matches.
+
+**Annotation**:
+A reviewer’s comment, instruction or note attached to a proposed change, file, hunk, line or range.
+
+**Draft review comment**:
+An annotation the reviewer intends to publish with the review. It remains local until the reviewer submits it.
+
+**AI instruction**:
+An annotation directing an agent to investigate a question or check specific code. The reviewer can ask immediately or save the instruction for a later run. It stays out of the published review.
+
+**Private note**:
+An annotation for the reviewer alone. The reviewer can explicitly copy or convert it to an AI instruction or draft review comment.
+
+**Agent run**:
+One AI investigation within a review session, with its own instructions, model, status and findings. Runs can overlap across proposed changes.
+
+**Local completion**:
+Finishing a review session without publishing feedback. Any outstanding review request on the host remains open.
 
 **Published review**:
 Feedback the reviewer has submitted to GitHub or GitLab. Anyone with access can read it on the proposed change from another machine.

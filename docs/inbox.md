@@ -42,8 +42,12 @@ Show pending and failed CI by default. Support deprioritizing either, hiding cha
 - Pins survive refreshes, restarts and updates independently of review progress.
 - Snooze for an hour, until this afternoon, tomorrow, the next business day or a custom time. Event triggers include CI passing, new commits, a draft becoming ready or another explicit request. Preserve review progress.
 - Dismiss until an update, until another explicit request or permanently for the change. Leave the host request intact.
-- Bulk operations cover marking seen, pinning, snoozing, dismissing and following, including unpin and unfollow. Start agent runs and publish reviews individually.
+- Bulk operations cover marking seen, pinning, snoozing, dismissing and following, including unpin and unfollow.
 - Search history, including merged and closed changes, by date, outcome, repository, author, reviewed revisions, published comments, local notes and retained AI findings.
+
+## Start agent reviews from the inbox
+
+Select multiple changes and use each repository's defaults or apply shared overrides. Before confirmation, show eligible changes and explain exclusions such as missing authentication or workspace restrictions. Start only the confirmed runs. Review results as they arrive and publish each review individually.
 
 ## Search and customize views
 

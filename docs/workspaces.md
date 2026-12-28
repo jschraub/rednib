@@ -12,7 +12,7 @@ Show one active workspace and make its name visible. Support keyboard switching 
 
 For `rednib open <url>`, honor an explicit workspace. Otherwise prefer the active workspace if it contains the repository. If multiple choices remain, ask the reviewer to select a workspace and connection before fetching. For an unconfigured repository, offer a temporary review through a compatible connection in the active workspace and an option to add it permanently. Apply the same policy to temporary reviews.
 
-Removing a workspace preserves local review data by default. Permanent deletion is a separate operation. Show how many unpublished reviews it affects and require explicit confirmation.
+Workspace and connection identities survive renames. Removing a workspace preserves local review data by default. Creating another `work` workspace for a new employer gives it a fresh identity. It inherits no connections, drafts, settings or caches from the removed workspace. Recover the original workspace explicitly and separately. Verify account identity and repository access before reconnecting retained work to a host. [Local recovery](sessions.md#access-and-local-ownership) remains available offline. Permanent deletion is a separate operation. Show how many unpublished reviews it affects and require explicit confirmation.
 
 ## Configure without an interface
 
@@ -38,6 +38,8 @@ Optional `.local.toml` files override preferences at their corresponding scope, 
 When no configuration exists, offer guided setup or import. Guide the reviewer through creating a default workspace, connecting accounts, choosing repositories and inbox rules, discovering optional agents, and choosing review defaults. Support `rednib init --defaults` for noninteractive setup. Existing configuration skips onboarding.
 
 ## Resolve preferences and enforce policy
+
+Workspace policy means preferences and restrictions the reviewer controls locally. RedNib provides no remote administration or remote deletion of local data.
 
 For each preference, the most specific applicable value wins: built-in, global, workspace, repository, then individual review. A workspace can restrict agents, providers, models, execution, external context and untrusted instructions. Repository settings may tighten these restrictions. Local overrides and individual reviews cannot bypass them.
 
