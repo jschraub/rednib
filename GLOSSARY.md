@@ -13,6 +13,15 @@ A workspace's authenticated relationship with one account on a repository provid
 **Active workspace**:
 The workspace currently displayed to the reviewer. A running review stays with the workspace where it started.
 
+**Workspace policy**:
+The limits a workspace places on review choices, including which agents, providers and models may receive code. A repository can tighten these limits.
+
+**Review profile**:
+A named, reusable set of review criteria that a reviewer can select for a proposed change.
+
+**Effective criteria**:
+The combined instructions for a specific agent review, including mandatory workspace criteria and any instructions the reviewer adds for that change.
+
 **Proposed change**:
 A GitHub pull request or GitLab merge request submitted for review.
 
