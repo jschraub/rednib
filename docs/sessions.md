@@ -110,9 +110,15 @@ rednib storage purge --workspace personal --repo jschraub/rednib
 rednib storage purge --workspace personal
 rednib storage purge --all --dry-run
 rednib storage purge --all
+# Unattended cleanup, including modified disposable checkouts
+rednib storage purge --workspace personal --yes --discard-modified
 ```
 
-Before deletion, show the scope, unpublished work, offline downloads and estimated reclaimable space. A dry run changes nothing. Require explicit confirmation for purge. Block deletion while affected sessions are being written, agents are running or submissions are in flight. Identify blockers so the reviewer can stop them safely.
+Before deletion, show the scope, unpublished work, offline downloads and estimated reclaimable space. A dry run changes nothing. Confirm purge interactively or explicitly with `--yes`. Block deletion while affected sessions are being written, agents or external tools are using checkouts, or submissions are in flight. Identify blockers so the reviewer can stop them safely.
+
+By default, preserve modified RedNib-managed worktrees during automatic cleanup. Offer inspection, retention, patch export or explicit discard during interactive cleanup. Let the reviewer remember **Always discard** for eligible disposable checkouts in this workspace. This preference is also configurable in files. It suppresses future modification prompts without authorizing a purge of review data.
+
+`--discard-modified` authorizes discarding local modifications in eligible managed worktrees for this invocation. `--yes` alone confirms only the purge. When confirmation is missing in a noninteractive run, fail before deleting anything and report the blocker. Neither flag overrides active use, scope or ownership checks.
 
 Purge sessions, drafts, notes, local history, agent data, queued work, temporary files and offline copies. Release review pins and remove associated RedNib-owned Git references and worktrees. Remove unneeded managed caches or allow Git to reclaim unreachable objects in retained caches. Report partial failures and actual space reclaimed where measurable. Shared objects may still occupy space.
 
