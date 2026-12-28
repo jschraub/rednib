@@ -92,8 +92,28 @@ Configure retention per workspace. Routine cleanup protects unfinished work and 
 | Inactive worktrees | 24 hours |
 | Unused repository caches | 30 days |
 
-Support storage limits, eligible cache cleanup and manual maintenance through the UI and `rednib storage status`, `rednib storage clean --dry-run` and `rednib storage clean`. Show usage and reclaimable space.
+Support storage limits, eligible cache cleanup and manual maintenance through the UI and CLI. Use `rednib storage status` to show usage, reclaimable space and what keeps data pinned.
 
 Export Markdown, JSON, plain text or annotated unified diffs. Default to summary, draft comments and suggestions. Offer notes, findings, conversations and source excerpts separately. Warn about sensitive content and honor locally configured export restrictions.
 
 Version database and configuration schemas. Automatically migrate compatible data, back up before destructive migrations and refuse incompatible writes from older versions.
+
+## Reclaim disk space
+
+`rednib storage clean` removes eligible temporary files, unused managed worktrees and disposable caches. Protect unfinished reviews, retained annotations, explicit offline downloads and the Git objects they require. Support `--dry-run` and the same scopes as purge.
+
+`rednib storage purge` permanently removes RedNib's local review data in an explicit scope. It bypasses the recoverable discard period. Require a workspace plus repository, one workspace, or `--all`. Resolve names to stable identities and reject ambiguous selections. Include retained data from removed workspaces in the global preview.
+
+```sh
+rednib storage clean --workspace personal --repo jschraub/rednib --dry-run
+rednib storage purge --workspace personal --repo jschraub/rednib
+rednib storage purge --workspace personal
+rednib storage purge --all --dry-run
+rednib storage purge --all
+```
+
+Before deletion, show the scope, unpublished work, offline downloads and estimated reclaimable space. A dry run changes nothing. Require explicit confirmation for purge. Block deletion while affected sessions are being written, agents are running or submissions are in flight. Identify blockers so the reviewer can stop them safely.
+
+Purge sessions, drafts, notes, local history, agent data, queued work, temporary files and offline copies. Release review pins and remove associated RedNib-owned Git references and worktrees. Remove unneeded managed caches or allow Git to reclaim unreachable objects in retained caches. Report partial failures and actual space reclaimed where measurable. Shared objects may still occupy space.
+
+Preserve configuration, credentials, published feedback, development clones, developer-owned worktrees and all data outside the chosen scope. Review metadata can return on the next sync. Purged unpublished work cannot be recovered from the host.
