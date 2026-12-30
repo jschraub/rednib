@@ -17,11 +17,30 @@ Profiles combine four independent choices. For example, investigate thoroughly b
 
 The default Standard review covers correctness, maintainability, error handling and testing. Quick sanity check combines Quick depth with Significant reporting on correctness and error handling. Comprehensive review uses Thorough depth and Detailed reporting across applicable areas. Offer focused presets for architecture, performance, security, test coverage, documentation and requirements. Positive observations are off by default. When enabled, keep specific, evidence-backed praise separate.
 
-Ship built-ins without generating files. Allow extension, replacement and duplication. Reset one or all built-ins by removing overrides while preserving custom profiles. Reference existing Markdown and installed skills [at launch](workspaces.md#authenticate-and-handle-failures). Instructions about writing code cannot authorize tool execution.
+## Named review profiles
 
-Combine built-in, global, workspace, repository, selected profile, change-specific and line-specific guidance in that order. Prefer more specific optional guidance when a conflict is clear. Show sources so the reviewer can resolve ambiguous instructions. Preserve mandatory criteria and permissions. Allow repositories to replace optional defaults. Simple path rules can add profiles. A migration can trigger database criteria that also apply to related Rust callers.
+V1 supports built-in and custom named profiles. Select a profile by name. A custom profile sets only the fields it needs. Other fields keep their ordinary review defaults. Profiles cannot inherit from other profiles. To reuse a profile as a starting point, copy its settings.
 
-Keep the editable review brief separate from the author's description, line questions and public summary. Default new guidance to this session. Allow one-run instructions or explicit promotion to the change, repository, workspace or global settings.
+```toml
+[review]
+agent = "opencode"
+skills = ["code-review"]
+
+[profiles.backend]
+depth = "thorough"
+focus = ["correctness", "security"]
+
+[workspace.overrides."sam/api".review]
+profile = "backend"
+```
+
+Here `backend` keeps the configured agent and skill. Switching to Quick removes the backend-specific depth and focus. Resolve only the selected profile. Apply its values at the scope where it was selected, then apply direct settings at that scope. More specific overrides still win.
+
+Ship built-ins without generating files. `[profiles.standard]` overrides the specified built-in fields. To reset, identify the override and let the reviewer remove it, preserving custom profiles and read-only files. Reference existing Markdown and installed skills [at launch](workspaces.md#authenticate-and-handle-failures). Instructions about writing code cannot authorize tool execution.
+
+Use the [resolved criteria list](workspaces.md#resolve-preferences). Express path-specific guidance in Markdown or skills. For example, ask the agent to check deployment ordering and related Rust callers whenever a migration changes. Show sources so reviewers can resolve ambiguous instructions.
+
+Keep the editable review brief separate from the author's description, line questions and public summary. Add session guidance, one-run instructions and line questions to the selected criteria. For reusable instructions, reference Markdown from configuration.
 
 ## Investigate a question
 

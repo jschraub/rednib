@@ -5,7 +5,7 @@ RedNib lets reviewers inspect proposed changes, ask an agent for feedback, and s
 ## Language
 
 **Workspace**:
-A named collection of connections and repositories with its own review policies and local review sessions. The same repository can belong to multiple workspaces independently.
+A named collection of connections and repositories with its own review defaults and local review sessions. The same repository can belong to multiple workspaces independently.
 
 **Connection**:
 A workspace's authenticated relationship with one account on a repository provider. A workspace can have multiple connections to the same provider.
@@ -21,9 +21,6 @@ A disposable checkout of a pinned revision that RedNib maintains for tools requi
 
 **Offline preparation**:
 A reviewer's explicit selection of content to download and retain for use without a connection.
-
-**Workspace policy**:
-Limits the reviewer configures locally for a workspace, including which agents, providers and models may receive code. A repository can tighten these limits.
 
 **Review profile**:
 A named, reusable combination of review settings, criteria and skills.
@@ -56,7 +53,7 @@ The agent role that turns selected evidence and reviewer input into proposed wor
 How RedNib limits agent access during a review. Managed restricts the agent to approved review capabilities. Native, planned for a later release, delegates permissions to the installed agent.
 
 **Effective criteria**:
-The combined instructions for a specific agent review, including mandatory workspace criteria and any instructions the reviewer adds for that change.
+The combined guidance selected for an agent review, including inherited criteria and instructions the reviewer adds for that change.
 
 **Proposed change**:
 A GitHub pull request or GitLab merge request submitted for review.

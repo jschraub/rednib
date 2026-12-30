@@ -12,7 +12,7 @@ Combine discovery modes per repository. Enable direct requests, team requests an
 
 For example, a reviewer can select ready and draft for direct requests and ready only for team requests. A draft requested from both appears once, with the matching reason visible. Show why every entry was included.
 
-Filter by repository, author, labels, source and target branches, changed paths, review status, draft status, CI and change size. Direct requests bypass ordinary filters. Explicit hard exclusions and workspace restrictions still apply. Reviewers can manually follow an accessible change outside ordinary discovery rules using `rednib follow <url>`.
+Filter by repository, author, labels, source and target branches, changed paths, review status, draft status, CI and change size. Direct requests bypass ordinary filters. Explicit discovery exclusions still apply. Reviewers can manually follow an accessible change outside ordinary discovery rules using `rednib follow <url>`.
 
 Group bot-authored changes by default. Also support normal inclusion, lower priority and exclusion. Give authored changes a separate **My changes** view for feedback, replies, approval and CI status, and optional AI review.
 
@@ -47,7 +47,7 @@ Show pending and failed CI by default. Support deprioritizing either, hiding cha
 
 ## Start agent reviews from the inbox
 
-Select multiple changes and use each repository's defaults or apply shared overrides. Before confirmation, show eligible changes and explain exclusions such as missing authentication or workspace restrictions. Start only the confirmed runs. Review results as they arrive and publish each review individually.
+Select multiple changes and use each repository's defaults or apply shared overrides. Before confirmation, show eligible changes and explain exclusions such as missing authentication or unavailable agents. Start only the confirmed runs. Review results as they arrive and publish each review individually.
 
 ## Search and customize views
 

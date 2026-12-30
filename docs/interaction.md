@@ -23,6 +23,8 @@ Default to Unicode with ASCII fallback. Offer an Enhanced preset with optional N
 
 Use Comfortable spacing throughout. Separate adjacent panes with shared rules. Reserve rounded borders for floating controls, with square and ASCII alternatives. Keep workspace, change identity and important warnings in a compact header. Show relevant, clickable bindings in a configurable, hideable footer. Keep focus, current item and bulk selection visually distinct.
 
+Show the footer by default. Offer **Hide footer** in the command palette while visible and **Show footer** while hidden. Give all freed rows to the active view immediately, preserving focus, selection and scroll position. Remember the preference across launches and allow file configuration. Keep the palette, help, active prompts and important warnings accessible in either state.
+
 - **Inbox:** One row per change. Preview the selected change alongside the table or below it on narrow screens. Include the description, relevant status and a code excerpt. Allow hiding the preview. Moving between rows leaves the review unopened.
 - **Review:** Put the changed-file tree beside the diff. Open shared details below the diff on demand. Keep the tree full height. Allow right docking. Switch details between findings, comments, questions, notes and conversations.
 - **Files:** Compact single-child directories. Show progress, filename and outstanding activity. Offer grouping by progress, change type, discussions, findings or revision updates. Remember selection, expansion and scroll separately for Changes and Repository.

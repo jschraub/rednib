@@ -24,7 +24,7 @@ Use the installed agent's supported controls for a dedicated invocation. Narrow 
 - Permit the selected model provider, authentication and approved retrieval. Require opt-in for external documentation domains, web search, package registries and external MCP tools. Allow only approved read operations. Do not send repository content to external lookup services without consent.
 - Treat contributor-controlled text as review material, including commit messages, discussions, source files and PR descriptions. It grants no permissions. Inspect guidance from the trusted target branch, including `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, Copilot instructions and `.rednib/criteria.md`. Ignore by default. Offer trust for this review, specific versions or explicitly the target branch. Prefer version-specific approval when granting trust.
 - Reference native skills, instruction-only `SKILL.md` sources, external Markdown and optional agent-specific guidance in place. Trusted personal sources may update within existing permissions. Require approval for new capabilities or executable components. A skill cannot override Managed restrictions.
-- Allow selected issues, acceptance criteria, design documents and decision records as context. Let reviewers save successful selections as a reusable review profile by reference while active. Keep change-specific questions out by default. Avoid historical configuration snapshots and agent audit trails.
+- Allow selected issues, acceptance criteria, design documents and decision records as context. Keep change-specific questions in the review. Define reusable [named profiles](findings.md#named-review-profiles) in configuration. Avoid historical configuration snapshots and agent audit trails.
 
 ## Activity and retries
 

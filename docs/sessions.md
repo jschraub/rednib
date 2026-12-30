@@ -47,11 +47,11 @@ Queue the reviewer's intent, including scope and explicit selections. Resolve de
 
 Combine compatible scopes: the whole change, files, hunks, lines, pending questions, changes since a human or agent review, prior feedback, conversations or findings. Run saved questions together or with a broader review.
 
-Preview context before execution. Default to title, description, diff, relevant source, criteria and directed questions. Require selection for existing discussions, private notes, unpublished comments, earlier findings, linked issues and documents. Allow independent reviews without prior findings and informed reviews with selected findings. Apply local workspace restrictions throughout.
+Preview context before execution. Default to title, description, diff, relevant source, criteria and directed questions. Require selection for existing discussions, private notes, unpublished comments, earlier findings, linked issues and documents. Allow independent reviews without prior findings and informed reviews with selected findings. Apply [Managed permissions](agents.md) throughout.
 
 Use [Accept, Dismiss and Investigate](findings.md#work-through-findings) to assess findings. By default, accepting a concern requests wording and keeps the current finding in focus. Only the reviewer can add suggested wording to the submission.
 
-Offer an editable summary from explicitly selected material. Surface outstanding findings, pending questions and running agents in preview. They do not block publication by default. Only an explicit local requirement can make agent review mandatory.
+Offer an editable summary from explicitly selected material. Surface outstanding findings, pending questions and running agents in preview. They do not block publication. Agent review is optional throughout V1.
 
 ## Follow revisions
 

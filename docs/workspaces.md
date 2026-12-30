@@ -2,7 +2,12 @@
 
 [Decision history](https://github.com/jschraub/rednib/issues/5) · [Glossary](../GLOSSARY.md)
 
-This specification describes planned behavior. The CLI, TUI and future GUI share the same configuration rules. Every setting is available through files without opening an interface.
+This specification describes planned behavior. The CLI, TUI and future GUI share the same configuration rules. Every setting is available through files without opening an interface. The [configuration walkthrough](https://github.com/jschraub/rednib/issues/22) established four design rules:
+
+1. Keep ordinary workflows usable without writing configuration.
+2. Reuse installed tools, authentication and guidance wherever supported.
+3. Let reviewers specify only what differs from the defaults.
+4. Require a concrete use case before adding a configuration mechanism. Check whether existing preferences, skills or Markdown guidance already cover it.
 
 ## Select a workspace
 
@@ -10,53 +15,73 @@ Every repository entry belongs to a workspace and uses one connection. A workspa
 
 Show one active workspace and make its name visible. Support keyboard switching and `--workspace`. Pause synchronization when a workspace becomes inactive. Show ongoing agent activity and let explicitly started runs finish in their original workspace. Results stay there.
 
-For `rednib open <url>`, honor an explicit workspace. Otherwise prefer the active workspace if it contains the repository. If multiple choices remain, ask the reviewer to select a workspace and connection before fetching. For an unconfigured repository, offer a temporary review through a compatible connection in the active workspace and an option to add it permanently. Apply the same policy to temporary reviews.
+For `rednib open <url>`, honor an explicit workspace. Otherwise prefer the active workspace if it contains the repository. If multiple choices remain, ask the reviewer to select a workspace and connection before fetching. For an unconfigured repository, offer a temporary review through a compatible connection in the active workspace and an option to add it permanently. Temporary reviews use the same workspace defaults.
 
 Workspace and connection identities survive renames. Removing a workspace preserves local review data by default. Creating another `work` workspace for a new employer gives it a fresh identity. It inherits no connections, drafts, settings or caches from the removed workspace. Recover the original workspace explicitly and separately. Verify account identity and repository access before reconnecting retained work to a host. [Local recovery](sessions.md#access-and-local-ownership) remains available offline. Permanent deletion is a separate operation. Show how many unpublished reviews it affects and require explicit confirmation.
 
 ## Configure without an interface
 
-On Linux and macOS, use `$XDG_CONFIG_HOME/rednib`, falling back to `~/.config/rednib`. Support `--config <path>` for an explicit configuration file. A single `config.toml` can define all settings. Includes, separate files and directories are optional. The following layout illustrates a split configuration:
+On Linux and macOS, use `$XDG_CONFIG_HOME/rednib`, falling back to `~/.config/rednib`. Support `--config <path>` for an explicit configuration file. Recognize `config.toml` and optional machine overrides in `config.local.toml`. Keep credentials, caches and unpublished work outside shared dotfiles. Respect read-only files.
 
-```text
-config.toml
-config.local.toml
-keybindings.toml
-themes/
-profiles/
-workspaces/<name>/
-    workspace.toml
-    workspace.local.toml
-    connections.toml
-    repositories.toml
-    criteria.md
-    profiles/
+When no configuration exists, offer setup or import. Create the default workspace automatically. The reviewer connects an account, chooses repositories and enters the inbox. Apply defaults and discover optional agents without requiring setup. Existing configuration skips onboarding.
+
+Use `[workspace]` for the default workspace or `[workspaces.<name>]` for named workspaces. A `github` or `gitlab` account name selects the host and requests verified CLI credentials. Use named connections when needed to disambiguate accounts. Select repositories, organizations, groups and account-wide requests independently, with exclusions.
+
+```toml
+[appearance]
+preset = "enhanced"
+footer = false
+
+[workspace]
+github = "sam"
+repositories = ["sam/api"]
+
+[review]
+agent = "opencode"
+skills = ["code-review"]
+criteria = ["~/standards/coding-preferences.md"]
+
+[writing]
+style = "./standards/comments.md"
 ```
 
-Optional `.local.toml` files override preferences at their corresponding scope, such as executable paths and cache locations. Keep machine overrides, credentials, caches and unpublished review data out of shared dotfiles. Respect read-only configuration. Preserve comments, formatting and key order when editing TOML.
+Use an explicit top-level `include = ["work.toml"]` to split shared settings. Included files use the same TOML structure. A machine-local file can supply the connection and workspace selection while shared dotfiles contain only common preferences. Resolve paths relative to the declaring file, or accept absolute and home-relative paths.
 
-When no configuration exists, offer setup or import. Create the default workspace automatically. The reviewer connects an account, chooses repositories and enters the inbox. Apply the default inbox and review settings and discover optional agents without requiring setup. Offer customization later. Support `rednib init --defaults` for noninteractive setup. Existing configuration skips onboarding.
+## Resolve preferences
 
-## Resolve preferences and enforce policy
+V1 has no `[policy]` section, workspace allowlists or mandatory review criteria. RedNib provides no remote administration or remote deletion of local data.
 
-Workspace policy means preferences and restrictions the reviewer controls locally. RedNib provides no remote administration or remote deletion of local data.
+For each preference, the most specific applicable value wins: built-in, global, workspace, repository, then individual review. Machine-local settings override shared values at the same scope. Omission inherits. Explicit `false`, `0` and `[]` override inherited values. A list replaces the entire earlier list, including skills and criteria files.
 
-For each preference, the most specific applicable value wins: built-in, global, workspace, repository, then individual review. A workspace can restrict agents, providers, models, execution, external context and untrusted instructions. Repository settings may tighten these restrictions. Local overrides and individual reviews cannot bypass them.
+Use exact repository overrides, for example `[workspaces.work.overrides."studio/payments".review]`. Group discovery can enroll repositories without applying per-pattern settings. Select [named review profiles](findings.md#named-review-profiles) explicitly. Defer automatic profile selection by path or repository pattern.
 
-For example, if a work workspace permits only Claude Code, a repository preference for OpenCode cannot authorize sending code to OpenCode. Explain the conflict and allow manual review. Never silently substitute an agent or provider.
+Appearance presets are `terminal`, `rednib` and `enhanced`. Individual appearance settings override the preset. Remember interface choices locally, including theme, footer visibility, pane sizes, last workspace, diff layout, keyboard preset and mouse preferences. Keep agent, model, depth, focus, style and investigation choices within the current review. Leave reviewer-maintained files untouched. V1 omits preference export and promotion between scopes.
 
-Combine global criteria, workspace criteria, repository criteria, selected profiles and instructions for the proposed change. A workspace can disable inheritance of global criteria and global profiles independently. Preview the effective criteria before starting a run. Allow the reviewer to disable optional criteria while retaining mandatory workspace requirements.
+For example, a reviewer can set Claude Code as the work default and select OpenCode for one repository or review. Show the effective agent before launch. Never silently substitute an agent or provider. All agents must satisfy the [Managed execution safeguards](agents.md).
 
-Repository-provided `.rednib/criteria.md` and `.rednib/profiles/` require explicit trust. Read approved guidance from the trusted target branch. Changes to those files in the proposed change do not become active automatically. Treat these files solely as guidance. They cannot select credentials or agents, authorize commands or change policy.
+Add the review brief and targeted instructions to the resolved guidance. Let the reviewer inspect and adjust the effective criteria before starting a run.
+
+Repository-provided guidance requires explicit trust. Read approved guidance from the trusted target branch. Changes to those files in the proposed change do not become active automatically. Treat these files solely as guidance. They cannot select credentials or agents, authorize commands or change permissions.
 
 ## Authenticate and handle failures
 
 Bind each connection to a credential source and expected account. Support existing `gh` or `glab` authentication, the operating system credential store, environment variables and external credential commands. Prefer existing CLI authentication when the account can be verified. Block a mismatched connection and explain how to correct it. Leave the user's CLI identity unchanged.
 
-Delegate AI authentication to installed agents through supported interfaces. Discover their availability, authentication status and models. If an agent is absent, explain why it is unavailable and keep manual review working.
+Delegate AI authentication to installed agents through supported interfaces. Discover their availability, authentication status and models. Resolve provider and model defaults at launch unless explicitly overridden. The writer inherits the review agent unless separately configured and always uses only supplied context. If an agent is absent, explain why it is unavailable and keep manual review working.
+
+Use `skills` for all skill requirements, by installed name or path to `SKILL.md`. If a selected skill cannot be resolved, name it and block the affected run until the reviewer restores it or changes the selection. Manual review stays available.
+
+Use existing coding standards as guidance for assessing the change. Instructions about committing or deployment grant no permissions. Avoid repeating instructions when the runtime confirms their inclusion. In the context preview distinguish inherited instructions, explicit additions, trusted repository guidance and inputs whose inclusion cannot be verified.
 
 Resolve installed skills by name and read selected `SKILL.md` directories and external Markdown criteria in place. Use the installed agent's configuration for capabilities and permissions. RedNib can narrow existing permissions. Never rewrite the agent's settings. Keep discovery results in memory only and revalidate at launch. Reuse compatible trust decisions. For version-specific approvals, remember only the source, approved content identifier and scope.
 
 Reload external edits after validation. Report invalid edits and retain the last valid preferences for the interface. When each agent starts, including after queueing, resolve current dotfiles, trusted instructions, skills and permissions. If required inputs are missing, invalid or no longer authorized, report the blocker instead of using stale values. Ordinary edits affect subsequent launches. If restrictions tighten, prevent further prohibited activity and cancel affected runs where supported.
 
-Provide `rednib config validate`, `rednib config show --effective` and `rednib doctor` for validation, resolved preferences and integration diagnostics. Show the current source of each effective value where available. Redact secrets from all output.
+## Inspect and validate configuration
+
+- `rednib init` guides setup. Keep any files it creates minimal. Maintain examples in the documentation.
+- `rednib config validate` checks syntax, types, known keys and internal references offline. Reject unknown settings with file, line and spelling suggestions where available. Check installed tools and skills separately.
+- `rednib config show` and the command palette explain resolved values, their sources and previous values. Redact secrets from all output.
+- `rednib doctor` checks machine readiness. Distinguish local diagnostics from network checks, inference and consequential actions.
+
+Derive the editor schema from the application's configuration definitions. V1 has no format version field or migration framework.
