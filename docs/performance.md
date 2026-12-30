@@ -1,0 +1,39 @@
+# Performance budgets and investigation
+
+[Decision history](https://github.com/jschraub/rednib/issues/20) · [Interaction](interaction.md) · [Repository access](repositories.md)
+
+## V1 budgets
+
+Apply these targets separately on Linux and macOS, both at rest and during background work. A missed target requires investigation. Keep the target in force while the cause is unresolved.
+
+| Operation | Measurement | Target |
+| --- | --- | ---: |
+| Warm startup | Launch to a usable cached inbox without waiting for the network | p95 ≤250 ms |
+| Cursor movement and typing | Input to visible response, measured separately | p95 ≤16 ms |
+| Adjacent cursor movement | Uncompressed terminal output per move within a stationary viewport, excluding resize and scroll | p95 ≤1,024 bytes |
+| Open cached diff or switch cached file | Input to first usable viewport, measured separately | p95 ≤100 ms |
+| Current-file search | Query to complete matches | p95 ≤50 ms |
+| Repository search | Query to complete results across the cached fixture | p95 ≤2 s |
+| TUI memory | Peak resident memory during the large workload | ≤256 MiB |
+| Background sync | Receipt of a change burst to visible inbox update | p95 ≤500 ms |
+| Cancellation | Input to visible acknowledgement | p95 ≤100 ms |
+
+No individual interactive stall may exceed 100 ms, including during synchronization, verification, repacks and agent reviews. A slow operation can remain pending while the interface responds. Show pending work within 100 ms. Preserve input, focus and drafts. Distinguish cancellation acknowledgement from completed cleanup and partial results from complete searches.
+
+## Measurement conditions
+
+Use optimized builds on Linux/Btrfs and macOS/APFS. Record build revision, hardware, OS, filesystem, terminal dimensions, power mode, cache state and load. Report each platform, layout and test condition independently. Record cold launches, uninitialized storage and missing network separately from warm reads. Never flush a user's system caches.
+
+- Exercise unified 120×36 and split 180×54 layouts. Include stationary adjacent moves, typing, scrolling and file switches. Check that the visible content and selection are correct.
+- Use 1,000 cached changes across 100 repositories, a 200-file diff with 20,000 changed lines and 500 annotations, and the fully cached [16,384-file mixed repository](https://github.com/jschraub/rednib/blob/5b14387a8244f4f15f22aaa8284ffccb180e3741/prototype-seeding/README.md#large-mixed-repository). Search for a known hit, no hits and many matches. Report first result and completion separately.
+- Repeat with three simulated reviews in progress and a 100-change sync burst. Exercise maintenance separately. Record hosted responses, downloads, verification and repacks outside the local operation timings. Include any resulting input stalls. Report Git and agent memory peaks separately.
+- Collect at least 100 observations per percentile metric per condition. Record sample count, median, nearest-rank p95 and maximum. Measure local input through receipt of the first frame showing the requested result at the pseudo-terminal. Check actual display over SSH and tmux separately, recording round-trip time, link rate and client-visible delay.
+
+## When a target is missed
+
+1. Record the target, observed value, workload, environment, revision and reproduction steps. Preserve the failing measurement. Flag the affected check as outside budget.
+2. Reproduce under the same conditions. Isolate the dominant cost with a trace, profile or controlled comparison. If the measurement is faulty, document the error and rerun the corrected test.
+3. Test a change against the same workload. Compare before and after, including correctness, memory and other affected budgets. Retain a regression check.
+4. Report the result and any remaining gap. Keep unresolved misses visible in release readiness with an owner and next investigation. Changing a budget requires an explicit decision with evidence. Passing another platform or averaging conditions together cannot clear a miss.
+
+The assisted prototype redrew the entire screen for adjacent moves. A Linux replay of 400 movements per layout reduced p95 output from 5,205 to 673 bytes unified and 9,685 to 891 bytes split by replacing only changed rows. This is evidence for incremental rendering. Production acceptance still requires the actual renderer and representative workloads.

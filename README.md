@@ -12,6 +12,7 @@ RedNib is in design. Follow the [Wayfinder map](https://github.com/jschraub/redn
 
 - [Reviewer experience and command palette](docs/experience.md)
 - [Visual design and terminal interaction](docs/interaction.md)
+- [Performance budgets and investigation](docs/performance.md)
 - [Workspaces and defaults](docs/workspaces.md)
 - [Review inbox](docs/inbox.md)
 - [Review sessions](docs/sessions.md)
