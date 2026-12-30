@@ -27,6 +27,17 @@ Determine available actions from host support, project settings, account permiss
 - Support permitted edits to published comments and summaries. Check for intervening remote edits before writing. Confirm deletion and approval withdrawal explicitly. New commits never withdraw approval on the reviewer's behalf.
 - Offer browser links for changes, commits, files and ranges, comments, threads, issues, checks, pipelines and profiles where addressable.
 
+### Inline comment placement
+
+Show the selected revision, side, path and range in the preview. Translate source positions against the pinned host diff. Check the complete range and both endpoints before submission.
+
+| Host | Removal | Addition | Unchanged diff context | Range |
+| --- | --- | --- | --- | --- |
+| [GitHub](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request) | `LEFT`, old line | `RIGHT`, new line | `RIGHT`, corresponding new line | `start_side`, `start_line`, `side`, `line` |
+| [GitLab](https://docs.gitlab.com/api/discussions/#create-a-new-thread-in-the-merge-request-diff) | `old_line` only | `new_line` only | Both line numbers | `position[line_range]` with start and end positions |
+
+For GitLab include both paths and the matching diff version's base, start and head SHAs. Preserve original local anchors when mapping unchanged context. If the host cannot represent the selection, keep the draft and explain why. Offer relocation, exclusion or conversion to a general comment with a source reference. Require the reviewer to choose and preview the result. Never silently move a comment to another line.
+
 ## Validate and publish
 
 1. Take exclusive submission ownership across application instances. Prevent repeated activation. Persist the selected operations before sending requests. Track pending, in-flight, remotely staged, published, failed and uncertain outcomes separately.

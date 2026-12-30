@@ -29,6 +29,8 @@ Expand either side by line count, enclosing function where supported or full fil
 
 Give each destination distinct indicators, shortcuts, navigation and visibility controls. Support copying or converting with origin history. Require deliberate selection for publication. Anchor to a whole change, file, hunk, line or range, including deleted and unchanged code. When inline posting is unavailable, offer a general draft with a source reference.
 
+Allow the same selection and annotation actions on Before and After. Retain the original pinned revision, side, path and source line numbers for each range across layout changes and revision updates. A question about removed code uses the selected old source. Never substitute the adjacent new lines. Host comment eligibility only constrains [publication](submission.md#host-specific-actions). Keep questions, notes and drafts available even outside host diff context.
+
 Support plain Markdown by default, optional classifications and blocking indicators. The embedded editor supports multiline drafts, undo/redo, fences, paste, previews, mentions and references. External editing uses reviewer preferences, `$VISUAL` or `$EDITOR`. Preview editable replacement suggestions and require acceptance before adding them to a review. Use native suggestions where supported. Leave the checkout unchanged.
 
 Show existing, outdated and unresolved conversations. Support thread navigation, filters, agent investigation, replies, resolution, reopening and editing or deleting one's own comments where allowed. Require authorization for each external action.
