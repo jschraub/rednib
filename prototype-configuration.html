@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RedNib · Configuration walkthrough</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;padding:32px 5%;max-width:1350px;background:#faf9f6;color:#222937;font:16px/1.5 system-ui,sans-serif}
+h1,h2,p{margin:0 0 12px}h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.04em}h2{font-size:18px}
+header{color:#a92e41;font-weight:750}p,small,td:last-child{color:#525d6c}
+section,article{padding:20px;background:white;border:1px solid #dddcd8;border-radius:10px;margin:12px 0;min-width:0}
+main{display:grid;grid-template-columns:1fr 1.25fr;gap:16px}
+nav,.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+button,select{font:inherit;font-size:14px;border:1px solid #c6cbd2;border-radius:6px;padding:7px 12px;background:white;color:#26364b;cursor:pointer}
+button:hover,select:hover{border-color:#28579b}button[aria-pressed=true],.next{color:white;background:#214e92;border-color:#214e92}
+button:disabled{opacity:.55;cursor:default}button:focus-visible,select:focus-visible{outline:3px solid #6894de;outline-offset:2px}
+pre{background:#19283c;color:#edf3ff;padding:16px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:6px;margin:8px 0 16px;font:14px/1.6 monospace}
+table{width:100%;text-align:left;border-collapse:collapse;font-size:14px;overflow-wrap:anywhere;table-layout:fixed}
+td,th{padding:7px 3px;border-bottom:1px solid #eee;vertical-align:top}td:nth-child(2){font-weight:600}
+th{color:#525d6c;font-weight:500}aside{background:#edf4ff;padding:12px;border-left:3px solid #28579b;margin:12px 0}
+aside.blocked{background:#fcefee;border-color:#a92e41}label{display:grid;gap:3px;font-size:13px;color:#525d6c}
+@media(max-width:850px){main{display:block}body{padding:18px 3%}article,section{padding:14px}}
+</style>
+<header>{ RedNib } &nbsp; / &nbsp; Configuration prototype</header>
+<h1>What will this review use?</h1>
+<p>How little TOML can describe a personal GitHub setup and a work GitLab workspace? Compare the proposed files with the settings that win, then try an override. All examples run in memory with synthetic accounts. Nothing reads your machine or starts a review.</p>
+<nav id="cases" aria-label="Starting configurations"></nav>
+<main>
+<article><h2>Proposed files</h2><p id="context"></p><div id="files"></div>
+<small>Workspace and repository names in these examples are labels. Credentials, local identities and unpublished work stay outside shared files.</small></article>
+<article><h2>Effective settings</h2><div aria-live="polite" id="status"></div>
+<table><thead><tr><th>Setting</th><th>Value</th><th>Source</th></tr></thead><tbody id="values"></tbody></table>
+<small>Agent and model availability are simulated. Managed permissions still require verification at launch.</small></article>
+</main>
+<section><h2>Try an override</h2><p>Choose Inherit to omit a setting. Review choices stay in this review. The local footer setting only affects this machine.</p>
+<div class="actions" id="controls"></div>
+<div class="actions"><button id="reset">Reset this example</button></div></section>
+<section><h2>Guided walkthroughs</h2><nav id="tours" aria-label="Walkthroughs"></nav>
+<p id="guide"></p><div id="steps" class="actions"></div></section>
+<script id="model">
+const model=(()=>{
+  const defaults={footer:true,theme:"terminal",icons:"unicode",powerline:false,profile:"standard",max_retries:0,skills:[],concurrency:3};
+  const builtins={
+    standard:{depth:"standard",reporting:"balanced",focus:["correctness","maintainability","error handling","testing"]},
+    quick:{depth:"quick",reporting:"significant",focus:["correctness","error handling"]},
+    comprehensive:{depth:"thorough",reporting:"detailed",focus:["all applicable areas"]}
+  };
+  const personal={host:"github.com",account:"sam",credentials:"gh",repository:"sam/api"};
+  const work={host:"gitlab.com",account:"sam-work",credentials:"glab",repository:"studio/payments"};
+  const examples=[
+    {name:"No file",workspace:"default",connection:personal,platform:"First run · after choosing an account and repository",setup:true},
+    {name:"Minimal personal",workspace:"default",connection:personal,platform:"CachyOS · GitHub"},
+    {name:"Personal + preferences",workspace:"personal",connection:personal,platform:"CachyOS · GitHub",appearance:{preset:"enhanced",footer:false},global:{max_retries:2,skills:["code-review"],criteria:["~/standards/coding-preferences.md"]},workspaceSettings:{agent:"opencode"},writing:{style:"~/standards/comments.md"},repo:{profile:"backend",max_retries:0},profiles:{backend:{depth:"thorough",focus:["correctness","security"]}}},
+    {name:"Work",workspace:"work",connection:work,platform:"macOS · GitLab",discovery:{groups:["studio"],exclude:["studio/archive"]},workspaceSettings:{agent:"claude-code",criteria:["./standards/review.md"]},writing:{style:"./standards/comments.md"}}
+  ];
+  const tools={"opencode":"OpenAI","claude-code":"Anthropic"};
+  const initial=example=>({example,local:{},repo:{...examples[example].repo},writing:{...examples[example].writing},review:{},missing:false,missingSkill:false,mismatch:false});
+  function resolve(state){
+    const ex=examples[state.example],ws=ex.workspaceSettings??{},global=ex.global??{};
+    const repo=state.repo;
+    const config={};
+    const prefix=ex.workspace==="default"?"workspace":`workspaces.${ex.workspace}`;
+    if(ex.appearance)config.appearance=ex.appearance;
+    if(Object.keys(global).length)config.review=global;
+    for(const [name,settings] of Object.entries(ex.profiles??{}))config[`profiles.${name}`]=settings;
+    if(!ex.setup)config[prefix]={[ex.connection.host.split(".")[0]]:ex.connection.account,...(ex.discovery??{repositories:[ex.connection.repository]})};
+    if(ex.workspaceSettings)config[`${prefix}.review`]=ws;
+    if(Object.keys(state.writing).length)config[`${prefix}.writing`]=state.writing;
+    if(Object.keys(repo).length)config[`${prefix}.overrides."${ex.connection.repository}".review`]=repo;
+    const files={"config.toml":config};
+    if(Object.keys(state.local).length)files["config.local.toml"]={appearance:state.local};
+    const effective={};
+    const set=(k,value,source)=>effective[k]={value,source,previous:effective[k]};
+    set("workspace",ex.workspace,ex.setup?"Setup":"config.toml");
+    for(const [k,v] of Object.entries(ex.connection))set(k,v,ex.setup?"Setup":k==="credentials"?"CLI discovery":k==="repository"&&ex.discovery?"Group discovery":"Workspace");
+    const preset=ex.appearance?.preset==="enhanced"?{theme:"rednib",icons:"nerd-font",powerline:true}:{};
+    const layers=[["Built-in",{...defaults,...builtins.standard}],["Enhanced preset",preset],["Global",{...ex.appearance,...global}],["Global · local",state.local],["Workspace",ws],["Repository",repo],["This review",state.review]];
+    const selected=layers.findLastIndex(([,settings])=>settings.profile!==undefined);
+    for(const [index,[scope,settings]] of layers.entries()){
+      if(index===selected && index!==0){
+        const name=settings.profile;
+        const profile={...builtins[name],...ex.profiles?.[name]};
+        for(const [k,v] of Object.entries(profile))set(k,v,`Profile · ${name}`);
+      }
+      for(const [k,v] of Object.entries(settings))set(k,v,scope);
+    }
+    const agent=effective.agent?.value;
+    if(!agent)set("agent","Unselected","Manual review");
+    const unavailable=agent && state.missing;
+    const missingSkill=agent && state.missingSkill && effective.skills.value.includes("code-review");
+    const blocked=state.mismatch||unavailable||missingSkill;
+    const writer=state.writing.agent??agent;
+    if(state.writing.style)set("writing style",state.writing.style,"Workspace");
+    if(writer)set("writer",writer,state.writing.agent?"Workspace":"Review agent");
+    if(writer)set("writer tools","Context only","Managed");
+    if(agent && !blocked){
+      set("provider",tools[agent],"Installed agent");
+      set("model","Agent default","Installed agent");
+      set("execution","Managed","Built-in");
+    }
+    const status=state.mismatch?`Connection blocked. ${ex.connection.credentials} returned a different account. Expected ${ex.connection.account}. Local drafts remain available.`:
+      unavailable?`${agent} is unavailable. Manual review is available.`:
+      missingSkill?"Review run blocked: code-review is missing. Restore the skill or change the selection. Manual review is available.":
+      agent?"Manual review available. The selected agent passes these example settings.":"Manual review available. Choose an agent to request assistance.";
+    return {files,effective,status,blocked};
+  }
+  function toml(tables){
+    return Object.entries(tables).map(([name,fields])=>`[${name}]\n`+
+      Object.entries(fields).map(([key,value])=>`${key} = ${JSON.stringify(value)}`).join("\n")).join("\n\n");
+  }
+  return {examples,initial,resolve,toml};
+})();
+</script>
+<script>
+const el=id=>document.getElementById(id);
+const make=(tag,text)=>{const node=document.createElement(tag);node.textContent=text;return node};
+const button=(label,fn)=>{const node=make("button",label);node.onclick=fn;return node};
+const fields=[
+  ["Local footer","local","footer",[["Show",true],["Hide",false]]],
+  ["Repository retries","repo","max_retries",[["Zero",0],["One",1],["Two",2]]],
+  ["Repository skills","repo","skills",[["None",[]],["Security",["security-review"]]]],
+  ["Workspace writer","writing","agent",[["OpenCode","opencode"],["Claude Code","claude-code"]]],
+  ["Repository agent","repo","agent",[["OpenCode","opencode"],["Claude Code","claude-code"]]],
+  ["Review profile","review","profile",[["Quick","quick"],["Standard","standard"],["Comprehensive","comprehensive"],["Backend (custom)","backend"]]],
+  ["Review agent","review","agent",[["OpenCode","opencode"],["Claude Code","claude-code"]]],
+  ["Installed agent",null,"missing",[["Available",false],["Missing",true]]],
+  ["code-review skill",null,"missingSkill",[["Available",false],["Missing",true]]],
+  ["CLI account",null,"mismatch",[["Matches",false],["Different user",true]]]
+];
+const tours=[
+  ["First review",0,"Compare setup with a minimal file. Pick an agent just for this review and check which settings stay out of the file.",
+   [["Show minimal TOML",1],["Choose OpenCode for this run","review","agent","opencode"],["Simulate missing agent",null,"missing",true]]],
+  ["Explicit opt-outs",2,"Global retries are two. This repository resets them to zero. Try clearing skills and overriding the hidden footer on this machine.",
+   [["Clear inherited skills","repo","skills",[]],["Show footer locally","local","footer",true],["Use Quick once","review","profile","quick"]]],
+  ["Work defaults",3,"Override Claude Code for a repository, then select it for one review. Check what stays available if the CLI returns a different identity.",
+   [["Request OpenCode","repo","agent","opencode"],["Select Claude Code for this review","review","agent","claude-code"],["Change CLI account",null,"mismatch",true]]],
+  ["Separate writer",3,"Keep Claude Code for review. Try a different writer, then restore inheritance.",
+   [["Try OpenCode for writing","writing","agent","opencode"],["Inherit the review agent","writing","agent",undefined]]],
+  ["Missing skill",2,"A skill referenced in shared dotfiles is missing on this machine. Compare clearing the list with inheriting it.",
+   [["Remove code-review",null,"missingSkill",true],["Clear repository skills","repo","skills",[]],["Restore inheritance","repo","skills",undefined],["Restore code-review",null,"missingSkill",false]]],
+  ["Named profiles",2,"Backend changes depth and focus. Switch profiles and watch reporting change while the selected skills and agent stay in place.",
+   [["Choose Quick","review","profile","quick"],["Choose Backend","review","profile","backend"],["Replace repository skills","repo","skills",["security-review"]],["Choose Standard","review","profile","standard"]]]
+];
+let state=model.initial(0),tour=0,step=0;
+function set(scope,key,value){
+  if(!scope)state={...state,[key]:value};
+  else{
+    const settings={...state[scope]};
+    if(value===undefined)delete settings[key];else settings[key]=value;
+    state={...state,[scope]:settings};
+  }
+}
+const inputs=fields.map(([title,scope,key,choices])=>{
+  const label=make("label",title),select=make("select","");
+  const options=scope?[["Inherit",undefined],...choices]:choices;
+  options.forEach(([text])=>select.add(new Option(text)));
+  select.onchange=()=>{tour=-1;set(scope,key,options[select.selectedIndex][1]);render()};
+  label.append(select);el("controls").append(label);
+  return ()=>{
+    if(key==="profile")select.options[4].disabled=!model.examples[state.example].profiles?.backend;
+    const value=(scope?state[scope]:state)[key];
+    select.selectedIndex=options.findIndex(([,v])=>JSON.stringify(v)===JSON.stringify(value));
+  };
+});
+function start(i){state=model.initial(i);tour=-1;render()}
+model.examples.forEach((ex,i)=>el("cases").append(button(ex.name,()=>start(i))));
+tours.forEach(([name,i],n)=>el("tours").append(button(name,()=>{tour=n;step=0;state=model.initial(i);render()})));
+el("reset").onclick=()=>start(state.example);
+function render(){
+  const ex=model.examples[state.example],{files,effective,status,blocked}=model.resolve(state);
+  el("context").textContent=ex.platform;
+  el("files").replaceChildren();
+  for(const [name,tables] of Object.entries(files)){
+    const text=model.toml(tables);
+    el("files").append(make("strong",name),make("pre",text||"# No file needed. Setup supplies this connection."));
+  }
+  if(Object.keys(state.review).length)el("files").append(make("strong","Temporary · this review only"),make("pre",model.toml({review:state.review})));
+  const notice=make("aside",status);if(blocked)notice.className="blocked";el("status").replaceChildren(notice);
+  el("values").replaceChildren();
+  const display=v=>Array.isArray(v)?v.join(", ")||"None":String(v);
+  for(const [key,{value,source,previous}] of Object.entries(effective)){
+    const row=make("tr","");for(const field of [key.replaceAll("_"," "),display(value),source])row.append(make("td",field));
+    if(previous){
+      const details=make("details","");details.append(make("summary","Earlier values"));
+      for(let item=previous;item;item=item.previous)details.append(make("div",`${item.source}: ${display(item.value)}`));
+      row.lastChild.append(details);
+    }
+    el("values").append(row);
+  }
+  inputs.forEach(sync=>sync());
+  for(const [id,active] of [["cases",state.example],["tours",tour]])Array.from(el(id).children).forEach((b,i)=>b.setAttribute("aria-pressed",String(active===i)));
+  el("steps").replaceChildren();
+  el("guide").textContent=tour<0?"Choose a walkthrough to reset the example.":tours[tour][2];
+  if(tour<0)return;
+  tours[tour][3].forEach(([label,scope,k,v],i)=>{
+    const b=button(`${i+1}. ${label}`,()=>{
+      if(typeof scope==="number")state=model.initial(scope);else set(scope,k,v);
+      step++;render();
+    });
+    b.disabled=i!==step;if(!b.disabled)b.className="next";el("steps").append(b);
+  });
+}
+render();
+</script>
+</html>
