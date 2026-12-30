@@ -11,6 +11,7 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 RedNib is in design. Follow the [Wayfinder map](https://github.com/jschraub/rednib/issues/1) for open decisions.
 
 - [Reviewer experience and command palette](docs/experience.md)
+- [Visual design and terminal interaction](docs/interaction.md)
 - [Workspaces and defaults](docs/workspaces.md)
 - [Review inbox](docs/inbox.md)
 - [Review sessions](docs/sessions.md)
