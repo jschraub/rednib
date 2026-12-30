@@ -36,13 +36,19 @@ Use the installed [Git CLI](repositories.md) with explicit arguments and machine
 | Component | Responsibility |
 | --- | --- |
 | Agent adapter | Translate the installed runtime's invocation and event protocol. |
-| Execution manager | Own process lifetime, resource limits, cancellation and cleanup. |
+| Execution manager | Own whole-run scheduling, resource limits, cancellation and cleanup, including during agent backoff. |
 | Isolation adapter | Establish and verify platform restrictions before releasing review content. |
 | Context resolver | Resolve approved instructions, skills and pinned code at launch. |
 | Response parser | Convert structured output into typed findings, answers and recoverable errors. |
 | Tool broker | Enforce authorized read-only repository access on every request. Writers receive no tools. |
 
 Test each component independently. The core owns authorization policy. Adapters report capabilities and enforce the approved scope. A new runtime must satisfy the same [Managed validation checks](agents.md#required-validation-before-enabling-an-integration).
+
+The agent handles inference retries within a run. The core applies [review execution retry rules](agents.md#activity-and-retries) to terminal outcomes. A runtime retry event updates progress without consuming a RedNib restart or resetting the execution deadline. No inference gateway is required for retry accounting.
+
+Keep repository access separate from inference routing. Reviewers use the read-only tool broker. An inference gateway is optional and specific to the runtime. Prefer direct provider connections when the isolation adapter can enforce authorized destinations, organization policy and inference scope. A destination allowlist alone cannot distinguish a requested review from an auxiliary inference call to the same provider.
+
+Require [existing subscription compatibility](agents.md#subscription-authentication) for the initial OpenCode/OpenAI and Claude Code/Claude Team combinations. Let the installed agent manage sign-in and renewal. Pass typed authentication outcomes to the core. Keep tokens out of events, commands, databases and diagnostics. Evaluate a gateway for OpenCode independently. Defer one for Claude Code unless necessary, authorized and verified to preserve both policy enforcement and billing.
 
 Run the [disposable isolation prototype](https://github.com/jschraub/rednib/issues/23) before implementing production Managed execution. Evaluate Bubblewrap, namespaces, restricted mounts and controlled networking on Linux. Evaluate supported sandboxing mechanisms and, if needed, lightweight virtualization on macOS. These are candidates pending evidence. Gate each runtime and platform independently. If required protections cannot be established, disable the affected assistance and keep manual review available.
 

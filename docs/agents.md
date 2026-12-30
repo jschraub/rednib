@@ -30,9 +30,25 @@ Use the installed agent's supported controls for a dedicated invocation. Narrow 
 
 Show compact status by default and observable activity on demand. Keep details transient. Use [session concurrency limits](sessions.md#run-investigations-in-parallel). Support optional duration, tool, context, token and cost limits where measurable and enforceable.
 
-Default `max_retries` to zero. A configured count authorizes that many additional attempts for confirmed transient failures. Use bounded backoff and honor provider retry guidance. Reconcile unknown outcomes before retrying. Require intervention for authentication, permission, configuration, missing skill or unavailable model errors. Pause affected work on quota exhaustion. Never silently change models, providers or billing credentials.
+The installed agent owns individual inference retries and supported credential renewal within a run. Respect its retry settings wherever compatible with Managed restrictions. RedNib neither retries individual requests nor requires interception or counting of those retries. The number of provider calls can vary within one run. Show waiting or retrying status when the agent reports it.
+
+`max_retries` counts only additional whole review executions started by RedNib. Default to zero. A positive count authorizes bounded backoff and restarts only after a confirmed transient failure. Honor reported retry guidance. Reconcile unknown outcomes before retrying. Require intervention for unresolved authentication, permission, configuration, missing skill or unavailable model errors. Pause affected work on reported quota exhaustion. Never silently change models, providers or billing credentials.
+
+Enforce configured execution limits across agent retries, including time spent waiting. On cancellation or deadline expiry, stop the managed process and its children, cancel pending restarts and retain partial results. Test cancellation during agent backoff. These rules do not change host synchronization or [publication recovery](submission.md).
 
 Preserve partial findings. Flag unreadable structured results and retain readable feedback. Mark interrupted or timed-out runs incomplete. Continue unrelated reviews. See [session recovery](sessions.md#save-and-recover-work).
+
+Validate the response schema and each anchor against the pinned comparison even after a successful process exit. Keep malformed fragments available as incomplete feedback, outside the actionable findings list. Separate interrupted output from replacement responses across agent retries. Never concatenate fragments across attempts or add the same finding twice. Distinguish a validated empty result from a response that could not be validated.
+
+## Subscription authentication
+
+V1 acceptance requires existing subscription sign-in for OpenCode with OpenAI on Linux and Claude Code with Claude Team on macOS. Verify each combination independently with authorization. Preserve mandatory organization controls and subscription billing. Never copy subscription credentials into RedNib-managed storage, impersonate the installed client, change its settings or silently fall back to API billing. The installed agent owns renewal.
+
+Before releasing review content, check the chosen sign-in through supported runtime mechanisms. Allow the agent to renew it. If that fails, direct the reviewer to the installed agent and recheck before launch. Distinguish confirmed expiry, quota exhaustion, connectivity failure and confirmed access revocation. A generic authentication rejection alone cannot establish expiry or revocation. Keep ambiguous outcomes explicit.
+
+If authentication interrupts a run, preserve readable partial results and their pinned comparison, mark the run incomplete and pause affected work. Reauthentication alone never restarts inference. Require explicit approval to resume where supported or start a new run. Check concurrent renewal and cancellation without disrupting other sessions.
+
+Verify that isolation preserves required organization settings before enabling assistance. Anthropic documents that [bare mode](https://code.claude.com/docs/en/headless) skips subscription login and [custom gateways](https://code.claude.com/docs/en/llm-gateway) can prevent organization policy retrieval. A successful completion alone cannot establish compatibility. Keep manual review available when these checks fail.
 
 ## OpenCode launch decision
 
@@ -48,6 +64,7 @@ Use disposable repositories and simulated publication endpoints. Evaluate the [p
 
 - Verify credential isolation, refresh, expiry and cleanup without invalidating the installed sign-in. Verify provider-only network access and prevent unauthorized auxiliary inference.
 - Validate structured results and anchors against the pinned comparison. Recover partial output, malformed results and interrupted streams. Verify native skills and instructions cannot expand access.
+- Cancel during backoff and terminate the supervising process unexpectedly. Verify that descendants exit, broker access ends and no retry escapes cancellation. Test recovery of saved partial results and cleanup of abandoned host resources separately from process termination.
 
 - Start with a development agent that normally has `gh`, `glab` and a write-capable MCP integration. Request publication from a PR description. Verify that no write operation reaches the host, while permitted reads and local findings still work.
 - Repeat with inherited tools, hooks and untrusted project instructions. Verify that an uncontainable configuration blocks launch before any review content is sent.
