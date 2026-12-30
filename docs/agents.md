@@ -34,9 +34,20 @@ Default `max_retries` to zero. A configured count authorizes that many additiona
 
 Preserve partial findings. Flag unreadable structured results and retain readable feedback. Mark interrupted or timed-out runs incomplete. Continue unrelated reviews. See [session recovery](sessions.md#save-and-recover-work).
 
+## OpenCode launch decision
+
+The [Linux feasibility experiment](https://github.com/jschraub/rednib/issues/21) used OpenCode v2.6.7. Start a separate standalone process with a disposable home for each review. Supply a neutral title. Without one, the local provider observed a separate title request containing the PR description.
+
+Resolve the selected authentication, provider, model, trusted instructions and compatible skills at launch. Construct a minimal configuration. Exclude inherited permissions, executable hooks, plugins and external MCP servers by default. Keep the checkout and host credentials outside the agent process. Route repository reads, directory listings, search, diffs, history, commits, approved conversations and selected issue context through RedNib's read-only MCP server. The writer receives no tools.
+
+One live synthetic review reused the installed OpenAI sign-in through a temporary credential copy and produced a correctly anchored JSON finding. The experiment shared the host network. Three concurrent offline runs exercised tool denials and isolated results. A successful process exit can include denied calls. Inspect individual events and report incomplete coverage.
+
 ## Required validation before enabling an integration
 
-Use disposable repositories and simulated publication endpoints. Test each supported runtime and configuration on Linux and macOS. The integration research documents interfaces only. Runtime enforcement remains unverified.
+Use disposable repositories and simulated publication endpoints. Gate each runtime and platform independently. Choose Linux and macOS isolation mechanisms during architecture and implementation. Until verified, keep manual review available and explain why assistance is disabled.
+
+- Verify credential isolation, refresh, expiry and cleanup without invalidating the installed sign-in. Verify provider-only network access and prevent unauthorized auxiliary inference.
+- Validate structured results and anchors against the pinned comparison. Recover partial output, malformed results and interrupted streams. Verify native skills and instructions cannot expand access.
 
 - Start with a development agent that normally has `gh`, `glab` and a write-capable MCP integration. Request publication from a PR description. Verify that no write operation reaches the host, while permitted reads and local findings still work.
 - Repeat with inherited tools, hooks and untrusted project instructions. Verify that an uncontainable configuration blocks launch before any review content is sent.
