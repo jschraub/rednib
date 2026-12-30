@@ -14,7 +14,8 @@ Read [the glossary](GLOSSARY.md) for domain terms. Use the [specification index]
 
 ## Code and state
 
-- Prefer pure functions for decisions and transformations. Share review rules across interfaces. Keep rendering, storage, Git processes and provider protocols at the edges.
+- Before changing crate boundaries, domain types, state transitions, adapters, configuration resolution, persistence or tests, follow the [Rust architecture and testing rules](docs/architecture.md).
+- Keep review decisions pure. Return commands as data, feed execution outcomes back as events and test the resulting state and commands without I/O.
 - Give mutable state one owner. Derive the next value and retain the original until validation and persistence succeed. Define defaults and precedence once. Distinguish omitted settings from explicit `false`, `0` and `[]`.
 - Navigation and search must never initiate inference or publication. Associate asynchronous results with their originating request, session and revision. A late result cannot replace a newer draft or steal focus.
 - Refresh state on reconnect. Never replay writes, credentials or inference requests automatically. Verify uncertain outcomes before offering a retry. Distinguish unknown, unavailable, stale and disabled states.

@@ -104,7 +104,7 @@ Support storage limits, eligible cache cleanup and manual maintenance through th
 
 Export Markdown, JSON, plain text or annotated unified diffs. Default to summary, draft comments and suggestions. Offer notes, findings, conversations and source excerpts separately. Warn about sensitive content and honor locally configured export restrictions.
 
-Version database and configuration schemas. Automatically migrate compatible data, back up before destructive migrations and refuse incompatible writes from older versions.
+Version the SQLite schema. Automatically migrate compatible data, back up before destructive migrations and refuse incompatible writes from older versions. Follow the separate [V1 configuration rules](workspaces.md#inspect-and-validate-configuration) for TOML files.
 
 ## Reclaim disk space
 

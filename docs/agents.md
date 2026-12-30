@@ -44,7 +44,7 @@ One live synthetic review reused the installed OpenAI sign-in through a temporar
 
 ## Required validation before enabling an integration
 
-Use disposable repositories and simulated publication endpoints. Gate each runtime and platform independently. Choose Linux and macOS isolation mechanisms during architecture and implementation. Until verified, keep manual review available and explain why assistance is disabled.
+Use disposable repositories and simulated publication endpoints. Evaluate the [platform isolation candidates](architecture.md#managed-agents) in [prototype #23](https://github.com/jschraub/rednib/issues/23) before production agent execution. Gate each runtime and platform independently. Until verified, keep manual review available and explain why assistance is disabled.
 
 - Verify credential isolation, refresh, expiry and cleanup without invalidating the installed sign-in. Verify provider-only network access and prevent unauthorized auxiliary inference.
 - Validate structured results and anchors against the pinned comparison. Recover partial output, malformed results and interrupted streams. Verify native skills and instructions cannot expand access.
