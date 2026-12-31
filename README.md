@@ -8,6 +8,8 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
+`[workspace.alerts]` defaults to in-app delivery. Set `events = ["direct", "requested_again", "reply", "mention", "wake", "agent_complete", "agent_failed"]` to specify the default list explicitly. Optional events include `team`, `commit`, `ci`, `resolved`, `merged`, `closed`. A repository `alerts` table replaces the workspace policy. `bell = true`, `desktop = true` and `command = ["/absolute/path/to/helper"]` opt into external delivery. The helper receives one additional argument. `detail` is `minimal` by default, `restricted` for workspace and event or `full` for pull details. Conversation and agent signals are currently synthetic.
+
 `[workspace.sync]` sets `inbox = 300`, `review = 120` and `discovery = 3600` in seconds. Instances sharing an account and inbox coordinate through SQLite. `r` requests refresh. The last complete snapshot remains available after an outage. GitHub list pages use conditional requests where an ETag is available.
 
 Use `:mine`, `:history` and `:inbox` to switch local sections. History retains confirmed closures and merges observed during refresh. `filter date:2026-01 outcome:merged revision:abc` matches the last update date, outcome and head prefix. Each section has separate filters.

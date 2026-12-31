@@ -34,6 +34,7 @@ pub struct Writing {
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Override {
+    pub alerts: Option<rednib_core::alerts::Alerts>,
     pub discovery: Option<rednib_core::inbox::Rules>,
     pub appearance: Appearance,
     pub review: Review,
@@ -42,6 +43,7 @@ pub struct Override {
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Workspace {
+    pub alerts: rednib_core::alerts::Alerts,
     pub sync: Schedule,
     pub views: BTreeMap<String, String>,
     pub priority: rednib_core::queue::Priority,
@@ -280,6 +282,17 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
     })
 }
 fn validate(w: &Workspace) -> Result<(), String> {
+    for a in
+        std::iter::once(&w.alerts).chain(w.overrides.values().filter_map(|o| o.alerts.as_ref()))
+    {
+        if a.command
+            .first()
+            .is_some_and(|p| !Path::new(p).is_absolute())
+            || a.command.iter().any(|s| s.contains('\0'))
+        {
+            return Err("Alert commands require an absolute executable path".into());
+        }
+    }
     if [w.sync.inbox, w.sync.review, w.sync.discovery]
         .iter()
         .any(|v| !(1..=86400).contains(v))

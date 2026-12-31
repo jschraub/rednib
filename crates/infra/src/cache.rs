@@ -24,6 +24,7 @@ impl Cache {
             .map_err(io::Error::other)?;
         db.execute_batch("PRAGMA journal_mode=WAL;
           CREATE TABLE IF NOT EXISTS accounts(login TEXT PRIMARY KEY, uid INTEGER NOT NULL, selected TEXT);
+          CREATE TABLE IF NOT EXISTS delivered(login TEXT,event TEXT,PRIMARY KEY(login,event));
           CREATE TABLE IF NOT EXISTS sync(login TEXT,scope TEXT,generation INTEGER,expires INTEGER,requested INTEGER,PRIMARY KEY(login,scope));
           CREATE TABLE IF NOT EXISTS local(login TEXT,key TEXT,value TEXT NOT NULL,PRIMARY KEY(login,key));
           CREATE TABLE IF NOT EXISTS snapshots(login TEXT,repo TEXT,updated INTEGER,payload TEXT NOT NULL,PRIMARY KEY(login,repo));").map_err(io::Error::other)?;
@@ -74,6 +75,12 @@ impl Cache {
     }
     pub fn owns(&self) -> bool {
         self.lease.is_some()
+    }
+    pub fn claim_alert(&self, key: &str) -> rusqlite::Result<bool> {
+        Ok(self.db.execute(
+            "INSERT OR IGNORE INTO delivered VALUES(?,?)",
+            params![self.login, key],
+        )? == 1)
     }
     pub fn identity(&self) -> rusqlite::Result<Option<(u64, Option<String>)>> {
         self.db
@@ -175,6 +182,8 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut a = Cache::open(home.path(), "sam").unwrap();
         let mut b = Cache::open(home.path(), "sam").unwrap();
+        assert!(a.claim_alert("7:Direct:1").unwrap());
+        assert!(!b.claim_alert("7:Direct:1").unwrap());
         assert_eq!(a.coordinate("org/r", 10).unwrap(), Some(true));
         assert_eq!(b.coordinate("org/r", 11).unwrap(), None);
         b.request("org/r").unwrap();
