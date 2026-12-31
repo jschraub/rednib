@@ -8,6 +8,8 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
+`rednib init` creates a minimal file without replacing an existing one. `config validate`, `config show [OWNER/REPO]` and `config schema` work offline. Use `--config PATH` or `--workspace NAME`. See [workspace examples](docs/workspaces.md). The Configuration palette action shows effective interface settings and review defaults. Start with `--demo` to suppress configured GitHub access.
+
 Select a repository with Enter or use `rednib --github LOGIN OWNER/REPO`. Enter opens pull request metadata. Escape cancels pending results or returns to the list. Full hosted diffs follow in M3.
 
 Use `rednib --github LOGIN` to connect the default workspace through an existing `gh` sign-in. RedNib asks for that user's token, checks `/user` on GitHub.com and leaves the active CLI account unchanged. Press `r` to reconnect. `--demo` runs the offline walkthrough.

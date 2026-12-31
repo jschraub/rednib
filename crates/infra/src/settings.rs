@@ -7,7 +7,7 @@ use std::{
 
 pub type Overrides = BTreeMap<String, Vec<String>>;
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Keyboard {
     pub preset: Preset,
@@ -17,7 +17,7 @@ pub struct Keyboard {
     pub code: Overrides,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Preset {
     #[default]
@@ -25,20 +25,29 @@ pub enum Preset {
     Vim,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
+#[derive(Default, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    pub include: Vec<String>,
+    pub workspace: Option<crate::config::Workspace>,
+    pub workspaces: BTreeMap<String, crate::config::Workspace>,
+    pub appearance: crate::config::Appearance,
+    pub review: crate::config::Review,
+    pub writing: crate::config::Writing,
     pub mouse: Option<bool>,
     pub footer: Option<bool>,
     pub theme: Option<Theme>,
     pub keyboard: Keyboard,
 }
 
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[derive(
+    Default, Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
     Terminal,
+    #[serde(alias = "rednib")]
     Dark,
     Light,
     Enhanced,

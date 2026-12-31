@@ -22,6 +22,7 @@ enum Page {
 }
 #[derive(Clone)]
 struct Source {
+    workspace: String,
     uid: Option<u64>,
     login: String,
     repo: Option<String>,
@@ -46,8 +47,18 @@ pub struct Live {
     pulls: Vec<Pull>,
 }
 impl Live {
-    pub fn start(app: &mut App, c: &mut Controls) -> io::Result<Option<Self>> {
-        let args: Vec<_> = std::env::args().skip(1).collect();
+    pub fn start(
+        app: &mut App,
+        c: &mut Controls,
+        mut args: Vec<String>,
+    ) -> io::Result<Option<Self>> {
+        if args.is_empty()
+            && let Some(resolved) = &c.resolved
+            && let Some(login) = &resolved.workspace.github
+        {
+            args = vec!["--github".into(), login.clone()];
+            args.extend(resolved.workspace.repositories.first().cloned());
+        }
         if args.is_empty() || args == ["--demo"] || cfg!(test) {
             return Ok(None);
         }
@@ -60,12 +71,18 @@ impl Live {
         }
         app.changes.clear();
         app.state = Default::default();
+        let workspace = c
+            .resolved
+            .as_ref()
+            .map_or("default", |s| s.label.as_str())
+            .to_string();
         let dir = settings::location("XDG_STATE_HOME", ".local/state")
             .ok_or(io::Error::other("Missing state directory"))?
-            .join("default");
+            .join(&workspace);
         let cache = Cache::open(&dir, &args[1])?;
         let identity = cache.identity().map_err(io::Error::other)?;
         let source = Source {
+            workspace,
             uid: identity.as_ref().map(|v| v.0),
             login: args[1].clone(),
             repo: args.get(2).cloned().or_else(|| identity.and_then(|v| v.1)),
@@ -96,7 +113,10 @@ impl Live {
             return;
         }
         let source = self.source.clone();
-        c.workspace = format!("default / loading @{} [Esc] Cancel", source.login);
+        c.workspace = format!(
+            "{} / loading @{} [Esc] Cancel",
+            source.workspace, source.login
+        );
         if let Some(t) = self.updated {
             c.workspace = format!(
                 "default / @{} / stale {}s / refreshing",
@@ -141,7 +161,10 @@ impl Live {
         };
         self.pending = None;
         let label = self.source.repo.as_deref().unwrap_or("Choose repository");
-        c.workspace = format!("default / @{} / {label}", self.source.login);
+        c.workspace = format!(
+            "{} / @{} / {label}",
+            self.source.workspace, self.source.login
+        );
         match result {
             Ok(Page::Repositories(repos)) => {
                 app.changes = repos

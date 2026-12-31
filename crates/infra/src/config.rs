@@ -1,0 +1,281 @@
+use crate::{
+    github::{name, repository},
+    settings::{Settings, Theme},
+};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+use toml::Value;
+
+#[derive(Clone, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Appearance {
+    pub preset: Option<Theme>,
+    pub footer: Option<bool>,
+    pub mouse: Option<bool>,
+}
+#[derive(Clone, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Review {
+    pub agent: Option<String>,
+    pub skills: Option<Vec<String>>,
+    pub criteria: Option<Vec<String>>,
+    pub max_retries: Option<u16>,
+}
+#[derive(Clone, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Writing {
+    pub style: Option<String>,
+}
+#[derive(Clone, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Override {
+    pub appearance: Appearance,
+    pub review: Review,
+    pub writing: Writing,
+}
+#[derive(Clone, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Workspace {
+    pub github: Option<String>,
+    pub repositories: Vec<String>,
+    pub appearance: Appearance,
+    pub review: Review,
+    pub writing: Writing,
+    pub overrides: BTreeMap<String, Override>,
+}
+pub struct Resolved {
+    pub settings: Settings,
+    pub workspace: Workspace,
+    pub label: String,
+    pub explanation: String,
+}
+
+fn merge(base: &mut Value, patch: Value) {
+    if let (Value::Table(a), Value::Table(b)) = (&mut *base, &patch) {
+        for (key, value) in b {
+            if let Some(prev) = a.get_mut(key) {
+                merge(prev, value.clone());
+            } else {
+                a.insert(key.clone(), value.clone());
+            }
+        }
+    } else {
+        *base = patch;
+    }
+}
+fn relative(dir: &Path, path: &str) -> PathBuf {
+    match path.strip_prefix("~/").zip(std::env::var_os("HOME")) {
+        Some((tail, home)) => PathBuf::from(home).join(tail),
+        None => dir.join(path),
+    }
+}
+fn paths(dir: &Path, node: &mut Value) {
+    if let Value::Table(fields) = node {
+        for (key, v) in fields {
+            match (key.as_str(), v) {
+                ("style", Value::String(path)) => *path = relative(dir, path).display().to_string(),
+                ("criteria" | "skills", Value::Array(items)) => {
+                    for item in items {
+                        if let Value::String(path) = item
+                            && (key == "criteria" || path.contains('/'))
+                        {
+                            *path = relative(dir, path).display().to_string();
+                        }
+                    }
+                }
+                (_, v) => paths(dir, v),
+            }
+        }
+    }
+}
+fn read(
+    file: &Path,
+    depth: usize,
+    base: &mut Value,
+    sources: &mut Vec<String>,
+) -> Result<(), String> {
+    if depth > 12 || sources.len() > 64 {
+        return Err("Check recursive or excessive includes".into());
+    }
+    let text = fs::read_to_string(file).map_err(|_| format!("Cannot read {}", file.display()))?;
+    let issue = |e: toml::de::Error| {
+        let line = text[..e.span().map_or(0, |s| s.start)]
+            .lines()
+            .count()
+            .max(1);
+        let reason = if e.message().starts_with("unknown field") {
+            e.message().split(',').next().unwrap_or("Unknown key")
+        } else {
+            "Check key, syntax and type"
+        };
+        format!("{}:{line}: {reason}", file.display())
+    };
+    let parsed: Settings = toml::from_str(&text).map_err(issue)?;
+    let dir = file.parent().unwrap_or(Path::new("."));
+    for path in parsed.include {
+        read(&relative(dir, &path), depth + 1, base, sources)?;
+    }
+    let mut value: Value = toml::from_str(&text).map_err(issue)?;
+    paths(dir, &mut value);
+    sources.push(file.display().to_string());
+    merge(base, value);
+    Ok(())
+}
+pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<Resolved, String> {
+    let mut raw = Value::Table(Default::default());
+    let mut sources = vec![];
+    if file.try_exists().map_err(|_| "Cannot inspect config")? {
+        read(file, 0, &mut raw, &mut sources)?;
+    }
+    let local = file.with_file_name("config.local.toml");
+    if local != file && local.exists() {
+        read(&local, 0, &mut raw, &mut sources)?;
+    }
+    let mut settings: Settings = raw
+        .try_into()
+        .map_err(|_| "Invalid combined configuration")?;
+    if settings.workspace.is_some() && !settings.workspaces.is_empty() {
+        return Err("Use either workspace or workspaces".into());
+    }
+    for (key, w) in &settings.workspaces {
+        if !name(key) {
+            return Err("Invalid workspace name".into());
+        }
+        validate(w)?;
+    }
+    let (label, workspace) = if settings.workspaces.is_empty() {
+        if label.is_some_and(|s| s != "default") {
+            return Err("Unknown workspace".into());
+        }
+        (
+            "default".to_string(),
+            settings.workspace.clone().unwrap_or_default(),
+        )
+    } else {
+        let key = label
+            .or_else(|| {
+                (settings.workspaces.len() == 1)
+                    .then(|| settings.workspaces.keys().next().unwrap().as_str())
+            })
+            .ok_or("Select --workspace NAME")?;
+        (
+            key.into(),
+            settings
+                .workspaces
+                .get(key)
+                .ok_or("Unknown workspace")?
+                .clone(),
+        )
+    };
+    validate(&workspace)?;
+    let exact = repo
+        .or_else(|| workspace.repositories.first().map(String::as_str))
+        .and_then(|r| workspace.overrides.get(r))
+        .cloned()
+        .unwrap_or_default();
+    let mut explanation = format!("Workspace {label}; files in order: {}", sources.join(", "));
+    for (scope, appearance, review, writing) in [
+        (
+            "global",
+            &settings.appearance,
+            &settings.review.clone(),
+            &settings.writing.clone(),
+        ),
+        (
+            "workspace",
+            &workspace.appearance,
+            &workspace.review,
+            &workspace.writing,
+        ),
+        (
+            "repository",
+            &exact.appearance,
+            &exact.review,
+            &exact.writing,
+        ),
+    ] {
+        settings.footer = appearance.footer.or(settings.footer);
+        settings.theme = appearance.preset.or(settings.theme);
+        settings.mouse = appearance.mouse.or(settings.mouse);
+        if review.skills.is_some() {
+            settings.review.skills.clone_from(&review.skills);
+        }
+        if review.criteria.is_some() {
+            settings.review.criteria.clone_from(&review.criteria);
+        }
+        if review.agent.is_some() {
+            settings.review.agent.clone_from(&review.agent);
+        }
+        if writing.style.is_some() {
+            settings.writing.style.clone_from(&writing.style);
+        }
+        settings.review.max_retries = review.max_retries.or(settings.review.max_retries);
+        explanation.push_str(&format!(
+            "\n{scope}: footer={} mouse={} theme={:?} retries={} skills={} criteria={}",
+            settings.footer.unwrap_or(true),
+            settings.mouse.unwrap_or(true),
+            settings.theme.unwrap_or_default(),
+            settings.review.max_retries.unwrap_or(0),
+            settings.review.skills.as_ref().map_or(0, Vec::len),
+            settings.review.criteria.as_ref().map_or(0, Vec::len)
+        ));
+    }
+    Ok(Resolved {
+        settings,
+        workspace,
+        label,
+        explanation,
+    })
+}
+fn validate(w: &Workspace) -> Result<(), String> {
+    if w.github.as_deref().is_some_and(|s| !name(s))
+        || w.repositories
+            .iter()
+            .chain(w.overrides.keys())
+            .any(|r| !repository(r))
+    {
+        return Err("Check GitHub login and OWNER/REPO references".into());
+    }
+    Ok(())
+}
+pub fn schema() -> String {
+    serde_json::to_string_pretty(&schemars::schema_for!(Settings)).unwrap()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn included_paths_and_replacements() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("config.toml");
+        fs::create_dir(d.path().join("shared")).unwrap();
+        fs::write(
+            d.path().join("shared/base.toml"),
+            "[review]\nskills=['one']\ncriteria=['x.md']\nmax_retries=4",
+        )
+        .unwrap();
+        fs::write(&f,"include=['shared/base.toml']\n[workspace]\ngithub='sam'\n[workspace.overrides.'org/api'.review]\nskills=[]\nmax_retries=0").unwrap();
+        fs::write(
+            d.path().join("config.local.toml"),
+            "[appearance]\nfooter=false",
+        )
+        .unwrap();
+        let s = resolve(&f, None, Some("org/api")).unwrap().settings;
+        assert_eq!(s.footer, Some(false));
+        assert_eq!(s.review.max_retries, Some(0));
+        assert!(s.review.skills.unwrap().is_empty());
+        assert!(s.review.criteria.unwrap()[0].ends_with("shared/x.md"));
+        fs::write(&f, "token='secret-value'").unwrap();
+        assert!(
+            !resolve(&f, None, None)
+                .err()
+                .unwrap()
+                .contains("secret-value")
+        );
+    }
+}

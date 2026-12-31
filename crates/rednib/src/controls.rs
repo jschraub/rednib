@@ -11,6 +11,7 @@ pub enum Command {
     Palette,
     Help,
     Reload,
+    Inspect,
     Mouse,
     Footer,
     Zoom,
@@ -65,6 +66,12 @@ pub fn bindings() -> Vec<Binding> {
         (Palette, "Commands", "palette search", "Ctrl+P"),
         (Help, "Help", "shortcuts bindings", "?"),
         (Reload, "Reload", "settings bindings", "F5"),
+        (
+            Inspect,
+            "Configuration",
+            "config show effective settings",
+            "",
+        ),
         (Mouse, "Toggle mouse", "capture selection", "m"),
         (Footer, "Toggle footer", "hide footer show footer", ""),
         (Zoom, "Zoom", "restore pane", "z"),
@@ -124,6 +131,11 @@ fn fuzzy(query: &str, text: &str) -> bool {
 }
 
 pub struct Controls {
+    pub config: Option<std::path::PathBuf>,
+    pub selected: Option<String>,
+    pub repository: Option<String>,
+    pub resolved: Option<rednib_infra::config::Resolved>,
+    pub inspect: bool,
     pub workspace: String,
     pub prefs: settings::Preferences,
     pub zoom: bool,
@@ -140,6 +152,11 @@ impl Default for Controls {
         Self {
             map: Keymap::resolve(&settings::Keyboard::default()).unwrap(),
             workspace: "Synthetic workspace".into(),
+            config: None,
+            selected: None,
+            repository: None,
+            resolved: None,
+            inspect: false,
             prefs: Default::default(),
             zoom: false,
             plain: false,
@@ -153,11 +170,19 @@ impl Default for Controls {
 
 impl Controls {
     pub fn reload(&mut self) {
-        let Some(directory) = settings::location("XDG_CONFIG_HOME", ".config") else {
+        let Some(file) = &self.config else {
             return;
         };
-        let result =
-            settings::load(&directory.join("config.toml")).and_then(|s| self.configure(&s));
+        let result = rednib_infra::config::resolve(
+            file,
+            self.selected.as_deref(),
+            self.repository.as_deref(),
+        )
+        .and_then(|s| {
+            self.configure(&s.settings)?;
+            self.resolved = Some(s);
+            Ok(())
+        });
         self.notice = result.err().unwrap_or_default();
     }
     fn configure(&mut self, s: &settings::Settings) -> Result<(), String> {
@@ -254,6 +279,7 @@ impl Controls {
                 };
             }
             Command::Reload => self.reload(),
+            Command::Inspect => self.inspect = true,
             Command::Review(action) => return app.dispatch(action),
             Command::Palette | Command::Help => {
                 self.dialog = Some(Dialog {
@@ -266,6 +292,12 @@ impl Controls {
     }
 
     pub fn key(&mut self, app: &mut App, key: KeyEvent) -> ControlFlow<()> {
+        if self.inspect {
+            if key.code == KeyCode::Esc {
+                self.inspect = false;
+            }
+            return ControlFlow::Continue(());
+        }
         if self.dialog.is_some() {
             let results = self.results(app);
             let count = results.len();

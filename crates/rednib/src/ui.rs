@@ -388,6 +388,21 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) 
         }
         frame.render_widget(Paragraph::new(text), footer);
     }
+    if controls.inspect {
+        hits.clear();
+        let area = frame.area().centered(Max(90), Max(16));
+        frame.render_widget(ratatui::widgets::Clear, area);
+        let text = controls
+            .resolved
+            .as_ref()
+            .map_or("Configuration unavailable", |s| &s.explanation);
+        frame.render_widget(
+            Paragraph::new(text)
+                .wrap(Wrap { trim: false })
+                .block(rule(Borders::ALL, theme).title(" Configuration [Esc] Back ")),
+            area,
+        );
+    }
     if !mono && theme != Theme::Terminal {
         for cell in &mut frame.buffer_mut().content {
             if cell.modifier.contains(Modifier::REVERSED) {
