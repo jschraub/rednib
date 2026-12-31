@@ -8,6 +8,8 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
+Use `rednib --github LOGIN` to connect the default workspace through an existing `gh` sign-in. RedNib asks for that user's token, checks `/user` on GitHub.com and leaves the active CLI account unchanged. Press `r` to reconnect. `--demo` runs the offline walkthrough.
+
 RedNib is in early development. Follow the [V1 roadmap](https://github.com/jschraub/rednib/issues/24) and [Wayfinder map](https://github.com/jschraub/rednib/issues/1).
 
 Run `cargo run --locked` from the checkout in a Linux or macOS terminal with current stable Rust. The inbox uses synthetic changes only. It needs no account, agent or Git access. Press `q` to quit.

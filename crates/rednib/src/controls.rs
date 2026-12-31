@@ -124,6 +124,7 @@ fn fuzzy(query: &str, text: &str) -> bool {
 }
 
 pub struct Controls {
+    pub workspace: String,
     pub prefs: settings::Preferences,
     pub zoom: bool,
     pub plain: bool,
@@ -138,6 +139,7 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             map: Keymap::resolve(&settings::Keyboard::default()).unwrap(),
+            workspace: "Synthetic workspace".into(),
             prefs: Default::default(),
             zoom: false,
             plain: false,
