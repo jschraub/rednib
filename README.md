@@ -1,6 +1,6 @@
 # RedNib
 
-RedNib is a Rust terminal application for reviewing proposed changes on Linux and macOS. The current build supports a read-only GitHub.com inbox, pinned comparisons, repository exploration and offline review. Feedback submission and agent assistance are planned.
+RedNib is a Rust terminal application for reviewing proposed changes on Linux and macOS. The current build supports a read-only GitHub.com inbox, pinned comparisons, repository exploration and local review sessions. Feedback submission and agent assistance are planned.
 
 Start with a queue of review requests, read the diff, and submit feedback from the terminal. Reviewers can ask an agent to check a change against their usual criteria and instructions specific to that review. The reviewer controls what gets published. Manual review works independently of agent setup.
 
@@ -28,6 +28,45 @@ Press Enter on a GitHub pull request. Press `i` for the description, coverage an
 | Search | Ctrl+F starts in the file. Tab cycles file, change and repository scopes. Enter runs the search. `n` and `N` move through loaded matches. Esc returns. |
 
 `:find line:42`, `:change symbol:parse` and `:change path:src/` search loaded lines. `:search TEXT` searches the cached head or retained offline head files. Results are partial and capped at 10,000 lines. Open `:full` from a result to see its surroundings.
+
+### Write a local review
+
+Open a comparison and press `c` on a line or range. This starts a local review. Browsing alone leaves progress untouched. Use `:start` to pin the current comparison before writing.
+
+| Task | Controls |
+| --- | --- |
+| Record progress | `R` marks a file. `:review hunk`, `:review next` and `:undo mark` adjust coverage. |
+| Write | `c` or Alt-click for a public draft, `A` for a private note, `I` for a saved instruction. `:comment change` writes a summary. Tab changes destination. |
+| Edit | Ctrl+S saves locally. Esc keeps unfinished text, Ctrl+D cancels the edit. Ctrl+Z/Y undo and redo. F2 previews, F3 expands, Ctrl+E opens the configured editor. |
+| Suggest a replacement | `S` starts from selected source. In F2 preview, `a` toggles inclusion. Return with F2 and save. Editing clears approval. |
+| Inspect | Enter on an annotated line opens its groups. `:items` lists all annotations. `:reading` hides inline summaries. `:edit 1` edits a saved item, `:draft 1` resumes unfinished text. |
+| Switch reviews | `:tabs TEXT` filters unfinished reviews. `:tab ID`, Ctrl+N and Ctrl+B open local sessions. `:pause` saves and leaves the review. |
+| Finish | `:complete --confirm` ends a local round. `:discard --confirm` makes it eligible for cleanup after 30 days. Neither changes the host. |
+
+The editor saves unfinished text after about half a second of inactivity. If a save fails, retry with Ctrl+S or rescue the text to a private file with Ctrl+X. A second terminal opens read-only. `:takeover` transfers editing rights and loads the latest saved state.
+
+In a connected review, `:revisions` checks GitHub. Inspect `:delta`, `:since start`, `:commit SHA` or `:compare BASE HEAD` with full commit IDs. GitHub comparisons use the merge base. Esc returns to the pinned review. Use `:impact` before `:update`. A changed target requires `:update --retarget`. Inspect unresolved items with `:items`, then use `:relocate N` on a selection, `:general N`, `:addressed N` or `:discard-item N`.
+
+### Recover and export offline
+
+Use `rednib sessions` to find an ID. Add `--workspace NAME` for a named workspace.
+
+```sh
+rednib resume 1
+rednib recover 1                    # restore a discarded review
+rednib export 1                     # preview Markdown
+rednib export 1 --format json --output review.json
+rednib database doctor
+rednib database backup reviews.backup
+rednib database restore reviews.backup --confirm
+rednib storage status
+rednib storage clean --repo org/ui --dry-run
+rednib storage purge --workspace default --repo org/ui --dry-run
+```
+
+Export includes public drafts and included suggestions. `--notes`, `--instructions` and `--excerpts` add sensitive material independently. `--format text` produces plain text. `--format diff` requires `--excerpts`. A workspace can set `restrict_export = true` to block these additions. Backups contain the entire review database, including private work. Store them accordingly.
+
+Close active reviews before maintenance. Cleanup preserves pinned caches and modified worktrees. Purge permanently deletes scoped local data when repeated with `--yes` in place of `--dry-run`. `--all` includes removed workspaces. Modified managed worktrees require separate `--discard-modified` approval. Keep backups outside the managed storage directory.
 
 ### Keep a local copy
 

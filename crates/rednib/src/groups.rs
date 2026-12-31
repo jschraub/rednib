@@ -70,10 +70,28 @@ impl Groups {
         } else {
             &w.items[i]
         };
-        let a = &item.original;
+        use rednib_core::reconcile::Placement;
+        let a = if let Some(Placement::At(a)) = &item.placement {
+            a
+        } else {
+            &item.original
+        };
+        let status = match item.placement {
+            Some(Placement::Uncertain) => " / unresolved",
+            Some(Placement::Addressed) => " / addressed",
+            Some(Placement::General) => " / general",
+            Some(Placement::Discarded) => " / discarded",
+            Some(Placement::At(_)) => " / relocated",
+            None => "",
+        };
+        let kind = match item.replacement {
+            Some(true) => "Included replacement",
+            Some(false) => "Excluded replacement",
+            None => item.destination.label(),
+        };
         format!(
-            "{} {} {} / {:?} {}:{}-{}\n{}",
-            item.destination.label(),
+            "{} {} {} / {:?} {}:{}-{}{status}\n{}",
+            kind,
             if draft { "unfinished" } else { "item" },
             i + 1,
             a.side,

@@ -19,6 +19,7 @@ fn encode<T: serde::Serialize>(v: &T) -> io::Result<String> {
 }
 impl Journal {
     pub fn finish(&mut self, s: &mut Session, discard: bool) -> io::Result<()> {
+        crate::backup::compatible(&self.db)?;
         let (_, g) = self
             .lease
             .filter(|(id, _)| *id == s.id)
@@ -39,6 +40,7 @@ impl Journal {
         Ok(())
     }
     pub fn recover(&mut self, id: i64) -> io::Result<()> {
+        crate::backup::compatible(&self.db)?;
         let n=self.db.execute("UPDATE reviews SET state='paused',version=version+1,updated=unixepoch() WHERE id=? AND state='discarded' AND NOT EXISTS(SELECT 1 FROM writers WHERE id=reviews.id AND (submitting=1 OR expires>unixepoch()))",[id]).map_err(|_|Error::other("An unfinished review already exists or storage is busy"))?;
         if n != 1 {
             return Err(Error::other("No recoverable discarded review"));
@@ -96,6 +98,7 @@ impl Journal {
         self.lease.is_some_and(|(i, _)| id == i)
     }
     pub fn claim(&mut self, id: i64, takeover: bool) -> io::Result<Session> {
+        crate::backup::compatible(&self.db)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -141,6 +144,7 @@ impl Journal {
         })
     }
     pub fn start(&mut self, reviewer: &str, source: &Change, view: &Review) -> io::Result<Session> {
+        crate::backup::compatible(&self.db)?;
         if source.tree_revision.is_some() || source.files.is_empty() || source.number.is_none() {
             return Err(Error::other("Start from the pinned comparison"));
         }

@@ -506,7 +506,25 @@ fn review(
             visual.push((pair, n as u16))
         }
     }
-    let first = page(cursor, lines.height);
+    let groups = c
+        .local
+        .active
+        .as_ref()
+        .filter(|_| {
+            !c.local.reading
+                && c.explorer.preview.is_none()
+                && lines.height > 2
+                && view.fold_at(current.aligned).is_none()
+        })
+        .and_then(|s| crate::groups::Groups::collect(&s.work, change, view, false));
+    let first = page(
+        cursor,
+        lines.height.saturating_sub(u16::from(groups.is_some())),
+    );
+    let summary = cursor + 1;
+    if groups.is_some() {
+        visual.insert(summary, ([None, None], 0))
+    }
     let mut focused = tree;
     for (col, (area, side)) in columns.into_iter().enumerate() {
         let [header, body] = Layout::vertical([Length(1), Fill(1)]).areas(area);
@@ -563,17 +581,8 @@ fn review(
             );
         }
     }
-    if !c.local.reading
-        && let Some(s) = &c.local.active
-        && let Some(groups) = crate::groups::Groups::collect(&s.work, change, view, false)
-        && lines.height > 2
-    {
-        let y = cursor.saturating_sub(first);
-        let offset = if y + 1 < usize::from(lines.height) {
-            y + 1
-        } else {
-            y - 1
-        };
+    if let Some(groups) = groups {
+        let offset = summary - first;
         let area = Rect::new(lines.x, lines.y + offset as u16, lines.width, 1);
         frame.render_widget(ratatui::widgets::Clear, area);
         frame.render_widget(
@@ -733,12 +742,57 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         ]),
         header,
     );
+    if app.state.review.is_some()
+        && let Some(s) = &controls.local.active
+        && header.width >= 92
+    {
+        let access = if controls
+            .local
+            .db
+            .as_ref()
+            .is_some_and(|db| db.writable(s.id))
+        {
+            "Local"
+        } else {
+            "Read-only"
+        };
+        let tag = format!(
+            " {access} {}{} ",
+            s.id,
+            if s.work.items.is_empty() && s.work.unfinished.is_empty() {
+                ""
+            } else {
+                "*"
+            }
+        );
+        let width = tag.len() as u16 + 8;
+        let rect = Rect::new(header.right() - width, header.y, width, 1);
+        frame.render_widget(ratatui::widgets::Clear, rect);
+        frame.render_widget(format!("[<]{tag}[>]  "), rect);
+        for (x, action) in [(rect.x, "tab previous"), (rect.right() - 5, "tab next")] {
+            hits.add(
+                Rect::new(x, rect.y, 3, 1),
+                Target::Shortcut(Command::Explore(action)),
+            );
+        }
+    }
     if header.height > 1 {
         frame.render_widget(
             safe(&controls.notice),
             Rect::new(header.x, header.y + 1, header.width, 1),
         );
     }
+    let (body, editor_area) = if let Some(e) = &controls.local.editor {
+        let h = if e.expanded {
+            body.height
+        } else {
+            (body.height / 2).max(3).min(body.height)
+        };
+        let [source, editor] = Layout::vertical([Fill(1), Length(h)]).areas(body);
+        (source, editor)
+    } else {
+        (body, Rect::default())
+    };
     let (focused, hints) = if let Some(view) = &app.state.review {
         (
             review(frame, app, body, view, hits, controls),
@@ -833,14 +887,7 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
     }
     if let Some(e) = &controls.local.editor {
         hits.clear();
-        let area = Rect::new(
-            body.x,
-            body.bottom().saturating_sub((body.height / 2).max(3)),
-            body.width,
-            (body.height / 2).max(3),
-        )
-        .intersection(body);
-        let area = if e.expanded { body } else { area };
+        let area = editor_area;
         clear_overlay(frame, area);
         let a = &e.item.original;
         let block = rule(Borders::ALL, theme)
@@ -868,16 +915,65 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let text = e.display();
-        let scroll = e.item.text[..e.cursor]
-            .matches('\n')
-            .count()
-            .saturating_sub(usize::from(inner.height.saturating_sub(1)));
-        frame.render_widget(
-            Paragraph::new(description_lines(&text).collect::<Vec<_>>())
+        let prefix = format!("{}▏", &e.item.text[..e.cursor]);
+        let scroll = if e.preview {
+            usize::from(e.scroll)
+        } else {
+            Paragraph::new(description_lines(&prefix).collect::<Vec<_>>())
                 .wrap(Wrap { trim: false })
-                .scroll((scroll as u16, 0)),
+                .line_count(inner.width)
+                .saturating_sub(usize::from(inner.height))
+        };
+        let mut fenced = false;
+        let rows = description_lines(&text)
+            .map(|line| {
+                if !e.preview {
+                    return line;
+                }
+                let raw = line.to_string();
+                if e.item.replacement.is_some() {
+                    return match raw.chars().next() {
+                        Some('+') => line.green(),
+                        Some('-') => line.red(),
+                        _ => line,
+                    };
+                }
+                if raw.starts_with("```") {
+                    fenced = !fenced;
+                    return line.dim();
+                }
+                if fenced {
+                    return line.cyan();
+                }
+                if raw.starts_with('#') {
+                    return Line::from(raw.trim_start_matches('#').trim_start().to_owned()).bold();
+                }
+                if raw.starts_with("> ") {
+                    return line.italic();
+                }
+                if let Some(bullet) = raw.strip_prefix("- ") {
+                    return Line::from(format!("• {bullet}"));
+                }
+                line
+            })
+            .collect::<Vec<_>>();
+        frame.render_widget(
+            Paragraph::new(rows)
+                .wrap(Wrap { trim: false })
+                .scroll((scroll.min(u16::MAX as usize) as u16, 0)),
             inner,
         );
+        if show {
+            frame.render_widget(ratatui::widgets::Clear, footer);
+            frame.render_widget(
+                Paragraph::new(if controls.local.failed {
+                    "\n Ctrl+S Retry   Ctrl+X Rescue text"
+                } else {
+                    "\n F2 Preview   F3 Expand   Ctrl+E External editor"
+                }),
+                footer,
+            );
+        }
         return;
     }
     if let Some(input) = &controls.prompt {

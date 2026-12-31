@@ -133,6 +133,13 @@ fn full(path: String, side: Side, bytes: Vec<u8>) -> Result<Diff, String> {
     })
 }
 impl Explorer {
+    pub fn pinned(&self, c: &Change) -> Option<(Change, Review)> {
+        let original = self.back.first().filter(|s| s.revision.is_none())?;
+        let mut source = c.clone();
+        source.files = original.files.clone();
+        source.tree_revision = None;
+        Some((source, original.view.clone()))
+    }
     pub fn origin(&mut self, c: Change, view: Review) {
         self.back.push(Snapshot {
             files: c.files,
@@ -800,6 +807,7 @@ impl Access {
     ) -> Result<String, String> {
         let has = |name: &str| parts.iter().any(|s| s == name);
         let mut archive = Archive::new(self.pull.clone(), diff);
+        archive.reviewer_id = self.uid;
         let pins = archive.diff.pins.clone();
         if has("history") {
             archive.history = Some(
@@ -907,7 +915,7 @@ pub fn reopen(args: &[String], app: &mut App, c: &mut crate::Controls) -> std::i
         store,
         policy: Default::default(),
         login: login.clone(),
-        uid: 0,
+        uid: archive.reviewer_id,
         credential: Default::default(),
         repo: repo.clone(),
         pull: archive.pull.clone(),

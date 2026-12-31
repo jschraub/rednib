@@ -15,6 +15,8 @@ use std::{
 };
 #[derive(Serialize, Deserialize)]
 pub struct Archive {
+    #[serde(default)]
+    pub reviewer_id: u64,
     pub pull: Pull,
     pub diff: Comparison,
     pub trees: BTreeMap<String, Listing>,
@@ -70,6 +72,7 @@ impl Archive {
     }
     pub fn new(pull: Pull, diff: Comparison) -> Self {
         Self {
+            reviewer_id: 0,
             pull,
             diff,
             trees: Default::default(),
