@@ -857,6 +857,54 @@ draft_editor = ["/bin/sh", "-c", 'echo external > "$1"', "editor"]
     assert b"external" in subprocess.check_output([binary, "export", "1"], env={"HOME": str(home)})
 
 
+def batch_agent_review(binary, home):
+    with session([binary, "--demo"], home) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        def row(y):
+            return header(headers[fd], target=y)
+        def state(y):
+            return row(y).split("│")[0].rstrip()
+        assert "[Space] Select" in row(36)
+        step(fd, b" ")
+        assert "[x] #418" in row(3)
+        step(fd, b"\x1b")
+        assert "[x]" not in row(3)
+        step(fd, b"\x1b[<16;10;3M")
+        step(fd, b"\x1b[<0;4;4M")
+        for key in (DOWN, b" ", DOWN, b" "):
+            step(fd, key)
+        assert "4 selected" in row(1) and "[A] Review selected" in row(36)
+        step(fd, b"A")
+        assert any("4 of 4 selected reviews eligible" in row(i) for i in range(10, 26))
+        step(fd, b"\x1b")
+        assert "4 selected" in row(1) and "Reviewing" not in state(3)
+        palette_action(fd, b"start agent review")
+        step(fd, b"\r")
+        assert all(state(y).endswith("Reviewing…") for y in range(3,6))
+        assert state(6).endswith("Queued") and "▶" in state(6)
+        step(fd, DOWN)
+        while not state(6).endswith("Reviewing…"):
+            receive(fd, FRAME)
+        assert "▶" in state(7) and "findings" not in state(7)
+        while not all(state(y).endswith("2 findings") for y in range(3,7)):
+            receive(fd, FRAME)
+        for project in ("editor", "api", "sync", "editor"):
+            step(fd, UP)
+            step(fd, b"O")
+            step(fd, DOWN)
+            assert f"src/{project}.rs" in row(13), row(13)
+            step(fd, b"\x1b")
+        step(fd, b"O")
+        step(fd, b"v")
+        step(fd, b"v")
+        step(fd, b"r")
+        step(fd, b"\x1b")
+        assert state(3).endswith("2 findings") and state(4).endswith("Findings hidden")
+        del headers[fd]
+        os.write(fd, b"q")
+    assert not (home / ".local/state/rednib/default/reviews.sqlite").exists()
+
+
 def inbox_agent_review(binary, home):
     def row(y):
         return header(headers[fd], target=y)
@@ -1207,7 +1255,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [annotation_hints, inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
+    for test_case in [annotation_hints, batch_agent_review, inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:

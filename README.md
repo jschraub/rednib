@@ -84,6 +84,14 @@ In `--demo`, highlight a PR in the inbox or open its diff. Press **A**
 or choose **Ctrl+P → Start agent review**.
 Press `c` to inspect context or Enter to confirm. The demo replays two
 delayed responses against selected patches without starting OpenCode.
+
+For multiple PRs, press **Space** or Ctrl+click each inbox row. Click a
+checkbox to toggle it. Press **A** to inspect the selected reviews, then
+**Enter** to start the eligible ones. Esc cancels the preview and keeps the
+selection. Esc in the inbox clears it. Up to three simulated reviews run at
+once. Each row shows its own queue status, progress or result. Press **O**
+on a PR to read its results while the others continue.
+
 Keep browsing or editing while it runs. Click the header’s review indicator
 or choose **Ctrl+P → Review overview** to see patch coverage, omissions and
 unassessed findings. Enter opens findings, and Esc returns to the overview.
@@ -99,7 +107,7 @@ also opens the results.
 Up/Down moves between findings, Tab shows coverage, F3 changes size and
 Esc returns to the diff. Press `v` to cycle between live, completion and
 manual reveal. Press `r` to reveal the current run. RedNib remembers the
-reveal preference. Demo results last until the next run or exit.
+reveal preference. Demo results last until another run for that PR or exit.
 
 ### Write a local review
 

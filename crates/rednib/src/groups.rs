@@ -279,6 +279,7 @@ impl Controls {
         if !self.findings.poll() {
             return false;
         }
+        self.launch_queued(app);
         if self.local.groups.as_ref().is_some_and(|g| !g.all)
             && let Some(i) = app.state.index(&app.changes)
             && let Some(view) = &app.state.review

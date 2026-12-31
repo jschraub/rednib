@@ -583,6 +583,8 @@ fn inbox(
     }
     let first = page(index, list.height);
     hits.add(list, Target::List(None, first));
+    let workspace = controls.storage.as_deref().unwrap_or("default");
+    let selecting = !controls.findings.marks.is_empty();
     for (y, c) in app
         .changes
         .iter()
@@ -590,6 +592,21 @@ fn inbox(
         .take(list.height.into())
         .enumerate()
     {
+        let mut marker = if controls.findings.queued(workspace, c) {
+            "Queued".into()
+        } else {
+            controls
+                .findings
+                .overview(workspace, c, controls.prefs.reveal)
+                .map_or_else(String::new, |o| o.indicator())
+        };
+        if c.pinned {
+            marker.push_str(if controls.prefs.show_icons() {
+                " 📌"
+            } else {
+                " Pin"
+            });
+        }
         marked_row(
             frame,
             list,
@@ -597,14 +614,17 @@ fn inbox(
             &if c.files.is_empty() {
                 c.title.clone()
             } else {
-                format!("#{}  {}", c.id, c.title)
+                let mark = if !selecting {
+                    ""
+                } else if controls.findings.marked(c) {
+                    "[x] "
+                } else {
+                    "[ ] "
+                };
+                format!("{mark}#{}  {}", c.id, c.title)
             },
             !controls.overlay() && index == first + y,
-            match (c.pinned, controls.prefs.show_icons()) {
-                (false, _) => "",
-                (true, false) => "Pin",
-                (true, true) => "📌",
-            },
+            marker.dim(),
         );
     }
     list
@@ -1734,9 +1754,14 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                 controls.prefs.reveal,
             )
         });
-    let indicator = progress
-        .as_ref()
-        .map_or_else(String::new, |s| format!(" {} ", s.indicator()));
+    let selecting = app.state.review.is_none() && !controls.findings.marks.is_empty();
+    let indicator = if selecting {
+        format!(" {} selected ", controls.findings.marks.len())
+    } else {
+        progress
+            .as_ref()
+            .map_or_else(String::new, |s| format!(" {} ", s.indicator()))
+    };
     let keys = controls.palette_keys(app);
     let badge_width = Span::raw(&indicator).width() as u16;
     let mut commands = format!(" [{}] Commands ", keys.join(", "));
@@ -1818,11 +1843,11 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     hits.add(command_rect, Target::Shortcut(Palette));
     if !badge.is_empty() {
         frame.render_widget(indicator.fg(ACCENT), badge);
-        if !controls.overlay() {
+        if !controls.overlay() && !selecting {
             hits.add(badge, Target::Shortcut(Command::Overview));
         }
     }
-    let agent_hint = if progress.is_some() {
+    let agent_hint = if progress.is_some() && !selecting {
         Command::Findings
     } else {
         Command::StartAgent
@@ -1893,11 +1918,15 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                 } else {
                     Review(TogglePreview)
                 },
-                Review(if controls.inbox_back.is_some() {
-                    Back
+                if show_agent {
+                    Command::MarkReview
                 } else {
-                    Quit
-                }),
+                    Review(if controls.inbox_back.is_some() {
+                        Back
+                    } else {
+                        Quit
+                    })
+                },
             ],
         )
     };
@@ -1926,7 +1955,9 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             }
             if let Some(key) = b.keys.first() {
                 let label = match (command, controls.selected_pin) {
+                    (Command::StartAgent, _) if selecting => "Review selected",
                     (Command::StartAgent, _) => "Agent review",
+                    (Command::MarkReview, _) => "Select",
                     (Command::Findings, _) => "Findings",
                     (Command::ToggleOwner, _)
                         if app.state.index(&app.changes).is_some_and(|i| {
@@ -2251,7 +2282,9 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
         frame.area().centered(Max(86), Max(21))
     };
     clear_overlay(frame, area);
-    let title = if p.launch.is_some() {
+    let title = if p.batch {
+        " Review selected changes "
+    } else if p.launch.is_some() {
         " Start demo review "
     } else if p.overview {
         " Review overview "
@@ -2266,7 +2299,15 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
     let mut lines = vec![];
     let keys = if let Some(launch) = &p.launch {
         lines.extend(launch.iter().map(|s| Line::from(safe(s))));
-        "[Enter] Start  [c] Review context  [Esc] Cancel"
+        if p.batch {
+            if p.eligible() == 0 {
+                "[Esc] Back"
+            } else {
+                "[Enter] Start reviews  [Esc] Cancel"
+            }
+        } else {
+            "[Enter] Start  [c] Review context  [Esc] Cancel"
+        }
     } else {
         let Some(i) = app.state.index(&app.changes) else {
             return;

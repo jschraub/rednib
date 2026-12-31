@@ -34,6 +34,8 @@ pub enum Command {
     TogglePin,
     SearchRepositories,
     ToggleOwner,
+    MarkReview,
+    ClearReviews,
     RemoveRecent,
     Startup,
     AnnotationHints,
@@ -86,6 +88,8 @@ impl Binding {
             | RemoveRecent
             | SearchRepositories
             | ToggleOwner
+            | MarkReview
+            | ClearReviews
             | TogglePin
             | Refresh
             | Review(Action::TogglePreview) => "Inbox",
@@ -154,6 +158,10 @@ impl Binding {
             TogglePin => "Pin or unpin the highlighted repository or pull request.",
             SearchRepositories => "Filter by owner or repository name. Esc clears the filter.",
             ToggleOwner => "Collapse or expand this group. Remember the choice across sessions.",
+            MarkReview => {
+                "Select or deselect the highlighted pull request for an agent review batch."
+            }
+            ClearReviews => "Clear the selected pull requests without starting a review.",
             RemoveRecent => {
                 "Return this repository to its owner group. Opening it again restores the entry."
             }
@@ -253,6 +261,16 @@ impl Binding {
             return Some("Open Repositories first");
         }
         match self.command {
+            Command::MarkReview | Command::ClearReviews
+                if !controls.findings.demo
+                    || pane.is_some()
+                    || controls.inbox_label == "Repositories" =>
+            {
+                Some("Select changes in the demo inbox")
+            }
+            Command::ClearReviews if controls.findings.marks.is_empty() => {
+                Some("Select a change first")
+            }
             Command::Icons if controls.prefs.theme == settings::Theme::Ascii => {
                 Some("Switch from the ASCII theme to use icons")
             }
@@ -348,7 +366,11 @@ impl Binding {
                 Some("Select a file in Files")
             }
             Command::Review(TogglePreview) if pane.is_some() => Some("Available in Inbox"),
-            Command::Review(Back) if pane.is_none() && controls.inbox_back.is_none() => {
+            Command::Review(Back)
+                if pane.is_none()
+                    && controls.inbox_back.is_none()
+                    && controls.findings.marks.is_empty() =>
+            {
                 Some("Already at the top level")
             }
             Command::Review(Left | Right) if pane.is_none() => Some("Open a change first"),
@@ -364,7 +386,7 @@ impl Binding {
     }
 }
 
-pub fn bindings(inbox: bool) -> Vec<Binding> {
+pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
     use Action::*;
     use Command::*;
     let mut entries = vec![
@@ -391,8 +413,10 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
             ToggleOwner,
             "Toggle repository group",
             "collapse expand owner repositories",
-            if inbox { "Space" } else { "" },
+            if repositories { "Space" } else { "" },
         ),
+        (MarkReview,"Toggle review selection","select deselect agent batch mark",if inbox && !repositories {"Space"}else{""}),
+        (ClearReviews,"Clear review selection","agent batch unmark",""),
         (
             RemoveRecent,
             "Remove from Recently opened",
@@ -976,7 +1000,7 @@ impl Controls {
         {
             return &dialog.actions;
         }
-        self.map.for_view(app)
+        self.map.for_view(app, self.inbox_label == "Repositories")
     }
     pub fn modal_palette(&self, app: &App, key: KeyEvent) -> bool {
         key_name(key).is_some_and(|name| self.palette_keys(app).contains(&name))
@@ -1078,7 +1102,7 @@ impl Controls {
         actions
     }
     pub fn binding(&self, app: &App, command: Command) -> &Binding {
-        let bindings = self.map.for_view(app);
+        let bindings = self.map.for_view(app, self.inbox_label == "Repositories");
         bindings
             .iter()
             .find(|b| b.command == command)
@@ -1113,6 +1137,11 @@ impl Controls {
             .available(app)
             .iter()
             .filter(|b| {
+                if matches!(b.command, Command::MarkReview | Command::ClearReviews)
+                    && b.disabled(app, self).is_some()
+                {
+                    return false;
+                }
                 if b.command == Command::Monitored && b.disabled(app, self).is_some() {
                     return false;
                 }
@@ -1212,6 +1241,12 @@ impl Controls {
                     .map(|index| (current, index));
             }
             Command::Monitored => self.submitted = Some("monitored".into()),
+            Command::MarkReview => {
+                if let Some(i) = app.state.index(&app.changes) {
+                    self.findings.toggle(&app.changes[i]);
+                }
+            }
+            Command::ClearReviews => self.findings.marks.clear(),
             Command::SearchRepositories => self.picker.append(app, ""),
             Command::ToggleOwner => {
                 if let Some(i) = app.state.index(&app.changes) {
@@ -1362,7 +1397,11 @@ impl Controls {
                 return app.dispatch(Action::Back);
             }
             Command::Review(Action::Back) if app.state.review.is_none() => {
-                self.submitted = self.inbox_back.map(str::to_owned);
+                if self.findings.marks.is_empty() {
+                    self.submitted = self.inbox_back.map(str::to_owned);
+                } else {
+                    self.findings.marks.clear();
+                }
             }
             Command::Review(Action::Back) if self.explorer.back(app) => {
                 self.notice = "Returned to pinned view".into()
@@ -1595,7 +1634,7 @@ impl Controls {
                 self.sequence.push(' ');
             }
             self.sequence.push_str(&name);
-            let bindings = self.map.for_view(app);
+            let bindings = self.map.for_view(app, self.inbox_label == "Repositories");
             if let Some(b) = bindings.iter().find(|b| b.keys.contains(&self.sequence)) {
                 let command = b.command;
                 self.sequence.clear();
@@ -1641,7 +1680,7 @@ impl Controls {
                     && (self.picker.searching
                         || (!matches!(ch, 'q' | 'r' | 'P' | ':' | '?')
                             && !self.map.vim
-                            && !self.map.for_view(app).iter().any(|b| {
+                            && !self.map.for_view(app, true).iter().any(|b| {
                                 b.disabled(app, self).is_none() && b.keys.contains(&ch.to_string())
                             }))) =>
             {

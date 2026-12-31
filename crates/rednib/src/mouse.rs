@@ -339,6 +339,16 @@ impl Pointer {
                             },
                         )?;
                     }
+                    if pane.is_none()
+                        && c.findings.demo
+                        && ((!c.findings.marks.is_empty() && (2..5).contains(&event.column))
+                            || event
+                                .modifiers
+                                .contains(crossterm::event::KeyModifiers::CONTROL))
+                    {
+                        self.last = None;
+                        return c.invoke(app, Command::MarkReview);
+                    }
                     let item = Target::List(pane, index);
                     if self.last.take().is_some_and(|(t, time)| {
                         t == item && time.elapsed() < Duration::from_millis(400)
