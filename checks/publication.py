@@ -6,7 +6,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from terminal import session, command, receive, step, paste, header, DOWN, palette_action
+from terminal import session, command, receive, step, paste, header, DOWN, FRAME, palette_action
 
 base, head = "a" * 40, "b" * 40
 date = "2026-01-01T00:00:00Z"
@@ -32,6 +32,9 @@ class Host(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if "/compare/" in path:
+            if self.server.mode == "opening":
+                self.server.accepted.set()
+                assert self.server.release.wait(5)
             self.reply(dict(base_commit=dict(sha=base), merge_base_commit=dict(sha=base),
                             files=[dict(filename="example.rs", status="modified",
                                         patch="@@ -1 +1 @@\n-old\n+new")]))
@@ -118,7 +121,7 @@ class Host(BaseHTTPRequestHandler):
 
 
 def workflow(test):
-    for mode in ("success", "lost", "crash", "pending", "push", *replies, *corrections):
+    for mode in ("opening", "success", "lost", "crash", "pending", "push", *replies, *corrections):
         scenario(test, mode)
 
 
@@ -133,7 +136,24 @@ def scenario(test, mode):
         with session(args, home, port=host.server_port, crash=mode=="crash") as (fd, process, initial):
             host.process = process
             if b"TestReview" not in initial:
-                receive(fd, b"TestReview")
+                initial += receive(fd, b"TestReview")
+            if mode == "opening":
+                try:
+                    loading = step(fd, b"\r")
+                    assert host.accepted.wait(3)
+                    while "Loading pinned diff" not in header(initial+loading,target=2):
+                        loading += receive(fd, FRAME)
+                    assert b"Diff details" not in loading, loading[:400]
+                    for row in range(3, 34):
+                        assert header(initial,target=row) == header(initial+loading,target=row), row
+                    cancelled = step(fd, b"\x1b")
+                    assert b"Choose repository" not in cancelled
+                finally:
+                    host.release.set()
+                if b"example.rs" not in step(fd, b"\r"):
+                    receive(fd, b"example.rs")
+                os.write(fd, b"q")
+                return
             if b"example.rs" not in step(fd, b"\r"):
                 receive(fd, b"example.rs")
             preview = palette_action(fd, b"submit review") if mode == "success" else command(fd, b"submit")
