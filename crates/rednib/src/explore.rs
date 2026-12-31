@@ -23,6 +23,35 @@ pub struct Access {
     pub repo: String,
 }
 impl Access {
+    fn source(
+        &self,
+        revision: &Commit,
+        path: &str,
+        stop: Arc<AtomicBool>,
+        limit: u64,
+    ) -> Result<Vec<u8>, String> {
+        if self.policy.strategy != rednib_infra::strategy::Strategy::Remote
+            && let Ok(bytes) = self.store.read(revision, path, limit)
+        {
+            return Ok(bytes);
+        }
+        let api = self.connect(stop)?;
+        let listing = api.tree(&self.repo, revision).map_err(|e| e.advice())?;
+        let entry = listing
+            .tree
+            .iter()
+            .find(|e| e.path == path)
+            .ok_or(if listing.truncated {
+                "Partial tree: path unavailable"
+            } else {
+                "Path absent from this revision"
+            })?;
+        if entry.size.is_some_and(|n| n > limit) {
+            return Err("Large blob withheld: use full! for up to 20 MB".into());
+        }
+        api.blob(&self.repo, entry, limit)
+            .map_err(|e| e.advice().into())
+    }
     fn connect(&self, stop: Arc<AtomicBool>) -> Result<Github, String> {
         let mut api =
             Github::authenticate(&self.login, &self.credential).map_err(|e| e.advice())?;
@@ -40,6 +69,7 @@ struct Snapshot {
     listing: Option<Listing>,
 }
 enum Response {
+    Source(Commit, Side, Diff, usize),
     Note(String),
     Tree(Commit, Side, Listing),
     File(usize, Diff),
@@ -134,6 +164,89 @@ impl Explorer {
         v: &mut Review,
         action: &str,
     ) -> Result<String, String> {
+        if matches!(
+            action,
+            "full" | "full!" | "full before" | "full after" | "context" | "function"
+        ) || action.starts_with("context ")
+        {
+            let access = self.access.clone().ok_or("No hosted source")?;
+            let d = c.comparison.as_ref().ok_or("Missing revision")?;
+            let f = c.files.get(v.open).ok_or("Select a file")?;
+            let side = match action {
+                "full before" => Side::Before,
+                "full after" => Side::After,
+                _ => f.lines.get(v.line).map_or(v.side, |l| l.side(v.side)),
+            };
+            let rev = if side == Side::Before {
+                d.pins.base.clone()
+            } else {
+                d.pins.head.clone()
+            };
+            let path = if side == Side::Before && c.tree_revision.is_none() {
+                d.files
+                    .get(v.open)
+                    .and_then(|p| p.previous_filename.clone())
+                    .unwrap_or_else(|| f.path.clone())
+            } else {
+                f.path.clone()
+            };
+            let line = f
+                .lines
+                .get(v.line)
+                .and_then(|l| {
+                    l.number(side)
+                        .or_else(|| l.peer.and_then(|i| f.lines[i].number(side)))
+                })
+                .unwrap_or(1);
+            let radius = action
+                .strip_prefix("context")
+                .map(|s| {
+                    if s.is_empty() {
+                        Ok(5)
+                    } else {
+                        s.trim().parse::<usize>().map_err(|_| "Use context N")
+                    }
+                })
+                .transpose()?;
+            let function = action == "function";
+            let limit = if action == "full!" {
+                20_000_000
+            } else {
+                5_000_000
+            };
+            self.start(v, move |stop| {
+                let bytes = access.source(&rev, &path, stop, limit)?;
+                let mut file = full(path, side, bytes)?;
+                let mut view = Review {
+                    side,
+                    line: line
+                        .saturating_sub(1)
+                        .min(file.lines.len().saturating_sub(1)),
+                    ..Default::default()
+                };
+                let (start, end) = if function {
+                    view.region(&file, true)?;
+                    (view.origin.unwrap_or(0), view.line + 1)
+                } else if let Some(n) = radius {
+                    (
+                        view.line.saturating_sub(n),
+                        line.saturating_add(n).min(file.lines.len()),
+                    )
+                } else {
+                    (0, file.lines.len())
+                };
+                file.lines.truncate(end);
+                file.lines.drain(..start);
+                for (i, l) in file.lines.iter_mut().enumerate() {
+                    l.aligned = i;
+                }
+                let cursor = line
+                    .saturating_sub(start + 1)
+                    .min(file.lines.len().saturating_sub(1));
+                Ok(Response::Source(rev, side, file, cursor))
+            });
+            return Ok("Loading pinned source / Esc Cancel".into());
+        }
         if let Some(command) = action.strip_prefix("repo ") {
             let access = self.access.clone().ok_or("Select a connected repository")?;
             let pins = c.comparison.as_ref().map(|d| d.pins.clone());
@@ -239,6 +352,30 @@ impl Explorer {
         Some(match result {
             Err(e) => e,
             Ok(Response::Note(note)) => note,
+            Ok(Response::Source(rev, side, file, line)) => {
+                let label = format!(
+                    "{side:?} / {} / {} source lines / Back to return",
+                    rev.short(),
+                    file.lines.len()
+                );
+                let old = self.swap(
+                    c,
+                    v,
+                    Snapshot {
+                        files: vec![file],
+                        revision: Some(rev),
+                        listing: None,
+                        view: Review {
+                            line,
+                            side,
+                            ..Default::default()
+                        },
+                    },
+                );
+                self.back.push(old);
+                self.forward.clear();
+                label
+            }
             Ok(Response::Tree(rev, side, listing)) => {
                 if listing.tree.is_empty() {
                     return Some("Empty or unavailable tree".into());
@@ -288,4 +425,22 @@ impl Explorer {
             }
         })
     }
+}
+#[test]
+fn pinned_full_source_keeps_blank_and_deleted_coordinates() {
+    let file = full(
+        "src/lib.rs".into(),
+        Side::Before,
+        b"fn f() {\n\n}\n".to_vec(),
+    )
+    .unwrap();
+    let mut v = Review {
+        line: 1,
+        side: Side::Before,
+        ..Default::default()
+    };
+    v.region(&file, true).unwrap();
+    assert_eq!((v.origin, v.line), (Some(0), 2));
+    assert_eq!(file.lines[1].before, Some(2));
+    assert_eq!(file.lines[1].after, None);
 }
