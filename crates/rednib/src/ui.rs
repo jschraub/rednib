@@ -393,7 +393,7 @@ fn code_line(
     index: usize,
     continuation: u16,
     view: &Review,
-    highlighted: bool,
+    highlight: Option<Theme>,
 ) {
     let line = &file.lines[index];
     let number = |v: Option<usize>| v.map(|n| n.to_string()).unwrap_or_default();
@@ -454,10 +454,13 @@ fn code_line(
         },
         body,
     );
-    if highlighted {
-        frame
-            .buffer_mut()
-            .set_style(area, Style::new().reversed().bold());
+    if let Some(theme) = highlight {
+        let style = match theme {
+            Theme::Mono | Theme::Ascii => Style::new().reversed(),
+            Theme::Light => Style::new().bg(Color::Rgb(226, 230, 235)),
+            _ => Style::new().bg(Color::Rgb(66, 66, 66)),
+        };
+        frame.buffer_mut().set_style(area, style);
         if continuation == 0 {
             frame.buffer_mut().set_style(
                 Rect {
@@ -467,9 +470,12 @@ fn code_line(
                 },
                 Style::new().bg(color).fg(Color::Black),
             );
-            if index == view.line {
-                draw_pointer(frame, area)
-            }
+        }
+        if index == view.line && continuation == 0 {
+            draw_pointer(frame, area)
+        } else if index != view.line {
+            let marker = if theme == Theme::Ascii { "|" } else { "┃" };
+            frame.render_widget(marker.fg(Color::Rgb(255, 145, 200)), area);
         }
     }
 }
@@ -860,7 +866,12 @@ fn review(
                             .number(selected)
                             .is_some_and(|number| range.contains(&number))
                     }));
-            code_line(frame, rect, file, i, *n, view, highlighted);
+            let theme = if c.plain && c.prefs.theme != Theme::Ascii {
+                Theme::Mono
+            } else {
+                c.prefs.theme
+            };
+            code_line(frame, rect, file, i, *n, view, highlighted.then_some(theme));
         }
     }
     focused
@@ -1606,12 +1617,16 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
                 cell.fg = if pointer { GOLD } else { Color::White };
             }
         } else if theme == Theme::Light {
-            cell.bg = Color::White;
+            if cell.bg == Color::Reset {
+                cell.bg = Color::White;
+            }
             if cell.fg == Color::Reset {
                 cell.fg = Color::Black;
             }
         } else if theme != Theme::Terminal {
-            cell.bg = Color::Rgb(25, 25, 25);
+            if cell.bg == Color::Reset {
+                cell.bg = Color::Rgb(25, 25, 25);
+            }
             if cell.fg == Color::Reset {
                 cell.fg = Color::White;
             }
@@ -2181,6 +2196,12 @@ mod tests {
                     }
                 }
                 assert_eq!(buf[(if split { 83 } else { 25 }, 8)].symbol(), "▶");
+                for y in 3..8 {
+                    assert_eq!(
+                        buf[(if split { 83 } else { 25 }, y)].symbol() == "┃",
+                        y >= start
+                    );
+                }
             }
         }
     }
@@ -2215,6 +2236,10 @@ mod tests {
                     );
                     let x = if split { 83 } else { 25 };
                     assert_eq!(buf[(x, y)].symbol() == "▶", y as usize == last - 9);
+                    if (y as usize) < last - 9 {
+                        assert_eq!(buf[(x, y)].symbol(), "┃");
+                        assert_eq!(buf[(x, y)].fg, Color::Rgb(255, 145, 200));
+                    }
                     if split {
                         assert_ne!(buf[(81, y)].bg, Color::Rgb(66, 66, 66));
                         assert!(!buf[(81, y)].modifier.contains(Modifier::UNDERLINED));
@@ -2238,13 +2263,17 @@ mod tests {
                 .unwrap();
             let buf = term.backend().buffer();
             assert_eq!(buf[(25, 3)].symbol(), "▶");
-            assert_eq!(buf[(25, 5)].symbol(), " ");
+            assert_eq!(buf[(25, 5)].symbol(), "┃");
             for y in 3..=5 {
                 assert_eq!(buf[(81, y)].bg == Color::Rgb(66, 66, 66), y != 4);
                 if split {
                     assert_ne!(buf[(139, y)].bg, Color::Rgb(66, 66, 66));
                 }
             }
+            c.prefs.theme = Theme::Ascii;
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            assert_eq!(term.backend().buffer()[(25, 5)].symbol(), "|");
             c.prefs.theme = Theme::Mono;
             term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
                 .unwrap();
@@ -2262,6 +2291,32 @@ mod tests {
                     .modifier
                     .contains(Modifier::REVERSED)
             );
+        }
+    }
+
+    #[test]
+    fn selecting_code_changes_only_its_background() {
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        app.changes[0].files[0].lines[0].text = "let value = 1;".into();
+        let mut c = Controls::default();
+        let mut term = Terminal::new(TestBackend::new(120, 20)).unwrap();
+        for theme in [Theme::Terminal, Theme::Dark, Theme::Enhanced, Theme::Light] {
+            c.prefs.theme = theme;
+            app.state.review.as_mut().unwrap().line = 1;
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let before = term.backend().buffer().clone();
+            app.state.review.as_mut().unwrap().line = 0;
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let after = term.backend().buffer();
+            assert_eq!(after[(38, 3)].fg, Color::Cyan);
+            for x in 38..120 {
+                let (a, b) = (&before[(x, 3)], &after[(x, 3)]);
+                assert_eq!((a.fg, a.modifier), (b.fg, b.modifier));
+                assert_ne!(a.bg, b.bg);
+            }
         }
     }
 
