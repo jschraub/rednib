@@ -72,6 +72,12 @@ are limited to available inbox data for configured workspace repositories.
 Ctrl+S approves a snapshot in memory. Reopening the picker clears approval.
 Esc cancels. No context goes to a provider at this stage.
 
+**Check OpenCode readiness** explicitly runs `opencode auth list --format json
+--standalone` outside the project directory and checks required Markdown and
+instruction-only skills. RedNib discards the account details. OAuth metadata
+alone cannot establish the billing route, model access, renewal or policy
+enforcement. Managed execution stays disabled until those checks pass.
+
 ### Write a local review
 
 Open a comparison and press `c` on a line or range. The editor opens just below the last selected line, in the corresponding pane of a split diff. Press F3 to expand it or return to the code. This starts a local review. Browsing alone leaves progress untouched. Use **Start local review** to pin the current comparison before writing.

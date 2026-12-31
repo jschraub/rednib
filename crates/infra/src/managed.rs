@@ -1,0 +1,264 @@
+use rednib_core::{
+    criteria::Review,
+    managed::{Evidence, SignIn},
+};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+/// Only accept ordinary instruction text. Native executable skills need separate verification.
+fn markdown(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file()
+        || meta.len() > 65536
+        || !matches!(path.extension()?.to_str()?, "md" | "markdown")
+    {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            return None;
+        }
+    }
+    let mut text = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(65537)
+        .read_to_string(&mut text)
+        .ok()?;
+    (!text.trim().is_empty() && text.len() <= 65536 && !text.contains('\0')).then_some(text)
+}
+
+fn instruction_only(root: &Path, name: &str) -> Option<String> {
+    let dir = if crate::github::name(name) {
+        root.join(name)
+    } else {
+        PathBuf::from(name)
+    };
+    if !dir.is_absolute()
+        || !dir
+            .canonicalize()
+            .ok()?
+            .starts_with(root.canonicalize().ok()?)
+        || !fs::symlink_metadata(&dir).ok()?.is_dir()
+    {
+        return None;
+    }
+    let mut files = dir.read_dir().ok()?;
+    let entry = files.next()?.ok()?;
+    if files.next().is_some() || entry.file_name() != "SKILL.md" {
+        return None;
+    }
+    markdown(&entry.path())
+}
+
+pub struct Instructions {
+    pub text: Vec<String>,
+}
+
+/// Call again at every launch. Never return partial instructions when any gate fails.
+pub fn preflight(
+    review: &Review,
+    evidence: &Evidence,
+    skills: &Path,
+) -> Result<Instructions, Vec<&'static str>> {
+    let mut blockers = evidence.blockers(review);
+    let mut text = vec![];
+    for file in review.criteria.iter().flatten() {
+        match markdown(Path::new(file)) {
+            Some(value) => text.push(value),
+            None => blockers.push("Required criteria unavailable or unsafe / inspect Review setup"),
+        }
+    }
+    for name in review.skills.iter().flatten() {
+        match instruction_only(skills, name) {
+            Some(value) => text.push(value),
+            None => blockers
+                .push("Required skill missing or has unverified components / inspect Review setup"),
+        }
+    }
+    blockers.dedup();
+    if blockers.is_empty() {
+        Ok(Instructions { text })
+    } else {
+        Err(blockers)
+    }
+}
+
+fn account(bytes: &[u8]) -> SignIn {
+    let Ok(rows) = serde_json::from_slice::<Vec<serde_json::Value>>(bytes) else {
+        return SignIn::Unknown;
+    };
+    let mut connections = rows
+        .iter()
+        .filter(|row| row["id"] == "openai")
+        .filter_map(|row| row["connections"].as_array())
+        .flatten();
+    let Some(first) = connections.next() else {
+        return SignIn::Unknown;
+    };
+    if connections.next().is_some() {
+        return SignIn::Ambiguous;
+    }
+    if first["status"]["status"] == "needs_auth" {
+        return SignIn::Rejected;
+    }
+    match (first["type"].as_str(), first["method"].as_str()) {
+        (Some("credential"), Some("oauth")) => SignIn::OAuth,
+        (Some("env"), _) | (_, Some("key")) => SignIn::WrongBilling,
+        _ => SignIn::Unknown,
+    }
+}
+
+// Only the explicit readiness command may query OpenCode. Do not export
+// credentials, forward project configuration, or print raw account metadata.
+fn sign_in(binary: &Path) -> SignIn {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let mut cmd = Command::new(binary);
+    cmd.args(["auth", "list", "--format", "json", "--standalone"])
+        .current_dir("/")
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped());
+    for key in [
+        "HOME",
+        "PATH",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_RUNTIME_DIR",
+    ] {
+        if let Some(v) = std::env::var_os(key) {
+            cmd.env(key, v);
+        }
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        return SignIn::Unknown;
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                let mut bytes = vec![];
+                if child
+                    .stdout
+                    .take()
+                    .unwrap()
+                    .take(65537)
+                    .read_to_end(&mut bytes)
+                    .is_ok()
+                    && bytes.len() <= 65536
+                {
+                    return account(&bytes);
+                }
+                return SignIn::Unknown;
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return SignIn::Unknown;
+            }
+        }
+    }
+}
+
+pub fn installed_status(review: &Review) -> String {
+    let binary = std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("opencode"))
+            .find(|p| p.is_file())
+    });
+    let root = crate::settings::location("XDG_CONFIG_HOME", ".config")
+        .and_then(|d| d.parent().map(|p| p.join("opencode/skills")))
+        .unwrap_or_default();
+    // No supported proof yet binds the installed subscription to a restricted
+    // standalone process. Never export auth or treat a CLI on PATH as proof.
+    let evidence = Evidence {
+        installed: binary.is_some(),
+        sign_in: binary.as_deref().map_or(SignIn::Unknown, sign_in),
+        model_verified: false,
+        policy_verified: false,
+        isolation_verified: false,
+        renewal_verified: false,
+        provider_only: false,
+        platform_enabled: false,
+    };
+    match preflight(review, &evidence, &root) {
+        Err(reasons) => format!(
+            "Manual review available / No inference requested\n\n{}",
+            reasons.join("\n")
+        ),
+        Ok(_) => "Ready for confirmation".into(),
+    }
+}
+
+#[test]
+fn recheck_before_each_release() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let dir = root.join("review");
+    fs::create_dir(&dir).unwrap();
+    let skill = dir.join("SKILL.md");
+    fs::write(&skill, "check paths").unwrap();
+    let criteria = root.join("criteria.md");
+    fs::write(&criteria, "first").unwrap();
+    let review = Review {
+        skills: Some(vec!["review".into()]),
+        criteria: Some(vec![criteria.to_string_lossy().into_owned()]),
+        ..Default::default()
+    };
+    let mut evidence = Evidence {
+        installed: true,
+        sign_in: SignIn::Subscription,
+        model_verified: true,
+        policy_verified: true,
+        isolation_verified: true,
+        renewal_verified: true,
+        provider_only: true,
+        platform_enabled: true,
+    };
+    let read = |e: &Evidence| preflight(&review, e, root).map(|v| v.text);
+    assert_eq!(read(&evidence).unwrap(), ["first", "check paths"]);
+    fs::write(&skill, "updated").unwrap();
+    assert_eq!(read(&evidence).unwrap()[1], "updated");
+    fs::write(dir.join("run.sh"), "secret-sentinel").unwrap();
+    assert!(
+        !read(&evidence)
+            .unwrap_err()
+            .join("")
+            .contains("secret-sentinel")
+    );
+    fs::remove_file(dir.join("run.sh")).unwrap();
+    for state in [
+        SignIn::Unknown,
+        SignIn::OAuth,
+        SignIn::WrongBilling,
+        SignIn::Expired,
+        SignIn::Rejected,
+        SignIn::Quota,
+        SignIn::Offline,
+        SignIn::Revoked,
+        SignIn::Ambiguous,
+    ] {
+        evidence.sign_in = state;
+        assert!(read(&evidence).is_err());
+    }
+    evidence.sign_in = SignIn::Subscription;
+    evidence.policy_verified = false;
+    assert!(read(&evidence).is_err());
+    evidence.policy_verified = true;
+    evidence.installed = false;
+    assert!(read(&evidence).is_err());
+    evidence.installed = true;
+    fs::remove_file(criteria).unwrap();
+    assert!(read(&evidence).is_err());
+}

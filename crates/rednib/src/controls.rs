@@ -13,6 +13,7 @@ pub enum Command {
     Details,
     Setup,
     Context,
+    Readiness,
     LeftPane,
     Find,
     FindChange,
@@ -100,7 +101,7 @@ impl Binding {
                 "context" | "function" | "expand all" | "reveal all" | "wrap" | "inspect" | "link"
                 | "reading" | "full before" | "full after",
             ) => "Diff",
-            Explore(_) | Details | Setup | Context => "Review",
+            Explore(_) | Details | Setup | Context | Readiness => "Review",
             Startup | Review(Action::Quit) | Palette | Help | Reload | Inspect | Queue | Mouse => {
                 "General"
             }
@@ -124,6 +125,7 @@ impl Binding {
             LeftPane => "Move focus to the pane on the left.",
             Details => "Inspect the change description, revisions and diff coverage.",
             Context => "Inspect and select material for one Managed investigation.",
+            Readiness => "Check OpenCode and required instructions without sending code.",
             Setup => "Preview criteria and edit the private brief without starting an agent.",
             Review(Action::Open) => "Open the selected item.",
             Review(Action::TogglePreview) => "Show or hide details for the selected pull request.",
@@ -248,7 +250,9 @@ impl Binding {
             Command::Explore(_) if pane.is_none() || app.showing_details() => {
                 Some("Open a diff first")
             }
-            Command::Details | Command::Setup | Command::Context if pane.is_none() => {
+            Command::Details | Command::Setup | Command::Context | Command::Readiness
+                if pane.is_none() =>
+            {
                 Some("Open a change first")
             }
             Command::Setup | Command::Context
@@ -544,6 +548,12 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
             "managed agent authorize exclusions guidance attachments",
             "",
         ),
+        (
+            Readiness,
+            "Check OpenCode readiness",
+            "managed preflight sign-in skills subscription agent",
+            "",
+        ),
         (LeftPane, "Previous pane", "before files", "Left"),
         (Review(Left), "Files", "focus left", "e Tab"),
         (Review(Right), "Code", "focus right diff", "Right"),
@@ -673,6 +683,8 @@ pub struct Controls {
     pub startup_choice: Option<usize>,
     pub monitored: bool,
     pub picker: crate::picker::Picker,
+    pub readiness: Option<String>,
+    checking: Option<std::sync::mpsc::Receiver<String>>,
     pub context: Option<crate::context::Panel>,
     pub setup: Option<crate::setup::Panel>,
     pub board: crate::board::Board,
@@ -720,6 +732,8 @@ impl Default for Controls {
             local: Default::default(),
             review_info: false,
             setup: None,
+            readiness: None,
+            checking: None,
             context: None,
             diff: Default::default(),
             preview_id: None,
@@ -779,6 +793,18 @@ impl Controls {
             self.startup_choice = None;
             self.notice = format!("Startup: {}", choice.label());
         }
+    }
+    pub fn readiness_poll(&mut self) -> bool {
+        let Some(rx) = &self.checking else {
+            return false;
+        };
+        self.readiness = Some(match rx.try_recv() {
+            Ok(text) => text,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(_) => "Checks interrupted / manual review available".into(),
+        });
+        self.checking = None;
+        true
     }
     pub fn overlay(&self) -> bool {
         self.local.groups.is_some() || self.blocks_review_refresh()
@@ -1079,6 +1105,37 @@ impl Controls {
             Command::Modal(_) => unreachable!(),
             Command::Explore(action) => self.submitted = Some(action.into()),
             Command::Setup => self.open_setup(app),
+            Command::Readiness => {
+                if let (Some(path), Some(i)) = (self.config.clone(), app.state.index(&app.changes))
+                {
+                    let project = app.changes[i].project.clone();
+                    let workspace = self.selected.clone();
+                    let setup = self
+                        .local
+                        .active
+                        .as_ref()
+                        .map(|s| s.work.setup.clone())
+                        .unwrap_or_default();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.checking = Some(rx);
+                    self.configuration = Reader::default();
+                    self.inspect = true;
+                    self.readiness = Some("Checking local requirements…".into());
+                    std::thread::spawn(move || {
+                        let status = rednib_infra::config::resolve(
+                            &path,
+                            workspace.as_deref(),
+                            Some(&project),
+                        )
+                        .and_then(|cfg| cfg.criteria(&project, &setup))
+                        .map(|criteria| rednib_infra::managed::installed_status(&criteria.review))
+                        .unwrap_or_else(|_| {
+                            "Cannot verify review configuration / check settings".into()
+                        });
+                        let _ = tx.send(status);
+                    });
+                }
+            }
             Command::Context => self.open_context(app),
             Command::Details => {
                 self.inspect = true;
@@ -1306,6 +1363,10 @@ impl Controls {
                 KeyCode::Up | KeyCode::Char('k') => self.configuration.move_by(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.configuration.move_by(1),
                 _ => (),
+            }
+            if !self.inspect {
+                self.readiness = None;
+                self.checking = None;
             }
             return ControlFlow::Continue(());
         }

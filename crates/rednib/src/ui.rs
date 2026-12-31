@@ -2005,7 +2005,10 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             .as_ref()
             .map_or("Configuration unavailable", |s| &s.explanation)
             .to_string();
-        let title = if controls.review_info
+        let title = if let Some(report) = &controls.readiness {
+            text = report.clone();
+            " OpenCode readiness [Esc] Back "
+        } else if controls.review_info
             && let Some(i) = app.state.index(&app.changes)
         {
             let row = &app.changes[i];
