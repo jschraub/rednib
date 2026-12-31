@@ -156,6 +156,7 @@ fn run(
         let mut pointer = mouse::Pointer::default();
         let mut captured = false;
         loop {
+            controls.heartbeat();
             if controls
                 .submitted
                 .as_ref()
@@ -254,6 +255,7 @@ fn run(
             }
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
+                controls.heartbeat();
                 if !controls.overlay()
                     && controls
                         .local

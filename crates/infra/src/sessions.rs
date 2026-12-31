@@ -11,6 +11,8 @@ use std::{
 };
 pub struct Journal {
     db: Connection,
+    owner: String,
+    lease: Option<(i64, i64)>,
 }
 fn encode<T: serde::Serialize>(v: &T) -> io::Result<String> {
     Ok(serde_json::to_string(v)?)
@@ -34,7 +36,36 @@ impl Journal {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
     CREATE TABLE IF NOT EXISTS reviews(id INTEGER PRIMARY KEY AUTOINCREMENT, reviewer TEXT NOT NULL, repo TEXT NOT NULL, proposal TEXT NOT NULL, source TEXT NOT NULL, work TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'open', updated INTEGER NOT NULL DEFAULT(unixepoch()));
     CREATE UNIQUE INDEX IF NOT EXISTS unfinished ON reviews(reviewer,repo,proposal) WHERE state IN ('open','paused');").map_err(Error::other)?;
-        Ok(Self { db })
+        db.execute_batch("CREATE TABLE IF NOT EXISTS writers(id INTEGER PRIMARY KEY, owner TEXT, generation INTEGER NOT NULL, expires INTEGER, submitting INTEGER NOT NULL DEFAULT 0)").map_err(Error::other)?;
+        Ok(Self {
+            db,
+            owner: crate::repository::nonce(),
+            lease: None,
+        })
+    }
+    pub fn writable(&self, id: i64) -> bool {
+        self.lease.is_some_and(|(i, _)| id == i)
+    }
+    pub fn claim(&mut self, id: i64, takeover: bool) -> io::Result<Session> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(Error::other)?;
+        let generation=tx.query_row("INSERT INTO writers(id,owner,generation,expires) SELECT ?1,?2,1,unixepoch()+12 WHERE EXISTS(SELECT 1 FROM reviews WHERE id=?1 AND state IN ('open','paused'))
+        ON CONFLICT(id) DO UPDATE SET owner=?2,generation=generation+1,expires=unixepoch()+12
+        WHERE submitting=0 AND (owner=?2 OR expires<=unixepoch() OR ?3) RETURNING generation",params![id,self.owner,takeover],|r|r.get(0)).optional().map_err(Error::other)?;
+        tx.commit().map_err(Error::other)?;
+        self.lease = generation.map(|g| (id, g));
+        self.load(id)
+    }
+    pub fn renew(&mut self) -> io::Result<()> {
+        let Some((id, g)) = self.lease else {
+            return Ok(());
+        };
+        if self.db.execute("UPDATE writers SET expires=unixepoch()+12 WHERE id=? AND owner=? AND generation=? AND submitting=0",params![id,self.owner,g]).map_err(Error::other)?==0{
+            self.lease=None;return Err(Error::other("Ownership transferred / read-only"))
+        }
+        Ok(())
     }
     pub fn list(&self) -> io::Result<Vec<(i64, String)>> {
         let mut query=self.db.prepare("SELECT id, reviewer || ' ' || repo || ' #' || json_extract(source,'$.number') || ' ' || state FROM reviews ORDER BY updated DESC,id DESC").map_err(Error::other)?;
@@ -91,15 +122,27 @@ impl Journal {
             tx.last_insert_rowid()
         };
         tx.commit().map_err(Error::other)?;
-        self.load(id)
+        self.claim(id, false)
     }
     pub fn save(&mut self, s: &mut Session) -> io::Result<()> {
-        let n=self.db.execute("UPDATE reviews SET work=?,state=?,version=version+1,updated=unixepoch() WHERE id=? AND version=?",params![encode(&s.work)?,if s.work.paused{"paused"}else{"open"},s.id,s.version]).map_err(Error::other)?;
+        let (_, generation) = self
+            .lease
+            .filter(|(id, _)| *id == s.id)
+            .ok_or(Error::other("Read-only / use :takeover"))?;
+        let n=self.db.execute("UPDATE reviews SET work=?,state=?,version=version+1,updated=unixepoch() WHERE id=? AND version=? AND EXISTS(SELECT 1 FROM writers WHERE id=reviews.id AND generation=? AND owner=? AND submitting=0 AND expires>unixepoch())",params![encode(&s.work)?,if s.work.paused{"paused"}else{"open"},s.id,s.version,generation,self.owner]).map_err(Error::other)?;
         if n != 1 {
             return Err(Error::other("Review changed in another terminal"));
         }
         s.version += 1;
         Ok(())
+    }
+}
+impl Drop for Journal {
+    fn drop(&mut self) {
+        let _ = self.db.execute(
+            "UPDATE writers SET expires=0 WHERE owner=? AND submitting=0",
+            [&self.owner],
+        );
     }
 }
 #[cfg(test)]
@@ -116,6 +159,25 @@ mod tests {
             )],
             ..Default::default()
         }
+    }
+    #[test]
+    fn takeover_fences_even_an_unmodified_version() {
+        let home = tempfile::tempdir().unwrap();
+        let mut a = Journal::open(home.path()).unwrap();
+        let mut b = Journal::open(home.path()).unwrap();
+        let mut old = a.start("user", &fixture(), &Review::default()).unwrap();
+        let mut viewer = b.start("user", &fixture(), &Review::default()).unwrap();
+        assert!(!b.writable(viewer.id));
+        assert!(b.save(&mut viewer).is_err());
+        let mut new = b.claim(old.id, true).unwrap();
+        old.work.view.line = 1;
+        assert!(a.save(&mut old).is_err());
+        assert_eq!(old.work.view.line, 1);
+        assert!(a.renew().is_err());
+        b.save(&mut new).unwrap();
+        b.db.execute("UPDATE writers SET submitting=1", []).unwrap();
+        a.claim(old.id, true).unwrap();
+        assert!(!a.writable(old.id));
     }
     #[test]
     fn identities_and_restart() {
