@@ -134,7 +134,9 @@ Use relational tables for independently updated, indexed, constrained or searcha
 
 ### Ownership across instances
 
-Give each session one database-backed writer lease. Additional instances open as viewers. Renew leases by heartbeat and detect abandoned owners. On explicit takeover, atomically change the owner and advance a monotonically increasing generation. Check ownership, generation and lease validity in the same transaction as every session write. A suspended writer cannot silently reclaim ownership. Reject stale saves, preserve unsaved text in memory and offer copy or export.
+Editors of one local review share a database-backed lease generation. Renew it by heartbeat. Explicit takeover advances the generation and grants a single terminal exclusive ownership. Check generation, owner and expiry in the write transaction. A suspended terminal cannot renew an expired generation.
+
+Reapply annotation edits, progress and position changes to current work under a short SQLite writer transaction. Saved item numbers are append-only. Identify unfinished drafts by creation version so removing a draft cannot redirect an edit. Preserve conflicts as independent unfinished drafts. Keep the local cursor and layout when refreshing; the last saved position provides the restart default. Full replacements and publication require the exact observed version.
 
 Enforce exclusive submission ownership across instances. Block takeover during live publication. An expired heartbeat cannot establish whether a host accepted a write. After interruption, reconcile unresolved attempts with the host before permitting a retry.
 

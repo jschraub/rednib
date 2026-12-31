@@ -73,7 +73,9 @@ Store session state in SQLite separately from portable configuration and disposa
 
 On persistence failure, retain unsaved edits in memory, warn persistently, block destructive actions and offer retry, copy or export. Report success only after saving. After a crash, restore recoverable work automatically and identify interruptions. Recent keystrokes since the last successful save can be lost.
 
-Allow parallel instances across workspaces and changes. Each session has one writer and additional read-only viewers. Explicit takeover must prevent stale writes from the previous owner.
+Two terminals connected to the same local review can edit it together. Saved annotations and progress appear while browsing, without moving either cursor. Editors and submission previews keep their original snapshot until the action finishes. If two terminals change the same comment, keep the first save and retain the other version as unfinished text. Use **Resume unfinished text** to inspect it. Unfinished text stays out of submission.
+
+Use **Take over local review** for exclusive editing. Other terminals keep their views and can take ownership back. A live submission blocks takeover.
 
 On exit with active runs, offer to wait, cancel and exit, or return. Persist queued work and interrupted runs. Label partial results incomplete and retain findings, conversation, reviewer questions, revision and the minimum state needed for recovery. Offer inspection, supported resume, restart as a new run or discard. Confirm before restarting interrupted work.
 

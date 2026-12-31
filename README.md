@@ -59,7 +59,9 @@ Open a comparison and press `c` on a line or range. The editor opens just below 
 
 Ctrl+P searches the actions available in the editor or annotation groups. Esc dismisses the palette without changing your text. `:edit N` resumes any unfinished edit of that item. Save or cancel it before converting or relocating the item.
 
-The editor saves unfinished text after about half a second of inactivity. If a save fails, retry with Ctrl+S or rescue the text to a private file with Ctrl+X. A second terminal opens read-only. `:takeover` transfers editing rights and loads the latest saved state. If RedNib receives a termination or hangup signal and cannot save, it tries to write `$HOME/rednib-rescue-*.txt` with owner-only permissions. These files are outside workspace storage. Delete them separately after recovering your text.
+Open a review in two terminals on the same machine to edit from either. Saved annotations and progress refresh while browsing. Each terminal keeps its own position. When edits conflict, use **Ctrl+P → Resume unfinished text** to inspect the other version. **Take over local review** switches to exclusive editing.
+
+The editor saves unfinished text after about half a second of inactivity. If a save fails, retry with Ctrl+S or rescue the text to a private file with Ctrl+X. If RedNib receives a termination or hangup signal and cannot save, it tries to write `$HOME/rednib-rescue-*.txt` with owner-only permissions. These files are outside workspace storage. Delete them separately after recovering your text.
 
 In a connected review, `:revisions` checks GitHub. Inspect `:delta`, `:since start`, `:commit SHA` or `:compare BASE HEAD` with full commit IDs. GitHub comparisons use the merge base. Esc returns to the pinned review. Use `:impact` before `:update`. A changed target requires `:update --retarget`. Inspect unresolved items with `:items`, then use `:relocate N` on a selection, `:general N`, `:addressed N` or `:discard-item N`.
 

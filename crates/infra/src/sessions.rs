@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 pub struct Journal {
+    shared: bool,
     dir: std::path::PathBuf,
     db: Connection,
     _usage: crate::storage::Guard,
@@ -20,6 +21,11 @@ fn encode<T: serde::Serialize>(v: &T) -> io::Result<String> {
     Ok(serde_json::to_string(v)?)
 }
 impl Journal {
+    pub fn shared(dir: &Path) -> io::Result<Self> {
+        let mut db = Self::open(dir)?;
+        db.shared = true;
+        Ok(db)
+    }
     pub fn revision(&self, id: i64) -> io::Result<i64> {
         self.db
             .query_row("SELECT version FROM reviews WHERE id=?", [id], |r| r.get(0))
@@ -108,6 +114,7 @@ impl Journal {
         .map_err(Error::other)?;
         tx.commit().map_err(Error::other)?;
         Ok(Self {
+            shared: false,
             db,
             _usage: usage,
             dir: dir.into(),
@@ -187,8 +194,17 @@ impl Journal {
         {
             tx.execute("UPDATE writers SET submitting=0,expires=0 WHERE id=? AND EXISTS(SELECT 1 FROM reviews WHERE id=writers.id AND json_array_length(work,'$.records')>0)",[id]).map_err(Error::other)?;
         }
+        if self.shared {
+            self.owner = if takeover {
+                crate::repository::nonce()
+            } else {
+                "shared".into()
+            };
+        }
         let generation=tx.query_row("INSERT INTO writers(id,owner,generation,expires) SELECT ?1,?2,1,unixepoch()+12 WHERE EXISTS(SELECT 1 FROM reviews WHERE id=?1 AND state IN ('open','paused'))
-        ON CONFLICT(id) DO UPDATE SET owner=?2,generation=generation+1,expires=unixepoch()+12
+        ON CONFLICT(id) DO UPDATE SET owner=?2,
+        generation=CASE WHEN owner='shared' AND ?2='shared' AND expires>unixepoch() THEN generation ELSE generation+1 END,
+        expires=unixepoch()+12
         WHERE submitting=0 AND (owner=?2 OR expires<=unixepoch() OR ?3) RETURNING generation",params![id,self.owner,takeover],|r|r.get(0)).optional().map_err(Error::other)?;
         tx.commit().map_err(Error::other)?;
         self.lease = generation.map(|g| (id, g));
@@ -266,6 +282,37 @@ impl Journal {
     pub fn save(&mut self, s: &mut Session) -> io::Result<()> {
         self.persist(s, None, &s.work).map(|()| s.version += 1)
     }
+    /// Reapply a single local operation to the latest work under SQLite's writer lock.
+    /// Full replacements and publication still require the exact observed version.
+    pub fn update<T>(
+        &mut self,
+        s: &mut Session,
+        apply: impl FnOnce(&mut Work, &Work, i64) -> Result<T, &'static str>,
+    ) -> io::Result<T> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(Error::other)?;
+        let mut latest = if self.revision(s.id)? == s.version {
+            s.clone()
+        } else {
+            self.load(s.id)?
+        };
+        if latest.source != s.source
+            || latest.work.history.len() != s.work.history.len()
+            || latest.work.records != s.work.records
+        {
+            return Err(Error::other(
+                "Revision or publication changed / reopen review",
+            ));
+        }
+        latest.work.view = s.work.view.clone();
+        latest.work.context = s.work.context.clone();
+        let result = apply(&mut latest.work, &s.work, latest.version + 1).map_err(Error::other)?;
+        self.persist(&latest, None, &latest.work)?;
+        tx.commit().map_err(Error::other)?;
+        latest.version += 1;
+        *s = latest;
+        Ok(result)
+    }
     pub fn save_work(&mut self, s: &mut Session, next: Work) -> io::Result<()> {
         self.persist(s, None, &next)?;
         s.version += 1;
@@ -277,7 +324,7 @@ impl Journal {
         s.version += 1;
         Ok(())
     }
-    fn persist(&mut self, s: &Session, source: Option<&Change>, work: &Work) -> io::Result<()> {
+    fn persist(&self, s: &Session, source: Option<&Change>, work: &Work) -> io::Result<()> {
         crate::backup::compatible(&self.db)?;
         let (_, generation) = self
             .lease
@@ -293,6 +340,9 @@ impl Journal {
 }
 impl Drop for Journal {
     fn drop(&mut self) {
+        if self.owner == "shared" {
+            return;
+        }
         let _ = self.db.execute(
             "UPDATE writers SET expires=0 WHERE owner=? AND submitting=0",
             [&self.owner],

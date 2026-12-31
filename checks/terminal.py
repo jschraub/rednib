@@ -625,8 +625,9 @@ def placement(binary, home):
 
 def shared_review(binary, home):
     args = [binary, "--demo"]
-    with session(args, home) as (a, _, initial), session(args, home) as (b, _, _):
+    with session(args, home) as (a, _, initial), session(args, home) as (b, _, second):
         headers[a] = bytearray(initial)
+        headers[b] = bytearray(second)
         step(a, b"\r")
         step(b, b"\r")
         step(b, b"c")
@@ -637,7 +638,32 @@ def shared_review(binary, home):
         step(a, b"\r")
         assert any("from second terminal" in header(headers[a], target=i) for i in range(5, 11))
         step(a, b"\x1b")
+        step(a, b"n")
+        assert any("Private note" in header(headers[a], target=i) for i in range(5, 11))
+        step(b, b"I")
+        paste(a, b"private from first")
+        paste(b, b"instruction from second")
+        step(a,b"\x13")
+        step(b,b"\x13")
+        for fd in (a,b):
+            while not all(any(label in header(headers[fd],target=i) for i in range(5,9))
+                          for label in ("private from first","instruction from second")):
+                receive(fd, FRAME)
+        step(a, b"R")
+        receive(b, b"[x]")
+        for fd, text in ((a,b"first revision"),(b,b"parallel revision")):
+            command(fd,b"edit 1")
+            step(fd,b"\x01")
+            paste(fd,text)
+        step(a,b"\x13")
+        step(b,b"\x13")
+        assert "Conflict" in header(headers[b], target=2), header(headers[b],target=2)
+        with sqlite3.connect(next(home.rglob("reviews.sqlite"))) as db:
+            work=json.loads(db.execute("select work from reviews").fetchone()[0])
+            assert work["items"][0]["text"]=="first revision"
+            assert work["unfinished"][0][1]["text"]=="parallel revision"
         del headers[a]
+        del headers[b]
         os.write(b, b"q")
         os.write(a, b"q")
 
@@ -710,7 +736,7 @@ def annotations(binary, home):
         assert b"unfinished-sentinel" in command(fd, b"draft 1")
         step(fd, b"!")
         with session([binary, "resume", "1"], home) as (second, _, info):
-            assert b"Read-only" in info
+            assert "Local 1" in header(info,target=1), header(info,target=1)
             command(second, b"takeover")
             step(fd, b"\x13")
             while "Unsaved" not in header(headers[fd], target=2):
