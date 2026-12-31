@@ -88,7 +88,12 @@ impl Binding {
             Command::Review(Open) if app.state.index(&app.changes).is_none() => {
                 Some("No change selected")
             }
-            Command::Review(Open) if pane == Some(Pane::Code) => Some("Select a file in Files"),
+            Command::Review(Open)
+                if pane == Some(Pane::Code)
+                    && (controls.local.reading || controls.local.active.is_none()) =>
+            {
+                Some("Select a file in Files")
+            }
             Command::Review(TogglePreview) if pane.is_some() => Some("Available in Inbox"),
             Command::Review(Back) if pane.is_none() && controls.inbox_back.is_none() => {
                 Some("Already at the top level")
