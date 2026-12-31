@@ -627,8 +627,10 @@ impl Default for Controls {
 
 impl Controls {
     pub fn overlay(&self) -> bool {
+        self.local.groups.is_some() || self.blocks_review_refresh()
+    }
+    pub fn blocks_review_refresh(&self) -> bool {
         self.board.visible
-            || self.local.groups.is_some()
             || self.local.editor.is_some()
             || self.dialog.is_some()
             || self.inspect

@@ -6,6 +6,7 @@ use std::io::{self, Error};
 #[derive(Default)]
 pub struct Local {
     pub seen_version: Option<i64>,
+    pub other_revision: Option<i64>,
     pub observed: Option<std::time::Instant>,
     pub renewed: Option<std::time::Instant>,
     pub changed: Option<std::time::Instant>,
@@ -31,8 +32,10 @@ impl Controls {
         }
     }
     pub fn observe_review(&mut self, app: &App) -> bool {
-        if app.state.review.is_none()
-            || self.overlay()
+        let Some(view) = &app.state.review else {
+            return false;
+        };
+        if self.blocks_review_refresh()
             || self.sending()
             || self.local.failed
             || self.explorer.preview.is_some()
@@ -51,28 +54,37 @@ impl Controls {
             return false;
         }
         if let Some(s) = &mut self.local.active {
-            let Some(db) = &self.local.db else {
+            let Some(db) = &mut self.local.db else {
                 return false;
             };
-            let Ok(version) = db.revision(s.id) else {
+            let before = db.writable(s.id);
+            let Ok((version, status)) = db.observe(s.id) else {
                 return false;
             };
+            let changed = before != db.writable(s.id);
+            if changed {
+                self.notice = status.unwrap_or("Local editing available").into();
+            }
             if s.source.id != row.id
                 || version == s.version
                 || self.local.seen_version == Some(version)
             {
-                return false;
+                return changed;
             }
             let Ok(mut next) = db.load(s.id) else {
                 return false;
             };
             if next.source != s.source {
+                db.detach();
                 self.local.seen_version = Some(next.version);
                 self.notice = "Review revision changed / reopen to refresh".into();
                 return true;
             }
             next.work.view = s.work.view.clone();
             next.work.context = s.work.context.clone();
+            if let Some(groups) = &self.local.groups {
+                self.local.groups = groups.refresh(&s.work, &next.work, row, view);
+            }
             *s = next;
             return true;
         }
@@ -94,24 +106,22 @@ impl Controls {
         let Ok(Some(id)) = db.unfinished(&reviewer, row) else {
             return false;
         };
-        if self.local.seen_version == Some(id) {
+        if self.local.other_revision == Some(id) {
             return false;
         }
-        let Ok(s) = db.load(id) else {
+        let Ok(mut s) = db.claim(id, false) else {
             return false;
         };
         if s.source.comparison.as_ref().map(|d| &d.pins) != row.comparison.as_ref().map(|d| &d.pins)
             || s.source.target != row.target
         {
-            self.local.seen_version = Some(id);
+            db.detach();
+            self.local.other_revision = Some(id);
             self.notice = "Local review uses another revision / reopen to resume".into();
             return true;
         }
-        let Ok(mut s) = db.claim(id, false) else {
-            return false;
-        };
         self.local.seen_version = None;
-        s.work.view = app.state.review.clone().unwrap();
+        s.work.view = view.clone();
         s.work.context = None;
         self.local.active = Some(s);
         true
@@ -464,6 +474,7 @@ impl Controls {
             *c = s.source.clone();
             *v = s.work.view.clone();
             self.local.active = Some(s);
+            self.local.seen_version = None;
             let access = self.explorer.access.take();
             self.explorer = Default::default();
             self.explorer.access = access;
