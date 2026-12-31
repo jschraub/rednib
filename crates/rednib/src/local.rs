@@ -149,6 +149,33 @@ impl Controls {
     ) -> Result<String, String> {
         use rednib_core::annotation::{Destination, Item, Location};
         let (name, scope) = action.split_once(' ').unwrap_or((action, ""));
+        if matches!(name, "complete" | "discard") {
+            if self.explorer.preview.is_some() {
+                return Err("Return to the pinned review".into());
+            }
+            if scope != "--confirm" {
+                return Err(format!("Local only / :{name} --confirm"));
+            }
+            let s = self.local.active.as_mut().ok_or("Start a session first")?;
+            if c.tree_revision.is_none() {
+                s.work.view = v.clone()
+            }
+            self.local
+                .db
+                .as_mut()
+                .unwrap()
+                .finish(s, name == "discard")
+                .map_err(|e| e.to_string())?;
+            return Ok(format!(
+                "Review {} {} locally / host unchanged",
+                s.id,
+                if name == "discard" {
+                    "discarded"
+                } else {
+                    "completed"
+                }
+            ));
+        }
         use rednib_core::reconcile::Placement;
         if matches!(name, "impact" | "update")
             && self.explorer.preview.is_none()

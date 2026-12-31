@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Work {
+    pub previous: Option<i64>,
     pub history: Vec<(Change, Progress)>,
     pub paused: bool,
     pub tab: i64,
