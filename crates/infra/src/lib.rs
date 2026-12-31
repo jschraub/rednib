@@ -87,3 +87,5 @@ pub mod repository;
 pub mod strategy;
 
 pub mod offline;
+
+mod worktree;
