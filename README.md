@@ -25,7 +25,7 @@ Press Enter on a GitHub pull request. Press `i` for the description, coverage an
 | Task | Controls |
 | --- | --- |
 | Choose a file | `e` or Tab, Up/Down, Enter. `:files PATH` filters, `:files` clears. `:directory` toggles a directory. |
-| Compare sides | `D` switches unified and split views. Left/Right moves between panes. Below 80 columns the diff uses unified layout. |
+| Compare sides | `D` switches unified and split views and remembers the choice across launches. Left/Right moves between panes. Below 80 columns RedNib temporarily uses unified layout. |
 | Select lines | Shift+Up/Down, `v` then move, or drag. `H` selects a hunk and `V` selects a visible function when recognized. Esc clears the range. |
 | Read nearby code | `:context 10`, `:function` or `:full` opens a pinned source view. `:expand all` merges overlapping five-line windows around all hunks on the selected side. Esc returns. `:forward` revisits it. |
 | Explore | `:tree before` or `:tree after`, then Enter on a path. `:link` shows the selected source URL. |

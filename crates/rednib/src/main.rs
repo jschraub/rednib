@@ -300,6 +300,8 @@ fn run(
             }
             let mut hits = mouse::Hits::default();
             if let Some(v) = &mut app.state.review {
+                // A restored session can predate the user's latest layout choice.
+                controls.diff.split = controls.prefs.diff.split;
                 v.options = controls.diff;
                 v.split = controls.diff.split
                     && term.size()?.width >= 80
