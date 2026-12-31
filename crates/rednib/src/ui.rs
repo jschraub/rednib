@@ -810,7 +810,7 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
                 a.first,
                 a.last
             ))
-            .title_bottom(" Ctrl+S Save   Tab Destination   Esc Cancel ");
+            .title_bottom(" Ctrl+S Save   Tab Destination   Esc Keep unfinished ");
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let text = e.display();

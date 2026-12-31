@@ -5,6 +5,7 @@ use rednib_infra::{sessions::Journal, settings};
 use std::io::{self, Error};
 #[derive(Default)]
 pub struct Local {
+    pub failed: bool,
     pub editor: Option<crate::editor::Editor>,
     pub active: Option<Session>,
     pub db: Option<Journal>,
@@ -25,6 +26,9 @@ impl Controls {
         app.changes = vec![s.source.clone()];
         app.state = rednib_core::State::initial(&app.changes);
         app.state.review = Some(s.work.view.clone());
+        if !s.work.unfinished.is_empty() {
+            self.notice = format!("{} unfinished / :draft 1", s.work.unfinished.len())
+        }
         self.workspace = format!("Local review {id}");
         self.local = Local {
             active: Some(s),
@@ -41,9 +45,41 @@ impl Controls {
     ) -> Result<String, String> {
         use rednib_core::annotation::{Destination, Item, Location};
         let (name, scope) = action.split_once(' ').unwrap_or((action, ""));
+        if name == "draft" {
+            let i = scope
+                .parse::<usize>()
+                .unwrap_or(1)
+                .checked_sub(1)
+                .ok_or("Choose a draft number")?;
+            let (index, item) = self
+                .local
+                .active
+                .as_ref()
+                .and_then(|s| s.work.unfinished.get(i))
+                .ok_or("No unfinished text here")?
+                .clone();
+            let mut editor = crate::editor::Editor::new(item, index);
+            editor.slot = Some(i);
+            self.local.editor = Some(editor);
+            return Ok("Recovered unfinished text".into());
+        }
         if let Some(destination) = Destination::parse(name) {
             self.local_action(c, v, "start")?;
             let original = Location::capture(c, v, scope)?;
+            if let Some(i) = self
+                .local
+                .active
+                .as_ref()
+                .unwrap()
+                .work
+                .unfinished
+                .iter()
+                .position(|(index, item)| {
+                    index.is_none() && item.original == original && item.destination == destination
+                })
+            {
+                return self.local_action(c, v, &format!("draft {}", i + 1));
+            }
             self.local.editor = Some(crate::editor::Editor::new(
                 Item {
                     destination,

@@ -233,7 +233,11 @@ fn run(
             }
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
+                if controls.flush_editor(false) {
+                    break;
+                }
                 if stop.load(Ordering::Relaxed) {
+                    controls.flush_editor(true);
                     return Ok(());
                 }
                 if !controls.overlay()
@@ -250,6 +254,7 @@ fn run(
                 }
             }
             if stop.load(Ordering::Relaxed) {
+                controls.flush_editor(true);
                 return Ok(());
             }
             if !event::poll(Duration::ZERO)? {
