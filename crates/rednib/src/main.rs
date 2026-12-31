@@ -63,112 +63,135 @@ fn run(
     for signal in [SIGINT, SIGTERM, SIGHUP] {
         flag::register(signal, stop.clone())?;
     }
-    let mut app = App::load(&Demo);
-    let mut controls = Controls::default();
-    let options = cli::Options::read()?;
-    controls.config = Some(options.file.clone());
-    controls.selected = options.workspace.clone();
-    controls.repository = options.args.get(2).cloned();
-    let mut path =
-        settings::location("XDG_STATE_HOME", ".local/state").map(|p| p.join("interface.toml"));
-    let loaded = path.as_ref().map(|p| settings::restore(p)).transpose();
-    if let Ok(Some(prefs)) = loaded {
-        controls.prefs = prefs;
-    }
-    controls.plain = std::env::var_os("NO_COLOR").is_some();
-    controls.reload();
-    let mut live = live::Live::start(&mut app, &mut controls, options.args)?;
-    if loaded.is_err() {
-        controls.notice = "Cannot load interface preferences. Saving disabled.".into();
-        path = None;
-    }
-    app.state.preview_hidden = controls.prefs.preview_hidden;
-    let mut saved = controls.prefs;
-    terminal::enable_raw_mode()?;
-    let _screen = Screen;
-    execute!(
-        io::stdout(),
-        EnterAlternateScreen,
-        event::EnableBracketedPaste
-    )?;
-    let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    let mut pointer = mouse::Pointer::default();
-    let mut captured = false;
-    loop {
-        if let Some(live) = &mut live {
-            live.after_input(&mut app, &mut controls);
-            live.poll(&mut app, &mut controls);
-        }
-        controls.prefs.preview_hidden = app.state.preview_hidden;
-        if saved != controls.prefs
-            && let Some(file) = &path
-        {
-            if settings::save(file, &controls.prefs).is_err() {
-                controls.notice = "Could not save interface preferences".into();
-            }
-            saved = controls.prefs;
-        }
-        if controls.prefs.mouse != captured {
-            if controls.prefs.mouse {
-                execute!(io::stdout(), event::EnableMouseCapture)?;
+    let mut options = cli::Options::read()?;
+    'workspace: loop {
+        let mut app = App::load(&Demo);
+        let mut controls = Controls::default();
+        controls.config = Some(options.file.clone());
+        controls.selected = options.workspace.clone();
+        controls.repository = options.args.get(2).cloned();
+        controls.reload();
+        let mut path = settings::location("XDG_STATE_HOME", ".local/state").map(|p| {
+            if let Some(s) = &controls.resolved
+                && (s.workspace.github.is_some() || options.workspace.is_some())
+            {
+                p.join(s.workspace.id.as_ref().unwrap_or(&s.label))
+                    .join("interface.toml")
             } else {
-                execute!(io::stdout(), event::DisableMouseCapture)?;
+                p.join("interface.toml")
             }
-            captured = controls.prefs.mouse;
+        });
+        let loaded = path.as_ref().map(|p| settings::restore(p)).transpose();
+        if let Ok(Some(prefs)) = loaded {
+            controls.prefs = prefs;
         }
-        let mut hits = mouse::Hits::default();
-        draw(&mut term, &app, &controls, &mut hits)?;
-        while !event::poll(Duration::from_millis(50))? {
+        controls.plain = std::env::var_os("NO_COLOR").is_some();
+        controls.reload();
+        let mut live = live::Live::start(&mut app, &mut controls, options.args.clone())?;
+        if loaded.is_err() {
+            controls.notice = "Cannot load interface preferences. Saving disabled.".into();
+            path = None;
+        }
+        app.state.preview_hidden = controls.prefs.preview_hidden;
+        let mut saved = controls.prefs;
+        terminal::enable_raw_mode()?;
+        let _screen = Screen;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            event::EnableBracketedPaste
+        )?;
+        let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+        let mut pointer = mouse::Pointer::default();
+        let mut captured = false;
+        loop {
+            if let Some(live) = &mut live {
+                live.after_input(&mut app, &mut controls);
+                live.poll(&mut app, &mut controls);
+            }
+            controls.prefs.preview_hidden = app.state.preview_hidden;
+            if saved != controls.prefs
+                && let Some(file) = &path
+            {
+                if settings::save(file, &controls.prefs).is_err() {
+                    controls.notice = "Could not save interface preferences".into();
+                }
+                saved = controls.prefs;
+            }
+            if controls.prefs.mouse != captured {
+                if controls.prefs.mouse {
+                    execute!(io::stdout(), event::EnableMouseCapture)?;
+                } else {
+                    execute!(io::stdout(), event::DisableMouseCapture)?;
+                }
+                captured = controls.prefs.mouse;
+            }
+            let mut hits = mouse::Hits::default();
+            draw(&mut term, &app, &controls, &mut hits)?;
+            while !event::poll(Duration::from_millis(50))? {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                if live
+                    .as_mut()
+                    .is_some_and(|l| l.poll(&mut app, &mut controls))
+                {
+                    break;
+                }
+            }
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            if live
-                .as_mut()
-                .is_some_and(|l| l.poll(&mut app, &mut controls))
-            {
-                break;
+            if !event::poll(Duration::ZERO)? {
+                continue;
             }
-        }
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        if !event::poll(Duration::ZERO)? {
-            continue;
-        }
-        match event::read()? {
-            Event::Mouse(event) if captured => {
-                if term.size()? != term.get_frame().area().as_size() {
+            match event::read()? {
+                Event::Mouse(event) if captured => {
+                    if term.size()? != term.get_frame().area().as_size() {
+                        pointer = mouse::Pointer::default();
+                        continue;
+                    }
+                    if pointer
+                        .handle(event, &hits, &mut controls, &mut app)
+                        .is_break()
+                    {
+                        return Ok(());
+                    }
+                }
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    if controls.dialog.is_none()
+                        && !controls.inspect
+                        && key.code == event::KeyCode::Char('w')
+                        && let Some(s) = &controls.resolved
+                        && s.settings.workspaces.len() > 1
+                    {
+                        let names: Vec<_> = s.settings.workspaces.keys().collect();
+                        let current = names.iter().position(|k| **k == s.label).unwrap_or(0);
+                        options.workspace = Some(names[(current + 1) % names.len()].clone());
+                        options.args.clear();
+                        continue 'workspace;
+                    }
+                    if controls.dialog.is_none()
+                        && let Some(l) = &mut live
+                        && key.code == event::KeyCode::Esc
+                    {
+                        l.cancel(&mut controls);
+                    }
+                    if controls.dialog.is_none()
+                        && let Some(l) = &mut live
+                        && key.code == event::KeyCode::Char('r')
+                    {
+                        l.refresh(&mut controls);
+                        continue;
+                    }
                     pointer = mouse::Pointer::default();
-                    continue;
+                    if controls.key(&mut app, key).is_break() {
+                        return Ok(());
+                    }
                 }
-                if pointer
-                    .handle(event, &hits, &mut controls, &mut app)
-                    .is_break()
-                {
-                    return Ok(());
-                }
+                Event::Resize(..) => pointer = mouse::Pointer::default(),
+                _ => (),
             }
-            Event::Key(key) if key.kind != KeyEventKind::Release => {
-                if controls.dialog.is_none()
-                    && let Some(l) = &mut live
-                    && key.code == event::KeyCode::Esc
-                {
-                    l.cancel(&mut controls);
-                }
-                if controls.dialog.is_none()
-                    && let Some(l) = &mut live
-                    && key.code == event::KeyCode::Char('r')
-                {
-                    l.refresh(&mut controls);
-                    continue;
-                }
-                pointer = mouse::Pointer::default();
-                if controls.key(&mut app, key).is_break() {
-                    return Ok(());
-                }
-            }
-            Event::Resize(..) => pointer = mouse::Pointer::default(),
-            _ => (),
         }
     }
 }
