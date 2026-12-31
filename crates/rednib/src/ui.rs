@@ -2129,7 +2129,19 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
             if p.details {
                 lines.push("Reported coverage".bold().into());
                 lines.extend(report.covered.iter().map(|s| Line::from(safe(s))));
-                lines.push("Tools: none / simulated responses".dim().into());
+                let tools = &report.tools;
+                if tools.reads + tools.failed == 0 {
+                    lines.push("Tools: none".dim().into());
+                } else {
+                    lines.push(
+                        format!(
+                            "Pinned reads: {} complete / {} failed",
+                            tools.reads, tools.failed
+                        )
+                        .dim()
+                        .into(),
+                    );
+                }
                 for gap in &report.limitations {
                     lines.extend(description_lines(gap))
                 }
