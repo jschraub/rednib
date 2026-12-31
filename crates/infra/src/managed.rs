@@ -121,15 +121,28 @@ fn account(bytes: &[u8]) -> SignIn {
 // Only the explicit readiness command may query OpenCode. Do not export
 // credentials, forward project configuration, or print raw account metadata.
 fn sign_in(binary: &Path) -> SignIn {
+    probe(binary, std::time::Duration::from_secs(5))
+}
+
+fn probe(binary: &Path, timeout: std::time::Duration) -> SignIn {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
+    // Drain while the process runs. A helper can inherit stdout and keep it
+    // open after the CLI exits, so the deadline also applies to EOF.
+    let Ok((mut reader, writer)) = UnixStream::pair() else {
+        return SignIn::Unknown;
+    };
+    if reader.set_nonblocking(true).is_err() {
+        return SignIn::Unknown;
+    }
     let mut cmd = Command::new(binary);
     cmd.args(["auth", "list", "--format", "json", "--standalone"])
         .current_dir("/")
         .env_clear()
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .stdout(Stdio::piped());
+        .stdout(OwnedFd::from(writer));
     for key in [
         "HOME",
         "PATH",
@@ -146,32 +159,65 @@ fn sign_in(binary: &Path) -> SignIn {
     let Ok(mut child) = cmd.spawn() else {
         return SignIn::Unknown;
     };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => {
-                let mut bytes = vec![];
-                if child
-                    .stdout
-                    .take()
-                    .unwrap()
-                    .take(65537)
-                    .read_to_end(&mut bytes)
-                    .is_ok()
-                    && bytes.len() <= 65536
-                {
-                    return account(&bytes);
-                }
-                return SignIn::Unknown;
+    drop(cmd);
+    let deadline = Instant::now() + timeout;
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 8192];
+    while Instant::now() < deadline {
+        match reader.read(&mut chunk) {
+            Ok(0) => match child.try_wait() {
+                Ok(Some(status)) if status.success() => return account(&bytes),
+                Ok(None) => (),
+                _ => break,
+            },
+            Ok(n) if bytes.len() + n <= 65536 => {
+                bytes.extend_from_slice(&chunk[..n]);
+                continue;
             }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return SignIn::Unknown;
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+            _ => break,
         }
+        std::thread::sleep(Duration::from_millis(10));
     }
+    let _ = child.kill();
+    let _ = child.wait();
+    SignIn::Unknown
+}
+
+#[test]
+fn readiness_bounds_output_and_waits_for_both_eof_and_success() {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+    let home = tempfile::tempdir().unwrap();
+    let binary = home.path().join("opencode");
+    let check = |body: &str, timeout| {
+        fs::write(&binary, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        probe(&binary, timeout)
+    };
+    let oauth =
+        r#"echo '[{"id":"openai","connections":[{"type":"credential","method":"oauth"}]}]'"#;
+    let normal = Duration::from_secs(2);
+    assert_eq!(
+        check(&format!("printf '%60000s' ''\n{oauth}"), normal),
+        SignIn::OAuth
+    );
+    assert_eq!(check(&format!("{oauth}\nexit 1"), normal), SignIn::Unknown);
+    assert_eq!(
+        check(&format!("{oauth}\nprintf '%65536s' ''"), normal),
+        SignIn::Unknown
+    );
+    let start = Instant::now();
+    assert_eq!(
+        check(
+            &format!("{oauth}\n/bin/sleep 2 &"),
+            Duration::from_millis(100)
+        ),
+        SignIn::Unknown
+    );
+    assert!(start.elapsed() < Duration::from_secs(1));
 }
 
 pub fn installed_status(review: &Review) -> String {
