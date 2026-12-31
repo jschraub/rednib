@@ -7,6 +7,7 @@ use std::ops::ControlFlow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    Task(crate::actions::Task),
     Modal(KeyEvent),
     Explore(&'static str),
     Details,
@@ -24,6 +25,8 @@ pub enum Command {
     Reload,
     Inspect,
     Queue,
+    TogglePin,
+    Refresh,
     Mouse,
     Footer,
     Zoom,
@@ -46,6 +49,8 @@ impl Binding {
         use Action::*;
         let pane = app.state.review.as_ref().map(|v| v.focus);
         match self.command {
+            Command::Refresh if !controls.connected_inbox => Some("Connect a GitHub account"),
+            Command::Task(task) => task.disabled(app, controls),
             Command::Explore(_) if pane.is_none() || app.showing_details() => {
                 Some("Open a diff first")
             }
@@ -83,6 +88,9 @@ impl Binding {
                 Some("No diff panes in details")
             }
             Command::Queue if app.showing_details() => Some("Return to the inbox first"),
+            Command::TogglePin if pane.is_some() || controls.selected_pin.is_none() => {
+                Some("Select an inbox pull request")
+            }
             Command::Review(Up | Down) if pane.is_none() && app.changes.is_empty() => {
                 Some("No rows to select")
             }
@@ -112,10 +120,10 @@ impl Binding {
     }
 }
 
-pub fn bindings() -> Vec<Binding> {
+pub fn bindings(inbox: bool) -> Vec<Binding> {
     use Action::*;
     use Command::*;
-    [
+    let mut entries = vec![
         (Find, "Find in file", "search symbol line", "Ctrl+F"),
         (FindChange, "Find in change", "search path", "Ctrl+Alt+F"),
         (
@@ -222,7 +230,18 @@ pub fn bindings() -> Vec<Binding> {
             "threads replies",
             "",
         ),
-        (Explore("submit"), "Submit review", "preview publish", "P"),
+        (
+            Explore("submit"),
+            "Submit review",
+            "preview publish",
+            if inbox { "" } else { "P" },
+        ),
+        (
+            TogglePin,
+            "Toggle pin",
+            "pin unpin selected inbox item",
+            if inbox { "P" } else { "" },
+        ),
         (
             Explore("mark all and submit"),
             "Mark all reviewed and submit",
@@ -291,6 +310,7 @@ pub fn bindings() -> Vec<Binding> {
         (Review(Up), "Move up", "previous", "Up"),
         (Review(Down), "Move down", "next", "Down"),
         (Palette, "Commands", "palette search", "Ctrl+P"),
+        (Refresh, "Refresh inbox", "retry sync GitHub reconnect", "r"),
         (Help, "Help", "shortcuts bindings", "?"),
         (Reload, "Reload", "settings bindings", "F5"),
         (
@@ -322,7 +342,9 @@ pub fn bindings() -> Vec<Binding> {
         aliases,
         keys: keys.split_whitespace().map(str::to_owned).collect(),
     })
-    .collect()
+    .collect();
+    crate::actions::register(&mut entries);
+    entries
 }
 
 pub fn key_name(key: KeyEvent) -> Option<String> {
@@ -398,6 +420,7 @@ pub struct Controls {
     pub inbox_label: &'static str,
     pub storage: Option<String>,
     pub prompt: Option<String>,
+    pub argument: Option<crate::actions::Argument>,
     pub submitted: Option<String>,
     pub config: Option<std::path::PathBuf>,
     pub selected: Option<String>,
@@ -411,6 +434,8 @@ pub struct Controls {
     pub(crate) map: Keymap,
     pub notice: String,
     pub refresh_status: Option<String>,
+    pub selected_pin: Option<bool>,
+    pub connected_inbox: bool,
     sequence: String,
     count: usize,
     pub dialog: Option<Dialog>,
@@ -435,6 +460,7 @@ impl Default for Controls {
             workspace: "Synthetic workspace".into(),
             storage: None,
             prompt: None,
+            argument: None,
             submitted: None,
             config: None,
             selected: None,
@@ -446,6 +472,8 @@ impl Default for Controls {
             plain: false,
             notice: String::new(),
             refresh_status: None,
+            selected_pin: None,
+            connected_inbox: false,
             sequence: String::new(),
             count: 0,
             dialog: None,
@@ -616,19 +644,29 @@ impl Controls {
             .available(app)
             .iter()
             .filter(|b| {
+                if b.command == Command::Queue && !dialog.help {
+                    return false;
+                }
+                if self.board.visible && dialog.actions.is_empty() {
+                    match b.command {
+                        Command::Task(task) if task.available_on_board() => (),
+                        Command::Explore("submit" | "threads") => (),
+                        _ => return false,
+                    }
+                }
                 fuzzy(
                     &dialog.query,
                     &format!("{} {} {}", b.label, b.aliases, b.keys.join(" ")),
                 )
             })
             .collect();
-        matches.sort_by_key(|b| {
+        let query = dialog.query.to_lowercase();
+        matches.sort_by_cached_key(|b| {
             (
                 !b.label.eq_ignore_ascii_case(&dialog.query),
                 b.disabled(app, self).is_some(),
-                !b.label
-                    .to_lowercase()
-                    .starts_with(&dialog.query.to_lowercase()),
+                !b.label.to_lowercase().starts_with(&query),
+                !matches!(b.command, Command::Task(task) if task.preferred(self)),
             )
         });
         matches
@@ -647,6 +685,7 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
+            Command::Task(task) => task.start(self),
             Command::Modal(_) => unreachable!(),
             Command::Explore(action) => self.submitted = Some(action.into()),
             Command::Details => {
@@ -660,14 +699,17 @@ impl Controls {
                     v.focus = Pane::Files;
                 }
             }
-            Command::Find => self.prompt = Some("find ".into()),
-            Command::FindChange => self.prompt = Some("change ".into()),
-            Command::FindRepo => self.prompt = Some("search ".into()),
+            Command::Find | Command::FindChange | Command::FindRepo => {
+                self.argument = Some(crate::actions::Argument::search(command));
+                self.prompt = Some(String::new());
+            }
             Command::Next => self.submitted = Some("next".into()),
             Command::Previous => self.submitted = Some("previous".into()),
             Command::Fold => self.submitted = Some("fold".into()),
             Command::Split => self.diff.split = !self.diff.split,
             Command::Queue => self.prompt = Some(String::new()),
+            Command::TogglePin => self.submitted = Some("toggle pin".into()),
+            Command::Refresh => self.submitted = Some("refresh".into()),
             Command::Mouse => self.prefs.mouse = !self.prefs.mouse,
             Command::Footer => self.prefs.footer = !self.prefs.footer,
             Command::Zoom => self.zoom = !self.zoom,
@@ -788,6 +830,7 @@ impl Controls {
     pub fn key(&mut self, app: &mut App, key: KeyEvent) -> ControlFlow<()> {
         if let Some(query) = &mut self.prompt {
             match key.code {
+                KeyCode::Tab if let Some(argument) = &mut self.argument => argument.cycle_search(),
                 KeyCode::Tab => {
                     if let Some((scope, value)) = query.split_once(' ') {
                         let next = match scope {
@@ -799,7 +842,19 @@ impl Controls {
                         *query = format!("{next} {value}");
                     }
                 }
-                KeyCode::Esc => self.prompt = None,
+                KeyCode::Esc => {
+                    self.argument = None;
+                    self.prompt = None;
+                }
+                KeyCode::Enter if let Some(argument) = &mut self.argument => {
+                    if let Some(action) = argument.accept(query) {
+                        self.submitted = Some(action);
+                        self.prompt = None;
+                        self.argument = None;
+                    } else {
+                        query.clear();
+                    }
+                }
                 KeyCode::Enter => self.submitted = self.prompt.take(),
                 KeyCode::Backspace => {
                     query.pop();
@@ -968,6 +1023,34 @@ mod tests {
         assert_eq!(app.state.selected, Some(395));
         assert!(!app.state.preview_hidden);
         assert_eq!(app.state.review.unwrap().focus, Pane::Files);
+    }
+
+    #[test]
+    fn palette_arguments_cancel_and_never_confirm_on_empty_enter() {
+        use KeyCode::*;
+        let mut app = App::load(&Demo);
+        let mut c = Controls::default();
+        press(&mut c, &mut app, Enter);
+        let choose = |c: &mut Controls, app: &mut App, query: &str| {
+            let _ = c.invoke(app, Command::Palette);
+            c.dialog.as_mut().unwrap().query = query.into();
+            press(c, app, Enter);
+        };
+        choose(&mut c, &mut app, "Discard local review");
+        press(&mut c, &mut app, Enter);
+        assert!(c.argument.as_ref().unwrap().confirming());
+        press(&mut c, &mut app, Esc);
+        assert!(c.submitted.is_none() && !c.overlay());
+        choose(&mut c, &mut app, "Convert annotation");
+        for key in [Char('2'), Enter, Char('n'), Esc] {
+            press(&mut c, &mut app, key);
+        }
+        assert!(c.submitted.is_none() && !c.overlay());
+        choose(&mut c, &mut app, "Find in file");
+        for key in [Char('x'), Tab, Enter] {
+            press(&mut c, &mut app, key);
+        }
+        assert_eq!(c.submitted.as_deref(), Some("change x"));
     }
 
     #[test]

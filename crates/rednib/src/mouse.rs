@@ -53,10 +53,18 @@ impl Pointer {
         app: &mut App,
     ) -> ControlFlow<()> {
         use MouseEventKind::*;
-        if c.board.visible && c.local.editor.is_none() && c.prompt.is_none() {
+        if c.board.visible && c.local.editor.is_none() && c.prompt.is_none() && c.dialog.is_none() {
             match event.kind {
                 ScrollDown => c.board_key(crossterm::event::KeyCode::Down),
                 ScrollUp => c.board_key(crossterm::event::KeyCode::Up),
+                Down(MouseButton::Left)
+                    if matches!(
+                        hits.at(event),
+                        Some((Target::Shortcut(Command::Palette), _))
+                    ) =>
+                {
+                    return c.invoke(app, Command::Palette);
+                }
                 _ => (),
             }
             return ControlFlow::Continue(());

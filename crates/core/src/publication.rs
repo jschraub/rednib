@@ -73,7 +73,7 @@ impl Inline {
             Some(false) => return Err("Replacement not approved"),
             Some(true) => {
                 if !fallback && (left || item.text.contains("```")) {
-                    return Err("Native suggestion unavailable / choose :fallback N");
+                    return Err("Native suggestion unavailable / choose Use code block fallback");
                 }
                 fenced(&item.text, if fallback { "" } else { "suggestion" })
             }
@@ -322,7 +322,7 @@ impl Preview {
             )
         }) {
             plan.problems
-                .push("Verification required / :receipts".into())
+                .push("Verification required / open Publication receipts".into())
         }
         let Some(diff) = s.source.comparison.as_ref() else {
             plan.problems.push("No hosted comparison".into());
@@ -333,12 +333,13 @@ impl Preview {
             || d.head != diff.pins.head.id()
             || d.base != diff.pins.target.id()
         {
-            plan.problems
-                .push("Comparison changed / :revisions then :impact".into())
+            plan.problems.push(
+                "Comparison changed / Check new revisions, then Preview revision impact".into(),
+            )
         }
         if !d.pending.is_empty() {
             plan.problems
-                .push("Existing GitHub pending review / inspect :pending".into())
+                .push("Inspect Pending GitHub review before submitting".into())
         }
         if !d.open || d.locked || d.permission.is_empty() {
             plan.problems
@@ -347,7 +348,7 @@ impl Preview {
         if let Intent::Correct(change) = intent {
             if !change.allowed(d) {
                 plan.problems
-                    .push("Feedback or permission changed / inspect :threads".into())
+                    .push("Feedback or permission changed / open GitHub discussions".into())
             }
             plan.actions.push(Action {
                 items: vec![],
@@ -438,22 +439,22 @@ impl Preview {
             match selection.verdict {
                 None => plan
                     .problems
-                    .push("Choose :approve, :comment-only or :changes".into()),
+                    .push("Choose Approve, Comment only or Request changes in Commands".into()),
                 Some(Verdict::Approve | Verdict::Changes)
                     if d.author.eq_ignore_ascii_case(&d.login) =>
                 {
                     plan.problems
-                        .push("Own change / choose :comment-only".into())
+                        .push("Own change / choose Comment only".into())
                 }
                 Some(Verdict::Approve)
                     if !selection.blocking.is_empty() && !selection.acknowledged =>
                 {
                     plan.problems
-                        .push("Blocking concerns / :acknowledge to approve".into())
+                        .push("Acknowledge blocking concerns before approval".into())
                 }
-                Some(Verdict::Changes) if summary.is_empty() => {
-                    plan.problems.push("Request changes needs :summary".into())
-                }
+                Some(Verdict::Changes) if summary.is_empty() => plan
+                    .problems
+                    .push("Add a summary to request changes".into()),
                 Some(Verdict::Comment) if summary.is_empty() && comments.is_empty() => plan
                     .problems
                     .push("Add a summary or inline comment, or post one reply".into()),
@@ -492,7 +493,7 @@ impl Preview {
         for a in &plan.actions {
             if !a.op.matches(d, &d.head).is_empty() {
                 plan.problems
-                    .push("Matching feedback already on GitHub / inspect :threads".into())
+                    .push("Matching feedback already on GitHub / open GitHub discussions".into())
             }
         }
         plan
@@ -512,8 +513,12 @@ impl Preview {
         );
         if self.intent == Intent::Review {
             out += &format!(
-                "Verdict {:?} / blocking {:?} / {} unfinished / {} unreviewed files / merge requirements unknown\n:approve / :comment-only / :changes / :summary TEXT\n",
-                s.work.selection.verdict,
+                "Verdict {} / blocking {:?} / {} unfinished / {} unreviewed files / merge requirements unknown\n",
+                s.work
+                    .selection
+                    .verdict
+                    .as_ref()
+                    .map_or("None", Verdict::event),
                 s.work.selection.blocking,
                 s.work.unfinished.len(),
                 s.source
@@ -532,7 +537,7 @@ impl Preview {
             out += "\n";
             out += &a.describe()
         }
-        out + "\n:edit N / :exclude N / :include N / :general N / :fallback N"
+        out
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

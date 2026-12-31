@@ -891,7 +891,11 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             inbox(frame, app, body, hits, controls),
             [
                 Review(Open),
-                Review(TogglePreview),
+                if controls.selected_pin.is_some() {
+                    Command::TogglePin
+                } else {
+                    Review(TogglePreview)
+                },
                 Review(if controls.inbox_back.is_some() {
                     Back
                 } else {
@@ -924,7 +928,12 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                 continue;
             }
             if let Some(key) = b.keys.first() {
-                let hint = format!(" [{key}] {}  ", b.label);
+                let label = match (command, controls.selected_pin) {
+                    (Command::TogglePin, Some(true)) => "Unpin",
+                    (Command::TogglePin, Some(false)) => "Pin",
+                    _ => b.label,
+                };
+                let hint = format!(" [{key}] {label}  ");
                 if text.len() - 1 + hint.trim_end().len() > usize::from(footer.width) {
                     continue;
                 }
@@ -1057,12 +1066,15 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     }
     if controls.board.visible {
         hits.clear();
+        if !controls.sending() {
+            hits.add(command_rect, Target::Shortcut(Palette));
+        }
         clear_overlay(frame, body);
         let block =
             rule(Borders::ALL, theme).title(if controls.board.preview && controls.board.fresh {
-                " Esc Back / F8 Confirm GitHub action / : Command "
+                " Esc Back / F8 Confirm GitHub action "
             } else {
-                " GitHub / Esc Back / : Command "
+                " GitHub / Esc Back "
             });
         let inner = block.inner(body);
         frame.render_widget(block, body);
@@ -1096,7 +1108,26 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         );
         frame.render_widget(paragraph.scroll((controls.board.scroll, 0)), inner);
     }
-    if let Some(input) = &controls.prompt {
+    if let (Some(input), Some(argument)) = (&controls.prompt, &controls.argument) {
+        hits.clear();
+        let area = frame.area().centered(Max(76), Max(7));
+        clear_overlay(frame, area);
+        let block = rule(Borders::ALL, theme).title(format!(" {} ", argument.task.label));
+        let [hint, entry, keys] =
+            Layout::vertical([Fill(1), Length(1), Length(1)]).areas(block.inner(area));
+        frame.render_widget(block, area);
+        frame.render_widget(
+            Paragraph::new(argument.hint()).wrap(Wrap { trim: false }),
+            hint,
+        );
+        input_line(frame, entry, " > ", input);
+        let help = if argument.confirming() {
+            " Type yes to confirm  [Esc] Cancel"
+        } else {
+            " [Enter] Continue  [Esc] Cancel"
+        };
+        frame.render_widget(help, keys);
+    } else if let Some(input) = &controls.prompt {
         hits.clear();
         let area = frame.area().centered(Max(76), Max(6));
         clear_overlay(frame, area);

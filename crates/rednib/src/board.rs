@@ -112,7 +112,11 @@ impl Controls {
         args: &str,
     ) -> Result<String, String> {
         use rednib_core::publication::{ChangeRequest, Correction, Kind};
-        let d = self.board.data.as_ref().ok_or("Read :threads first")?;
+        let d = self
+            .board
+            .data
+            .as_ref()
+            .ok_or("Open GitHub discussions first")?;
         let (reference, body) = args.split_once(' ').unwrap_or((args, ""));
         let index = |s: &str| {
             s.parse::<usize>()
@@ -173,7 +177,7 @@ impl Controls {
                 .data
                 .as_ref()
                 .and_then(|d| d.threads.get(n - 1))
-                .ok_or("Inspect :threads first")?;
+                .ok_or("Open GitHub discussions first")?;
             Intent::Resolution {
                 thread: thread.id.clone(),
                 resolve: name == "resolve",
@@ -191,9 +195,7 @@ impl Controls {
     fn retry_record(&mut self, arg: &str) -> Result<String, String> {
         let (n, warning) = arg.split_once(' ').unwrap_or((arg, ""));
         if warning != "--risk-duplicate" || !self.board.fresh {
-            return Err(
-                "Refresh :threads first. Duplicate risk / :retry N --risk-duplicate".into(),
-            );
+            return Err("Refresh GitHub discussions before enabling retry. Duplicate risk.".into());
         }
         let i = n
             .parse::<usize>()
@@ -213,7 +215,7 @@ impl Controls {
             .unwrap()
             .save_work(s, w)
             .map_err(|e| e.to_string())?;
-        Ok("Retry enabled / :submit to review again".into())
+        Ok("Retry enabled / choose Submit review to preview again".into())
     }
     pub fn recover_publication(&mut self, c: &Change) {
         if self.local.active.as_ref().is_some_and(|s| {
@@ -225,7 +227,11 @@ impl Controls {
     }
     fn readiness(&mut self, name: &str, arg: &str) -> Result<String, String> {
         use rednib_core::publication::Verdict;
-        let s = self.local.active.as_mut().ok_or("Open :submit first")?;
+        let s = self
+            .local
+            .active
+            .as_mut()
+            .ok_or("Open Submit review first")?;
         let mut w = s.work.clone();
         let sel = &mut w.selection;
         sel.acknowledged = false;
@@ -261,7 +267,7 @@ impl Controls {
             .unwrap()
             .save_work(s, w)
             .map_err(|e| e.to_string())?;
-        Ok("Local selection saved / :submit to preview".into())
+        Ok("Local selection saved".into())
     }
     fn select_item(&mut self, name: &str, arg: &str) -> Result<String, String> {
         let s = self.local.active.as_mut().ok_or("Start a review")?;
@@ -339,13 +345,13 @@ impl Controls {
             .parse::<usize>()
             .ok()
             .and_then(|i| i.checked_sub(1))
-            .ok_or("Use :import N")?;
+            .ok_or("Choose a pending item number")?;
         let m = self
             .board
             .data
             .as_ref()
             .and_then(|d| d.pending.get(i))
-            .ok_or("Inspect :pending first")?
+            .ok_or("Inspect Pending GitHub review first")?
             .clone();
         if !m.viewer_did_author || m.body.trim().is_empty() {
             return Err("Select your own nonempty draft".into());
@@ -382,8 +388,12 @@ impl Controls {
             .parse::<usize>()
             .ok()
             .and_then(|n| n.checked_sub(1))
-            .ok_or("Use :reply N")?;
-        let d = self.board.data.as_ref().ok_or("Read :threads first")?;
+            .ok_or("Choose a thread number")?;
+        let d = self
+            .board
+            .data
+            .as_ref()
+            .ok_or("Open GitHub discussions first")?;
         let item = d.threads.get(i).ok_or("Unknown thread")?.reply(&d.head)?;
         self.local_action(c, v, "start")?;
         let s = self.local.active.as_mut().unwrap();
@@ -454,7 +464,7 @@ impl Controls {
         match result {
             Ok(data) => {
                 self.board.fresh = true;
-                self.notice = "GitHub discussions / :unresolved / :threads refresh".into();
+                self.notice = "GitHub discussions updated".into();
                 if let Some(s) = &mut self.local.active
                     && let Some(db) = &mut self.local.db
                     && db.writable(s.id)
@@ -489,7 +499,7 @@ impl Controls {
             if let Some(s) = &self.local.active {
                 for (i, r) in s.work.records.iter().enumerate() {
                     if r.needs_check() {
-                        out += "Verification required / refresh :threads before retry / duplicate risk\n";
+                        out += "Verification required / refresh GitHub discussions before retry / duplicate risk\n";
                         if let Some(d) = &self.board.data {
                             out += &format!("Candidates: {:?}\n", r.candidates(d))
                         }
@@ -521,7 +531,7 @@ impl Controls {
                 d.with_replies(
                     self.board.unresolved,
                     self.local.active.as_ref().map(|s| &s.work),
-                ) + "\n:reply N adds a local reply"
+                ) + "\nChoose Reply to thread in Commands to draft a reply."
             },
         )
     }
@@ -626,8 +636,10 @@ impl Controls {
                     if db.finish(&mut s, false).is_ok() {
                         self.board.completed = Some(done)
                     } else {
-                        result =
-                            Err("Published / local completion failed / inspect :receipts".into())
+                        result = Err(
+                            "Published / local completion failed / open Publication receipts"
+                                .into(),
+                        )
                     }
                 }
 

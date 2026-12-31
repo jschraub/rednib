@@ -119,6 +119,9 @@ impl Source {
                 if local.followed {
                     row.title.insert_str(0, "[Follow] ");
                 }
+                if local.pinned {
+                    row.title.insert_str(0, "[Pin] ");
+                }
                 if self.marks.contains(&p.id) {
                     row.title.insert_str(0, "[x] ");
                 }
@@ -507,6 +510,17 @@ impl Live {
         }
         self.refresh(c);
     }
+    pub fn selected_pin(&self, app: &App) -> Option<bool> {
+        if self.source.section != Section::Inbox
+            || self.source.target.is_some()
+            || app.state.review.is_some()
+        {
+            return None;
+        }
+        self.source.repo.as_ref()?;
+        let id = app.changes.get(app.state.index(&app.changes)?)?.id;
+        Some(self.decisions.get(&id).is_some_and(|d| d.pinned))
+    }
     pub fn refresh_status(&self) -> Option<String> {
         self.pending.as_ref()?;
         if self.source.repo.is_none() {
@@ -663,16 +677,16 @@ impl Live {
                 .or_else(|| self.pulls.iter().find(|p| p.id == id));
             if let Some(old) = pinned {
                 match pulls.iter().find(|p| p.id == id) {
-                    None => c.workspace = "Absent from inbox / :revisions check".into(),
+                    None => c.workspace = "Absent from inbox / Check new revisions".into(),
                     Some(p) if p.outcome.is_some() => {
-                        c.workspace = "Proposal closed / :revisions check".into()
+                        c.workspace = "Proposal closed / Check new revisions".into()
                     }
                     Some(p)
                         if p.revision != old.revision
                             || p.target_revision != old.target_revision
                             || p.target != old.target =>
                     {
-                        c.workspace = "Review changes / :revisions".into()
+                        c.workspace = "Review changes / Check new revisions".into()
                     }
                     _ => (),
                 }
@@ -811,7 +825,7 @@ impl Live {
             Ok(None) => (),
         }
         if self.source.section != Section::Inbox && matches!(action, "hidden" | "mark") {
-            c.notice = "Use :inbox first".into();
+            c.notice = "Choose Show inbox first".into();
             return;
         }
         if action == "hidden" {
@@ -828,8 +842,18 @@ impl Live {
             } else {
                 let mut next = self.decisions.clone();
                 let time = now();
+                let single = action == "toggle pin";
+                let action = if single {
+                    match self.selected_pin(app) {
+                        Some(true) => "unpin",
+                        Some(false) => "pin",
+                        None => return,
+                    }
+                } else {
+                    action
+                };
                 for p in &self.pulls {
-                    let selected = if self.source.marks.is_empty() {
+                    let selected = if single || self.source.marks.is_empty() {
                         p.id == id
                     } else {
                         self.source.marks.contains(&p.id)
@@ -845,7 +869,9 @@ impl Live {
                     return;
                 }
                 self.decisions = next;
-                self.source.marks.clear();
+                if !single {
+                    self.source.marks.clear();
+                }
             }
         } else {
             c.notice = "No pull request selected".into();
@@ -1063,10 +1089,12 @@ impl Live {
                             || session.source.target != row.target
                         {
                             c.explorer.pending = Some((row.clone(), a.pull.clone()));
-                            c.notice = "Revision changed / :delta inspect / :revisions check".into()
+                            c.notice =
+                                "Revision changed / Compare new commits or Check new revisions"
+                                    .into()
                         }
                         if !db.writable(id) {
-                            c.notice.push_str(" / Read-only / :takeover")
+                            c.notice.push_str(" / Read-only / Take over local review")
                         }
                         if let Some((context, view)) = &session.work.context {
                             c.explorer
@@ -1334,6 +1362,6 @@ fn refresh_during_composition_keeps_the_pinned_view() {
         assert_eq!(app.changes, before);
         assert!(app.state.review.is_some() && c.dialog.is_some());
         assert_eq!(c.notice, "working");
-        assert!(c.workspace.contains(":revisions"));
+        assert!(c.workspace.contains("Check new revisions"));
     }
 }

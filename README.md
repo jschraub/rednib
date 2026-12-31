@@ -8,7 +8,9 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
-Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` or `b` to return from pull request details to the inbox, then again to choose another repository. On an unconfigured launch you can also type `:connect LOGIN` and press Enter. No Git checkout of the reviewed repository is needed.
+Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` or `b` to return from pull request details to the inbox, then again to choose another repository. On an unconfigured launch, open **Commands** with Ctrl+P and choose **Connect GitHub account**. No Git checkout of the reviewed repository is needed.
+
+Press **Ctrl+P** or click **Commands** to find an action by name. For example, choose **Filter inbox** and enter the search text, or choose **Snooze** and enter the number of minutes. Esc cancels. The palette also works inside GitHub discussions and the submission preview. The `:` forms below remain available as shortcuts.
 
 In pull request details, use Up/Down, the wheel or a click to move the highlighted row. Files and Code shortcuts apply only to a diff. In the inbox, scroll over the preview to read more without changing the selected pull request. Back clears the active filter before leaving a view. From Mine, History or Hidden, Back returns to the inbox and restores the previous selection when it still exists.
 
@@ -37,9 +39,9 @@ Open a comparison and press `c` on a line or range. This starts a local review. 
 | --- | --- |
 | Record progress | `R` marks a file. `:review hunk`, `:review next` and `:undo mark` adjust coverage. |
 | Write | `c` or Alt-click for a public draft, `A` for a private note, `I` for a saved instruction. `:comment change` writes a summary. Tab changes destination. |
-| Discuss | `:threads`, `:unresolved`, `:reply N`. Inspect existing browser drafts with `:pending`. `:import N` keeps an excluded local copy. |
-| Preview | `:submit`, `:exclude N`, `:include N`, `:summary TEXT`, `:approve`, `:comment-only`, `:changes`. `:block N` flags a concern. Approval then requires `:acknowledge`. |
-| Publish | **F8 sends the displayed GitHub action.** Esc stops future requests. `:receipts` shows outcomes. Reopen the connected review to verify an interrupted submission. |
+| Discuss | Open **GitHub discussions**, choose **Reply to thread** and enter its number. Inspect **Pending GitHub review** before choosing **Import pending draft** to keep an excluded copy. |
+| Preview | Press `P` inside a diff or select **Submit review**. Use **Edit summary**, **Exclude item** or **Include item**. Choose **Approve**, **Comment only** or **Request changes**. Approval requires acknowledging any concerns you marked as blocking. |
+| Publish | **F8 sends the displayed GitHub action.** Esc stops future requests. **Publication receipts** shows outcomes. Reopen the connected review to verify an interrupted submission. |
 | Single action | `:post N`, `:reply-now N` and `:reply-resolve N` take a local item number. `:resolve N` and `:reopen N` take a thread number. Each opens a confirmation preview. |
 | Correct feedback | `:revise g1 TEXT` edits general comment 1. Use `r1` for a review summary or `1.2` for the second message in thread 1. `:delete g1` and `:withdraw r1 REASON` also require confirmation. |
 | After submission | `:after inbox` (default), `:after stay`, `:after next` or `:after host`. `:after waiting` flags a comment-only review for follow-up. |
@@ -113,7 +115,7 @@ Use `:mine`, `:history` and `:inbox` to switch local sections. History retains c
 
 `rednib open https://github.com/org/api/pull/42 --github sam` opens a temporary selection. Use `follow` instead of `open` to include it in future monitored refreshes. `:unfollow` removes the local association. Use `--workspace NAME` to disambiguate. Enrollment is explicit through the workspace `repositories` list. GitHub subscriptions are unchanged.
 
-In the live inbox press `:` and type an action. `mark` toggles bulk selection. Use `pin`, `seen`, `follow`, `snooze 60`, `commit`, `request`, `passing`, `ready`, `update` or `dismiss`. Toggle `hidden` to inspect hidden rows and `restore` to wake one.
+In the live inbox, press `P` (Shift+P) to pin or unpin the highlighted pull request. Lowercase `p` toggles the preview. For bulk actions, choose **Mark for bulk actions** on each row, then **Pin selection**, **Follow pull request**, **Snooze** or **Dismiss from inbox**. Choose **Toggle hidden items** to inspect hidden rows and **Restore hidden item** to wake one.
 
 Try `filter repo:api draft:false lines:<200`, `sort recent`, `group` (by repository), `columns` (compact), `save small` and `view small`. `filter` alone clears the search. Other terms: `author`, `label`, `status`, `age` (days), `files`, `ci`, `discussions`, `findings`. Unknown counts never match zero. File-defined views use `[workspace.views]` with entries like `ready = "draft:false"`.
 

@@ -4,6 +4,7 @@ use crossterm::{
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
+mod actions;
 mod board;
 mod cli;
 mod editor;
@@ -170,7 +171,7 @@ fn run(
         };
         if live.is_none() && options.args.is_empty() && controls.notice.is_empty() {
             controls.notice =
-                "Try the demo or type :connect LOGIN to verify an existing GitHub sign-in".into();
+                "Try the demo or choose Connect GitHub account in Commands to connect".into();
         }
         if loaded.is_err() {
             controls.notice = "Cannot load interface preferences. Saving disabled.".into();
@@ -196,6 +197,12 @@ fn run(
         'frames: loop {
             controls.heartbeat();
             controls.board_poll();
+            if controls.submitted.as_deref() == Some("refresh")
+                && let Some(l) = &mut live
+            {
+                controls.submitted = None;
+                l.retry(&mut controls);
+            }
             if controls
                 .submitted
                 .as_ref()
@@ -248,7 +255,7 @@ fn run(
                 controls.submitted = None;
             }
             if live.is_none() && controls.submitted.take().is_some() {
-                controls.notice = "Use :connect LOGIN for inbox actions".into();
+                controls.notice = "Choose Connect GitHub account in Commands".into();
             }
             if let Some(live) = &mut live {
                 if let Some(action) = controls.submitted.take() {
@@ -302,6 +309,8 @@ fn run(
                         .find(|c| Some(c.id) == app.state.selected)
                         .is_some_and(|c| c.tree_revision.is_none());
             }
+            controls.connected_inbox = live.is_some();
+            controls.selected_pin = live.as_ref().and_then(|l| l.selected_pin(&app));
             controls.refresh_status = live
                 .as_ref()
                 .filter(|_| app.state.review.is_none())
@@ -355,6 +364,16 @@ fn run(
                     _ if controls.sending() => (),
                     Event::Key(key)
                         if controls.board.visible
+                            && controls.dialog.is_none()
+                            && controls.prompt.is_none()
+                            && controls.local.editor.is_none()
+                            && key.kind == KeyEventKind::Press
+                            && controls.modal_palette(&app, key) =>
+                    {
+                        let _ = controls.invoke(&mut app, controls::Command::Palette);
+                    }
+                    Event::Key(key)
+                        if controls.board.visible
                             && controls.prompt.is_none()
                             && controls.local.editor.is_none()
                             && controls.local.groups.is_none()
@@ -369,6 +388,11 @@ fn run(
                         let _ = controls.key(&mut app, key);
                     }
                     Event::Paste(_) if controls.dialog.is_some() => (),
+                    Event::Paste(text) if controls.argument.is_some() => {
+                        if let Some(query) = &mut controls.prompt {
+                            query.extend(text.chars().filter(|ch| !ch.is_control()));
+                        }
+                    }
                     Event::Key(key)
                         if (controls.local.groups.is_some() || controls.local.editor.is_some())
                             && key.kind != KeyEventKind::Release
@@ -498,13 +522,6 @@ fn run(
                             && controls.inbox_back.is_none()
                         {
                             l.cancel(&mut controls);
-                        }
-                        if controls.dialog.is_none()
-                            && let Some(l) = &mut live
-                            && key.code == event::KeyCode::Char('r')
-                        {
-                            l.retry(&mut controls);
-                            continue 'frames;
                         }
                         pointer = mouse::Pointer::default();
                         if controls.key(&mut app, key).is_break() {

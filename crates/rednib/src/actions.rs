@@ -1,0 +1,463 @@
+use crate::controls::{Binding, Command, Controls};
+use rednib_app::App;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    Inbox,
+    Review,
+    Feedback,
+    Discussion,
+    Submission,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Input {
+    Run,
+    Value(&'static str),
+    Pair(&'static str, &'static str),
+    Confirm(&'static str),
+    Retry,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Task {
+    scope: Scope,
+    pub label: &'static str,
+    action: &'static str,
+    input: Input,
+}
+
+impl Task {
+    pub fn disabled(self, app: &App, c: &Controls) -> Option<&'static str> {
+        let board = c.board.visible;
+        match self.scope {
+            Scope::Inbox if app.state.review.is_some() => Some("Return to the inbox"),
+            Scope::Inbox if self.action != "connect" && !c.connected_inbox => {
+                Some("Connect a GitHub account")
+            }
+            Scope::Inbox
+                if c.inbox_label == "Linked pull request"
+                    && matches!(self.action, "follow" | "unfollow") =>
+            {
+                None
+            }
+            Scope::Inbox
+                if self.action != "connect"
+                    && matches!(c.inbox_label, "Repositories" | "Linked pull request") =>
+            {
+                Some("Open a repository inbox")
+            }
+            Scope::Inbox => None,
+            _ if app.state.review.is_none() || app.showing_details() => Some("Open a diff first"),
+            Scope::Discussion if c.board.data.is_none() => Some("Open GitHub discussions"),
+            Scope::Submission if !board || !c.board.preview => Some("Open Submit review first"),
+            _ => None,
+        }
+    }
+
+    pub fn available_on_board(self) -> bool {
+        matches!(
+            self.scope,
+            Scope::Discussion | Scope::Submission | Scope::Feedback
+        )
+    }
+    pub fn preferred(self, c: &Controls) -> bool {
+        if c.board.visible {
+            return if c.board.preview {
+                self.scope == Scope::Submission
+            } else {
+                self.scope == Scope::Discussion
+            };
+        }
+        self.scope == Scope::Inbox && (c.connected_inbox != (self.action == "connect"))
+    }
+
+    pub fn start(self, c: &mut Controls) {
+        if self.input == Input::Run {
+            c.submitted = Some(self.action.into());
+        } else {
+            c.argument = Some(Argument {
+                task: self,
+                first: None,
+            });
+            c.prompt = Some(String::new());
+        }
+    }
+}
+
+pub struct Argument {
+    pub task: Task,
+    first: Option<String>,
+}
+
+impl Argument {
+    pub fn search(command: Command) -> Self {
+        let (action, label) = match command {
+            Command::Find => ("find", "Find in file"),
+            Command::FindChange => ("change", "Find in change"),
+            Command::FindRepo => ("search", "Find in repository"),
+            _ => unreachable!(),
+        };
+        Self {
+            task: Task {
+                scope: Scope::Review,
+                label,
+                action,
+                input: Input::Value("Search text  [Tab] Change scope"),
+            },
+            first: None,
+        }
+    }
+    pub fn cycle_search(&mut self) {
+        let next = match self.task.action {
+            "find" => Command::FindChange,
+            "change" => Command::FindRepo,
+            "search" => Command::Find,
+            _ => return,
+        };
+        *self = Self::search(next);
+    }
+    pub fn confirming(&self) -> bool {
+        matches!(self.task.input, Input::Confirm(_))
+            || (self.task.input == Input::Retry && self.first.is_some())
+    }
+    pub fn hint(&self) -> &'static str {
+        match self.task.input {
+            Input::Value(label) => label,
+            Input::Pair(first, second) => {
+                if self.first.is_some() {
+                    second
+                } else {
+                    first
+                }
+            }
+            Input::Confirm(warning) => warning,
+            Input::Retry if self.first.is_some() => {
+                "Retrying may duplicate published feedback. Enable retry?"
+            }
+            Input::Retry => "Receipt number",
+            Input::Run => unreachable!(),
+        }
+    }
+
+    pub fn accept(&mut self, value: &str) -> Option<String> {
+        let action = self.task.action;
+        if self.confirming() {
+            return value
+                .eq_ignore_ascii_case("yes")
+                .then(|| match self.first.as_ref() {
+                    Some(n) => format!("retry {n} --risk-duplicate"),
+                    None => action.to_owned(),
+                });
+        }
+        if self.task.input == Input::Retry {
+            self.first = value.parse::<usize>().ok().map(|n| n.to_string());
+            return None;
+        }
+        if value.trim().is_empty() {
+            return None;
+        }
+        if let Input::Pair(..) = self.task.input {
+            if let Some(first) = &self.first {
+                return Some(format!("{action} {first} {value}"));
+            }
+            if !value.contains(char::is_whitespace) {
+                self.first = Some(value.into());
+            }
+            return None;
+        }
+        Some(format!("{action} {value}"))
+    }
+}
+
+pub fn register(entries: &mut Vec<Binding>) {
+    use Input::*;
+    use Scope::*;
+    let item = Value("Item number");
+    let thread = Value("Thread number");
+    let checkout = Value("Worktree ID");
+    let reference = "Comment reference: g1 for general, r1 for review, 1.2 for thread message";
+    let destination = Pair("Item number", "Destination: comment, note or instruction");
+    let mut add = |scope, label, action, input| {
+        entries.push(Binding {
+            command: Command::Task(Task {
+                scope,
+                label,
+                action,
+                input,
+            }),
+            label,
+            aliases: action,
+            keys: Vec::new(),
+        });
+    };
+    add(
+        Inbox,
+        "Connect GitHub account",
+        "connect",
+        Value("GitHub login"),
+    );
+    add(Inbox, "Mark for bulk actions", "mark", Run);
+    add(Inbox, "Pin selection", "pin", Run);
+    add(Inbox, "Unpin selection", "unpin", Run);
+    add(Inbox, "Mark as seen", "seen", Run);
+    add(Inbox, "Follow pull request", "follow", Run);
+    add(Inbox, "Unfollow pull request", "unfollow", Run);
+    add(Inbox, "Snooze", "snooze", Value("Minutes"));
+    add(Inbox, "Snooze until next commit", "commit", Run);
+    add(Inbox, "Snooze until ready", "ready", Run);
+    add(Inbox, "Snooze until checks pass", "passing", Run);
+    add(Inbox, "Snooze until requested", "request", Run);
+    add(Inbox, "Snooze until next update", "update", Run);
+    add(Inbox, "Dismiss from inbox", "dismiss", Run);
+    add(Inbox, "Restore hidden item", "restore", Run);
+    add(Inbox, "Toggle hidden items", "hidden", Run);
+    add(Inbox, "Show inbox", "inbox", Run);
+    add(Inbox, "My changes", "mine", Run);
+    add(Inbox, "Review history", "history", Run);
+    add(
+        Inbox,
+        "Filter inbox",
+        "filter",
+        Value("Search text or filter, e.g. author:ren"),
+    );
+    add(Inbox, "Clear inbox filter", "filter", Run);
+    add(Inbox, "Save current view", "save", Value("View name"));
+    add(Inbox, "Open saved view", "view", Value("View name"));
+    add(Inbox, "Group by repository", "group", Run);
+    add(Inbox, "Toggle compact columns", "columns", Run);
+    add(Inbox, "Sort by priority", "sort priority", Run);
+    add(Inbox, "Sort by repository", "sort repo", Run);
+    add(Inbox, "Sort by author", "sort author", Run);
+    add(Inbox, "Sort by age", "sort age", Run);
+    add(Inbox, "Sort by size", "sort size", Run);
+    add(Inbox, "Sort by recent activity", "sort recent", Run);
+
+    add(Review, "Filter files", "files", Value("Part of the path"));
+    add(Review, "Clear file filter", "files", Run);
+    add(Review, "Toggle directory", "directory", Run);
+    add(Review, "Group files", "group", Run);
+    add(Review, "Set context lines", "context", Value("Line count"));
+    add(Review, "Fold unchanged lines", "fold unchanged", Run);
+    add(Review, "Fold function", "fold function", Run);
+    add(Review, "Toggle continuous diff", "continuous", Run);
+    add(Review, "Toggle word highlights", "words", Run);
+    add(Review, "Toggle rename detection", "renames", Run);
+    add(Review, "Toggle whitespace changes", "whitespace", Run);
+    add(Review, "Toggle trailing spaces", "trailing", Run);
+    add(Review, "Toggle blank lines", "blank", Run);
+    add(Review, "Remember diff settings", "remember", Run);
+    add(Review, "Changes since review start", "since start", Run);
+    add(Review, "Inspect commit", "commit", Value("Full commit ID"));
+    add(
+        Review,
+        "Compare revisions",
+        "compare",
+        Pair("Base commit ID", "Head commit ID"),
+    );
+    add(Review, "Preview latest revision", "latest", Run);
+    add(Review, "Preview prior revision", "prior", Run);
+    add(Review, "Update review revision", "update", Run);
+    add(
+        Review,
+        "Retarget review",
+        "update --retarget",
+        Confirm("Change the review target?"),
+    );
+    add(Review, "Save local review", "save", Run);
+    add(Review, "Draft file comment", "comment file", Run);
+    add(Review, "Draft hunk comment", "comment hunk", Run);
+    add(Review, "Private file note", "note file", Run);
+    add(Review, "Private hunk note", "note hunk", Run);
+    add(Review, "Private review note", "note change", Run);
+    add(Review, "Save file instruction", "instruction file", Run);
+    add(Review, "Save hunk instruction", "instruction hunk", Run);
+    add(Review, "Save review instruction", "instruction change", Run);
+    add(Review, "Annotations at selection", "covered", Run);
+    add(
+        Review,
+        "Preview storage cleanup",
+        "storage clean --dry-run",
+        Run,
+    );
+    add(
+        Review,
+        "Save offline history",
+        "offline save history --confirm",
+        Confirm("Include local revision history in this snapshot?"),
+    );
+    add(Review, "Go to review tab", "tab", Value("Review ID"));
+    add(Review, "Filter review tabs", "tabs", Value("Search text"));
+    add(
+        Review,
+        "Resume draft by number",
+        "draft",
+        Value("Draft number"),
+    );
+    add(Review, "Copy annotation", "copy", destination);
+    add(Review, "Convert annotation", "convert", destination);
+    add(Review, "Relocate item here", "relocate", item);
+    add(
+        Review,
+        "Complete local review",
+        "complete --confirm",
+        Confirm("Finish locally without publishing?"),
+    );
+    add(
+        Review,
+        "Discard local review",
+        "discard --confirm",
+        Confirm("Discard this review? Recoverable for 30 days."),
+    );
+    add(Review, "Discover local clones", "repo discover", Run);
+    add(Review, "Fetch repository", "repo fetch", Run);
+    add(
+        Review,
+        "Confirm repository download",
+        "repo fetch --confirm",
+        Confirm("Download repository data of unknown size?"),
+    );
+    add(Review, "Repair repository cache", "repo repair", Run);
+    add(
+        Review,
+        "Rebuild repository cache",
+        "repo rebuild --confirm",
+        Confirm("Rebuild with a download of unknown size?"),
+    );
+    add(Review, "Create worktree", "worktree create", Run);
+    add(Review, "Inspect worktree", "worktree inspect", checkout);
+    add(Review, "Keep worktree", "worktree keep", checkout);
+    add(
+        Review,
+        "Expand sparse worktree",
+        "worktree expand",
+        Pair("Worktree ID", "Directory path"),
+    );
+    add(
+        Review,
+        "Clean inactive worktrees",
+        "worktree clean",
+        Confirm("Remove eligible inactive worktrees?"),
+    );
+    add(
+        Review,
+        "Create sparse worktree",
+        "worktree create",
+        Value("Directory path"),
+    );
+    add(
+        Review,
+        "Open worktree in editor",
+        "worktree editor",
+        checkout,
+    );
+    add(
+        Review,
+        "Open worktree terminal",
+        "worktree terminal",
+        checkout,
+    );
+    add(Review, "Release worktree", "worktree release", checkout);
+    add(Review, "Remove clean worktree", "worktree remove", checkout);
+    add(Review, "Save offline snapshot", "offline save", Run);
+    add(
+        Review,
+        "Save offline discussions",
+        "offline save threads",
+        Run,
+    );
+    add(
+        Review,
+        "Save offline source",
+        "offline save changed before after threads --confirm",
+        Confirm("Download changed source, trees and discussions?"),
+    );
+
+    add(Feedback, "Edit item", "edit", item);
+    add(Feedback, "Discard item", "discard-item", item);
+    add(Feedback, "Mark item addressed", "addressed", item);
+    add(Feedback, "Convert to general comment", "general", item);
+    add(Feedback, "Unresolved discussions", "unresolved", Run);
+    add(Feedback, "Pending GitHub review", "pending", Run);
+    add(Feedback, "Publication receipts", "receipts", Run);
+    add(Feedback, "Enable retry after verification", "retry", Retry);
+    add(
+        Discussion,
+        "Import pending draft",
+        "import",
+        Value("Pending item number"),
+    );
+    add(Discussion, "Reply to thread", "reply", thread);
+    add(Feedback, "Post item now", "post", item);
+    add(Feedback, "Reply now", "reply-now", item);
+    add(Feedback, "Reply and resolve", "reply-resolve", item);
+    add(Discussion, "Resolve thread", "resolve", thread);
+    add(Discussion, "Reopen thread", "reopen", thread);
+    add(
+        Discussion,
+        "Revise published feedback",
+        "revise",
+        Pair(reference, "Replacement text"),
+    );
+    add(
+        Discussion,
+        "Delete published comment",
+        "delete",
+        Value(reference),
+    );
+    add(
+        Discussion,
+        "Withdraw approval",
+        "withdraw",
+        Pair("Review reference, e.g. r1", "Reason"),
+    );
+    add(Submission, "Approve", "approve", Run);
+    add(Submission, "Comment only", "comment-only", Run);
+    add(Submission, "Request changes", "changes", Run);
+    add(
+        Submission,
+        "Edit summary",
+        "summary",
+        Value("Review summary"),
+    );
+    add(Submission, "Clear summary", "summary", Run);
+    add(Submission, "Use review template", "template review", Run);
+    add(Submission, "Use changes template", "template changes", Run);
+    add(Submission, "Exclude item", "exclude", item);
+    add(Submission, "Include item", "include", item);
+    add(Submission, "Use code block fallback", "fallback", item);
+    add(Submission, "Mark blocking concern", "block", item);
+    add(Submission, "Remove blocking flag", "unblock", item);
+    add(
+        Submission,
+        "Acknowledge blocking concerns",
+        "acknowledge",
+        Run,
+    );
+    add(
+        Submission,
+        "After review: return to inbox",
+        "after inbox",
+        Run,
+    );
+    add(Submission, "After review: stay here", "after stay", Run);
+    add(
+        Submission,
+        "After review: advance to next",
+        "after next",
+        Run,
+    );
+    add(Submission, "After review: open GitHub", "after host", Run);
+    add(
+        Submission,
+        "After review: wait for response",
+        "after waiting",
+        Run,
+    );
+    add(
+        Submission,
+        "After review: mark reviewed",
+        "after reviewed",
+        Run,
+    );
+}

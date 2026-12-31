@@ -227,8 +227,17 @@ def cached_inbox(binary, home):
         details = step(fd, b"\r")
         assert b"Diff" in details and "│".encode() not in details
         step(fd, b"b")
-        for ch in b":pin\r":
+        assert b"[Pin]" in step(fd, b"P")
+        assert b"Fix1" in step(fd, b"P")
+        palette_action(fd, b"pin")
+        headers[fd] = bytearray()
+        palette_action(fd, b"filter inbox")
+        field = "\n".join(header(headers[fd], target=i) for i in range(14, 23))
+        assert "Filter inbox" in field and ":filter" not in field, field
+        for ch in b"missing":
             step(fd, bytes([ch]))
+        assert b"No proposed" in step(fd, b"\r")
+        step(fd, b"\x1b")
         step(fd, DOWN)
         step(fd, DOWN)
         for command in [b":history\r", b":mine\r", b":hidden\r", b":filter missing\r"]:
@@ -347,6 +356,13 @@ def disconnected(binary, home):
                 receive(fd, FRAME)
         del headers[fd]
         os.write(fd, b"q")
+
+
+def palette_action(fd, text):
+    step(fd, b"\x10")
+    for ch in text:
+        step(fd, bytes([ch]))
+    return step(fd, b"\r")
 
 
 def command(fd, text):

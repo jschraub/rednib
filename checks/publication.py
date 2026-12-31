@@ -6,7 +6,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from terminal import session, command, receive, step, paste, header, DOWN
+from terminal import session, command, receive, step, paste, header, DOWN, palette_action
 
 base, head = "a" * 40, "b" * 40
 date = "2026-01-01T00:00:00Z"
@@ -136,9 +136,16 @@ def scenario(test, mode):
                 receive(fd, b"TestReview")
             if b"example.rs" not in step(fd, b"\r"):
                 receive(fd, b"example.rs")
-            if b"Submission" not in command(fd, b"submit"):
+            preview = palette_action(fd, b"submit review") if mode == "success" else command(fd, b"submit")
+            if b"Submission" not in preview:
                 receive(fd, b"Submission")
-            command(fd, b"summary Looks good")
+            if mode == "success":
+                palette_action(fd, b"edit summary")
+                for ch in b"Looks good":
+                    step(fd, bytes([ch]))
+                step(fd, b"\r")
+            else:
+                command(fd, b"summary Looks good")
             if mode in replies:
                 for i in range(3):
                     command(fd, b"reply 2")
@@ -152,6 +159,8 @@ def scenario(test, mode):
                 action = b"delete g1" if mode == "delete" else b"revise g1 updated"
                 if b"F8" not in command(fd, action):
                     receive(fd, b"F8")
+            elif mode == "success":
+                palette_action(fd, b"comment only")
             else:
                 command(fd, b"comment-only")
             assert not host.writes
