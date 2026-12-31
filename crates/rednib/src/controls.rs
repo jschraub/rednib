@@ -28,6 +28,7 @@ pub enum Command {
     TogglePin,
     SearchRepositories,
     ToggleOwner,
+    RemoveRecent,
     Startup,
     Monitored,
     Refresh,
@@ -75,6 +76,7 @@ impl Binding {
             Task(t) => t.category(),
             Modal(_) => "Editing",
             Monitored
+            | RemoveRecent
             | SearchRepositories
             | ToggleOwner
             | TogglePin
@@ -135,6 +137,9 @@ impl Binding {
             TogglePin => "Pin or unpin the highlighted repository or pull request.",
             SearchRepositories => "Filter by owner or repository name. Esc clears the filter.",
             ToggleOwner => "Collapse or expand this group. Remember the choice across sessions.",
+            RemoveRecent => {
+                "Return this repository to its owner group. Opening it again restores the entry."
+            }
             Refresh => "Check GitHub for updates.",
             Mouse => "Switch between app controls and terminal text selection.",
             Footer => "Show or hide keyboard hints.",
@@ -206,6 +211,9 @@ impl Binding {
         if controls.inbox_label == "Repositories" {
             let row = app.state.index(&app.changes).map(|i| &app.changes[i]);
             match self.command {
+                Command::RemoveRecent if !row.is_some_and(|r| controls.picker.removable(r)) => {
+                    return Some("Select a repository under Recently opened");
+                }
                 Command::Review(TogglePreview)
                 | Command::Zoom
                 | Command::Grow
@@ -223,7 +231,7 @@ impl Binding {
             }
         } else if matches!(
             self.command,
-            Command::SearchRepositories | Command::ToggleOwner
+            Command::SearchRepositories | Command::ToggleOwner | Command::RemoveRecent
         ) {
             return Some("Open Repositories first");
         }
@@ -329,6 +337,12 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
             "Toggle repository group",
             "collapse expand owner repositories",
             if inbox { "Space" } else { "" },
+        ),
+        (
+            RemoveRecent,
+            "Remove from Recently opened",
+            "forget recent repository history",
+            "",
         ),
         (Find, "Find in file", "search symbol line", "Ctrl+F"),
         (FindChange, "Find in change", "search path", "Ctrl+Alt+F"),
@@ -928,7 +942,7 @@ impl Controls {
                 if self.inbox_label != "Repositories"
                     && matches!(
                         b.command,
-                        Command::SearchRepositories | Command::ToggleOwner
+                        Command::SearchRepositories | Command::ToggleOwner | Command::RemoveRecent
                     )
                 {
                     return false;
@@ -1054,6 +1068,7 @@ impl Controls {
             Command::Split => self.prefs.diff.split = !self.prefs.diff.split,
             Command::Queue => self.prompt = Some(String::new()),
             Command::TogglePin => self.submitted = Some("toggle pin".into()),
+            Command::RemoveRecent => self.submitted = Some("remove recent".into()),
             Command::Refresh => self.submitted = Some("refresh".into()),
             Command::Mouse => self.prefs.mouse = !self.prefs.mouse,
             Command::Footer => self.prefs.footer = !self.prefs.footer,

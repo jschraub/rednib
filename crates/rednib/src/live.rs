@@ -788,10 +788,7 @@ impl Live {
         } else {
             &self.repositories
         };
-        let recent = self
-            .cache
-            .local::<Vec<u64>>("recent-repositories")
-            .unwrap_or_default();
+        let recent = self.cache.recent_repositories().unwrap_or_default();
         match self.cache.collapsed_groups() {
             Ok(groups) => c.picker.restore(groups),
             Err(_) => c.notice = "Cannot load repository groups".into(),
@@ -864,16 +861,24 @@ impl Live {
             return;
         }
         if self.source.repo.is_none()
-            && action == "toggle pin"
+            && matches!(action, "toggle pin" | "remove recent")
             && let Some(pinned) = self.selected_pin(app)
-            && let Some(id) = app.state.selected
+            && let Some(row) = app.state.index(&app.changes).map(|i| &app.changes[i])
         {
-            if self.cache.set_repository_pin(id, !pinned).is_err() {
+            if action == "remove recent" {
+                if !c.picker.removable(row) {
+                    return;
+                }
+                if self.cache.set_recent(row.id, false).is_err() {
+                    c.notice = "Cannot update Recently opened".into();
+                    return;
+                }
+            } else if self.cache.set_repository_pin(row.id, !pinned).is_err() {
                 c.notice = "Cannot save repository pin".into();
                 return;
             }
             c.notice.clear();
-            let restored = app.changes.first().map(|row| Repo {
+            let restored = Some(Repo {
                 id: row.id,
                 full_name: row.project.clone(),
                 pushed_at: None,
@@ -1155,17 +1160,9 @@ impl Live {
         if repo != "monitored"
             && self.source.repo.is_none()
             && let Some(id) = app.state.selected.filter(|id| *id != 0)
+            && self.cache.set_recent(id, true).is_err()
         {
-            let mut recent = self
-                .cache
-                .local::<Vec<u64>>("recent-repositories")
-                .unwrap_or_default();
-            recent.retain(|v| *v != id);
-            recent.insert(0, id);
-            recent.truncate(5);
-            if self.cache.save("recent-repositories", &recent).is_err() {
-                c.notice = "Cannot save recent repositories".into()
-            }
+            c.notice = "Cannot save recent repositories".into()
         }
         c.picker.searching = false;
         c.picker.query.clear();

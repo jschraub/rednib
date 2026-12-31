@@ -36,6 +36,9 @@ fn search_includes_folded_repositories_and_restores_selection() {
         })
         .collect();
     c.picker.load(&mut app, rows, vec![3, 0], HashMap::new());
+    assert!(!c.picker.removable(&app.changes[0]));
+    assert!(c.picker.removable(&app.changes[1]));
+    assert!(!c.picker.removable(&app.changes[2]));
     assert_eq!(
         app.changes.iter().map(|r| r.id).collect::<Vec<_>>(),
         [0, 3, 1, 2]
@@ -65,6 +68,7 @@ fn search_includes_folded_repositories_and_restores_selection() {
     }
     assert_eq!(app.changes.len(), 3);
     assert!(app.changes.iter().all(|r| c.picker.collapsed(r).is_some()));
+    assert!(!app.changes.iter().any(|r| c.picker.removable(r)));
     c.picker.append(&mut app, "cli");
     assert_eq!(app.changes.len(), 2);
     c.picker.erase(&mut app, true);
@@ -109,6 +113,9 @@ impl Picker {
         }
         self.rows = rows;
         self.apply(app);
+    }
+    pub fn removable(&self, row: &Change) -> bool {
+        !row.pinned && self.recent.contains(&row.id) && self.collapsed(row).is_none()
     }
     pub fn section(&self, row: &Change) -> Option<&'static str> {
         if row.pinned {
