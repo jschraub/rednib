@@ -1,0 +1,136 @@
+use crate::Controls;
+use crossterm::event::KeyCode;
+use rednib_core::{Change, Review, annotation::Destination, session::Work};
+#[derive(Default)]
+pub struct Groups {
+    rows: [Vec<(bool, usize)>; 3],
+    positions: [usize; 3],
+    group: usize,
+    pub scroll: u16,
+}
+impl Groups {
+    pub fn collect(w: &Work, c: &Change, v: &Review, all: bool) -> Option<Self> {
+        let a = v.anchor(c);
+        let mut groups = Self::default();
+        for (draft, i, item) in w
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (false, i, it))
+            .chain(
+                w.unfinished
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, it))| (true, i, it)),
+            )
+        {
+            let loc = &item.original;
+            if !all
+                && !loc.path.is_empty()
+                && !a.as_ref().is_some_and(|a| {
+                    a.path == loc.path
+                        && (loc.first == 0
+                            || a.revision == loc.revision.as_deref()
+                                && a.side == loc.side
+                                && a.last >= loc.first
+                                && a.first <= loc.last)
+                })
+            {
+                continue;
+            }
+            groups.rows[match item.destination {
+                Destination::Comment => 0,
+                Destination::Note => 1,
+                Destination::Instruction => 2,
+            }]
+            .push((draft, i));
+        }
+        groups.group = groups.rows.iter().position(|r| !r.is_empty())?;
+        Some(groups)
+    }
+    pub fn summary(&self) -> String {
+        format!(
+            "{} drafts   {} notes   {} instructions",
+            self.rows[0].len(),
+            self.rows[1].len(),
+            self.rows[2].len()
+        )
+    }
+    fn selected(&self) -> (bool, usize) {
+        self.rows[self.group][self.positions[self.group]]
+    }
+    pub fn text(&self, w: &Work) -> String {
+        let (draft, i) = self.selected();
+        let item = if draft {
+            &w.unfinished[i].1
+        } else {
+            &w.items[i]
+        };
+        let a = &item.original;
+        format!(
+            "{} {} {} / {:?} {}:{}-{}\n{}",
+            item.destination.label(),
+            if draft { "unfinished" } else { "item" },
+            i + 1,
+            a.side,
+            a.path,
+            a.first,
+            a.last,
+            item.text
+        )
+    }
+    fn rotate(&mut self, by: usize) {
+        loop {
+            self.group = (self.group + by) % 3;
+            if !self.rows[self.group].is_empty() {
+                break;
+            }
+        }
+    }
+}
+impl Controls {
+    pub fn group_key(&mut self, key: KeyCode) {
+        let Some(g) = &mut self.local.groups else {
+            return;
+        };
+        let n = g.rows[g.group].len();
+        let p = &mut g.positions[g.group];
+        match key {
+            KeyCode::Left => g.rotate(2),
+            KeyCode::Right => g.rotate(1),
+            KeyCode::Up => *p = (*p + n - 1) % n,
+            KeyCode::Down => *p = (*p + 1) % n,
+            KeyCode::PageDown => {
+                g.scroll = g.scroll.saturating_add(5);
+                return;
+            }
+            KeyCode::PageUp => {
+                g.scroll = g.scroll.saturating_sub(5);
+                return;
+            }
+            KeyCode::Enter | KeyCode::Char('e') => {
+                let (d, i) = g.selected();
+                self.submitted = Some(format!("{} {}", if d { "draft" } else { "edit" }, i + 1));
+                self.local.groups = None;
+                return;
+            }
+            KeyCode::Esc => {
+                self.local.groups = None;
+                return;
+            }
+            _ => return,
+        }
+        g.scroll = 0;
+    }
+}
+#[test]
+fn wraps_by_group() {
+    let mut g = Groups::default();
+    g.rows[0].extend([(false, 0), (true, 0)]);
+    g.rows[2].push((false, 1));
+    g.positions[0] = 1;
+    g.rotate(1);
+    assert_eq!(g.selected(), (false, 1));
+    g.rotate(1);
+    assert_eq!(g.selected(), (true, 0));
+}
