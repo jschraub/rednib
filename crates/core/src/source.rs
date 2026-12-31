@@ -103,3 +103,151 @@ fn headers_are_not_source_and_blank_lines_are() {
     assert_eq!(file.lines[4].before, Some(30));
     assert_eq!(file.lines[1].aligned, 0);
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Side {
+    Before,
+    #[default]
+    After,
+}
+impl SourceLine {
+    pub fn number(&self, side: Side) -> Option<usize> {
+        match side {
+            Side::Before => self.before,
+            Side::After => self.after,
+        }
+    }
+    pub fn side(&self, preferred: Side) -> Side {
+        if self.number(preferred).is_some() {
+            preferred
+        } else if self.before.is_some() {
+            Side::Before
+        } else {
+            Side::After
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Anchor<'a> {
+    pub revision: Option<&'a str>,
+    pub path: &'a str,
+    pub side: Side,
+    pub first: usize,
+    pub last: usize,
+}
+use crate::{Change, Review};
+impl Review {
+    pub fn anchor<'a>(&self, change: &'a Change) -> Option<Anchor<'a>> {
+        let f = change.files.get(self.open)?;
+        let line = f.lines.get(self.line)?;
+        let side = line.side(self.side);
+        let current = line.number(side)?;
+        let start = f
+            .lines
+            .get(self.origin.unwrap_or(self.line))?
+            .number(side)?;
+        let comparison = change.comparison.as_ref();
+        let path = match side {
+            Side::Before => comparison
+                .and_then(|c| c.files.get(self.open))
+                .and_then(|p| p.previous_filename.as_deref())
+                .unwrap_or(&f.path),
+            Side::After => &f.path,
+        };
+        let revision = comparison.map(|c| match side {
+            Side::Before => c.pins.base.id(),
+            Side::After => c.pins.head.id(),
+        });
+        Some(Anchor {
+            revision,
+            path,
+            side,
+            first: start.min(current),
+            last: start.max(current),
+        })
+    }
+    pub fn clear_range(&mut self) {
+        self.origin = None;
+        self.visual = false;
+    }
+    pub fn select(&mut self, file: &Diff, index: usize, extend: bool) {
+        let Some(line) = file.lines.get(index) else {
+            return;
+        };
+        if extend {
+            let start = *self.origin.get_or_insert(self.line);
+            self.side = file.lines[start].side(self.side);
+            if line.number(self.side).is_none() || line.hunk != file.lines[start].hunk {
+                return;
+            }
+        } else {
+            self.clear_range();
+            self.side = line.side(self.side);
+        }
+        self.line = index;
+    }
+    pub fn extend(&mut self, file: &Diff, up: bool) {
+        let Some(line) = file.lines.get(self.line) else {
+            return;
+        };
+        let side = line.side(self.side);
+        let mut pos = self.line;
+        while let Some(next) = pos
+            .checked_add_signed(if up { -1 } else { 1 })
+            .filter(|i| *i < file.lines.len())
+        {
+            pos = next;
+            if file.lines[pos].number(side).is_some() {
+                self.select(file, pos, true);
+                break;
+            }
+        }
+    }
+    pub fn region(&mut self, file: &Diff, function: bool) -> Result<(), &'static str> {
+        let line = file.lines.get(self.line).ok_or("No source")?;
+        let side = line.side(self.side);
+        let rows: Vec<_> = file
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.hunk == line.hunk && l.number(side).is_some())
+            .collect();
+        let (first, last) = if function {
+            let start = rows
+                .iter()
+                .rposition(|(i, l)| {
+                    *i <= self.line
+                        && ["fn ", "pub fn ", "func ", "function "]
+                            .iter()
+                            .any(|s| l.text.starts_with(s))
+                })
+                .ok_or("No visible function start")?;
+            let end = rows[start..]
+                .iter()
+                .find(|(_, l)| l.text.trim_end() == "}")
+                .filter(|(i, _)| *i >= self.line)
+                .ok_or("Function boundary unavailable")?;
+            (rows[start].0, end.0)
+        } else {
+            (rows[0].0, rows[rows.len() - 1].0)
+        };
+        self.side = side;
+        self.origin = Some(first);
+        self.line = last;
+        Ok(())
+    }
+}
+#[test]
+fn deletion_range_skips_insertions_and_retains_old_coordinates() {
+    let c = Change {
+        files: vec![Diff::parse(
+            "test".into(),
+            "@@ -10,3 +22,3 @@\n-old\n+new\n \n next",
+        )],
+        ..Default::default()
+    };
+    let mut v = Review::default();
+    v.extend(&c.files[0], false);
+    let a = v.anchor(&c).unwrap();
+    assert_eq!((a.side, a.first, a.last), (Side::Before, 10, 11));
+}

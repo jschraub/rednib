@@ -15,6 +15,7 @@ pub enum Target {
     Result(usize),
     Text(u16),
     Preview,
+    Source(usize),
     Shortcut(Command),
 }
 
@@ -71,6 +72,25 @@ impl Pointer {
         let Some((target, offset)) = hits.at(event) else {
             return ControlFlow::Continue(());
         };
+        if let Target::Source(index) = target
+            && matches!(
+                event.kind,
+                Down(MouseButton::Left) | Drag(MouseButton::Left)
+            )
+            && let Some(i) = app.state.index(&app.changes)
+            && let Some(v) = &mut app.state.review
+        {
+            v.focus = Pane::Code;
+            v.select(
+                &app.changes[i].files[v.open],
+                index,
+                matches!(event.kind, Drag(_))
+                    || event
+                        .modifiers
+                        .contains(crossterm::event::KeyModifiers::SHIFT),
+            );
+            return ControlFlow::Continue(());
+        }
         let wheel = match event.kind {
             ScrollUp => Some(Action::Up),
             ScrollDown => Some(Action::Down),
@@ -79,6 +99,16 @@ impl Pointer {
         };
         let invoke = |app: &mut App, c: &mut Controls, a| c.invoke(app, Command::Review(a));
         match target {
+            Target::Source(_) => {
+                if let Some(direction) = wheel {
+                    let old = app.state.review.as_ref().map(|v| v.focus);
+                    invoke(app, c, Action::Right)?;
+                    invoke(app, c, direction)?;
+                    if old == Some(Pane::Files) {
+                        invoke(app, c, Action::Left)?;
+                    }
+                }
+            }
             Target::Preview => match wheel {
                 Some(Action::Up) => c.preview_offset = c.preview_offset.saturating_sub(1),
                 Some(_) => c.preview_offset = c.preview_offset.saturating_add(1),
