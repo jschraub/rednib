@@ -5,6 +5,8 @@ use rednib_infra::{sessions::Journal, settings};
 use std::io::{self, Error};
 #[derive(Default)]
 pub struct Local {
+    pub groups: Option<crate::groups::Groups>,
+    pub reading: bool,
     pub failed: bool,
     pub editor: Option<crate::editor::Editor>,
     pub active: Option<Session>,
@@ -45,6 +47,28 @@ impl Controls {
     ) -> Result<String, String> {
         use rednib_core::annotation::{Destination, Item, Location};
         let (name, scope) = action.split_once(' ').unwrap_or((action, ""));
+        if action == "reading" {
+            self.local.reading = !self.local.reading;
+            return Ok(if self.local.reading {
+                "Annotations hidden"
+            } else {
+                "Annotations visible"
+            }
+            .into());
+        }
+        if matches!(action, "items" | "covered") {
+            self.local.groups = self
+                .local
+                .active
+                .as_ref()
+                .and_then(|s| crate::groups::Groups::collect(&s.work, c, v, action == "items"));
+            return Ok(if self.local.groups.is_some() {
+                "Local annotations"
+            } else {
+                "No annotations"
+            }
+            .into());
+        }
         if name == "draft" {
             let i = scope
                 .parse::<usize>()

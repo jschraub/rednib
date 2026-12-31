@@ -339,6 +339,17 @@ def disconnected(binary, home):
         os.write(fd, b"q")
 
 
+def annotations(binary, home):
+    with session([binary, "--demo"], home) as (fd, _, _):
+        step(fd, b"\r")
+        step(fd, b"c")
+        step(fd, b"\x1b[200~hello\nqwerty\x1b[201~")
+        step(fd, b"\x13")
+        assert b"qwerty" in step(fd, b"\r")
+        step(fd, b"\x1b")
+        os.write(fd, b"q")
+
+
 def measure(binary, home):
     with session([binary], home) as (fd, _, _):
         for label in ("preview", "stationary"):
@@ -359,7 +370,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [review_navigation, disconnected]:
+    for test_case in [annotations, review_navigation, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:

@@ -7,6 +7,7 @@ use crossterm::{
 mod cli;
 mod editor;
 mod explore;
+mod groups;
 mod live;
 mod local;
 mod mouse;
@@ -261,6 +262,11 @@ fn run(
                 continue;
             }
             match event::read()? {
+                Event::Key(key)
+                    if controls.local.groups.is_some() && key.kind != KeyEventKind::Release =>
+                {
+                    controls.group_key(key.code)
+                }
                 Event::Paste(text) if controls.local.editor.is_some() => {
                     controls.local.editor.as_mut().unwrap().insert(&text)
                 }

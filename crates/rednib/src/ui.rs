@@ -563,6 +563,28 @@ fn review(
             );
         }
     }
+    if !c.local.reading
+        && let Some(s) = &c.local.active
+        && let Some(groups) = crate::groups::Groups::collect(&s.work, change, view, false)
+        && lines.height > 2
+    {
+        let y = cursor.saturating_sub(first);
+        let offset = if y + 1 < usize::from(lines.height) {
+            y + 1
+        } else {
+            y - 1
+        };
+        let area = Rect::new(lines.x, lines.y + offset as u16, lines.width, 1);
+        frame.render_widget(ratatui::widgets::Clear, area);
+        frame.render_widget(
+            Line::from(format!("  [Enter] {}", groups.summary())).italic(),
+            area,
+        );
+        hits.add(
+            area,
+            Target::Shortcut(Command::Review(rednib_core::Action::Open)),
+        );
+    }
     focused
 }
 
@@ -789,6 +811,25 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
             }
         }
         frame.render_widget(Paragraph::new(text), footer);
+    }
+    if let Some(g) = &controls.local.groups
+        && let Some(s) = &controls.local.active
+    {
+        hits.clear();
+        let area = body.centered(Max(84), Max(12));
+        clear_overlay(frame, area);
+        let block = rule(Borders::ALL, theme)
+            .title(g.summary())
+            .title_bottom(" Left/Right Type  Up/Down Item  Enter Edit  Esc Back ");
+        let text = g.text(&s.work);
+        frame.render_widget(
+            Paragraph::new(description_lines(&text).collect::<Vec<_>>())
+                .block(block)
+                .wrap(Wrap { trim: false })
+                .scroll((g.scroll, 0)),
+            area,
+        );
+        return;
     }
     if let Some(e) = &controls.local.editor {
         hits.clear();

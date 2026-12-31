@@ -88,7 +88,12 @@ impl Binding {
             Command::Review(Open) if app.state.index(&app.changes).is_none() => {
                 Some("No change selected")
             }
-            Command::Review(Open) if pane == Some(Pane::Code) => Some("Select a file in Files"),
+            Command::Review(Open)
+                if pane == Some(Pane::Code)
+                    && (controls.local.reading || controls.local.active.is_none()) =>
+            {
+                Some("Select a file in Files")
+            }
             Command::Review(TogglePreview) if pane.is_some() => Some("Available in Inbox"),
             Command::Review(Back) if pane.is_none() && controls.inbox_back.is_none() => {
                 Some("Already at the top level")
@@ -149,6 +154,13 @@ pub fn bindings() -> Vec<Binding> {
         ),
         (Explore("function"), "Enclosing function", "context", ""),
         (Explore("forward"), "Forward", "history", ""),
+        (Explore("items"), "All annotations", "local items", ""),
+        (
+            Explore("reading"),
+            "Toggle reading mode",
+            "hide annotations",
+            "",
+        ),
         (Explore("comment"), "Draft comment", "annotate", "c"),
         (Explore("note"), "Private note", "annotate", "A"),
         (Explore("instruction"), "Save instruction", "question", "I"),
@@ -369,7 +381,8 @@ impl Default for Controls {
 
 impl Controls {
     pub fn overlay(&self) -> bool {
-        self.local.editor.is_some()
+        self.local.groups.is_some()
+            || self.local.editor.is_some()
             || self.dialog.is_some()
             || self.inspect
             || self.prompt.is_some()
@@ -530,6 +543,17 @@ impl Controls {
                 self.notice = "Returned to pinned view".into()
             }
             Command::Review(Action::Open) if app.state.review.is_some() => {
+                if !self.local.reading
+                    && let Some(s) = &self.local.active
+                    && let Some(i) = app.state.index(&app.changes)
+                    && let Some(v) = &app.state.review
+                    && v.focus == Pane::Code
+                    && let Some(groups) =
+                        crate::groups::Groups::collect(&s.work, &app.changes[i], v, false)
+                {
+                    self.local.groups = Some(groups);
+                    return ControlFlow::Continue(());
+                }
                 if let Some(i) = app.state.index(&app.changes)
                     && let Some(v) = &app.state.review
                     && let Some(note) = self.explorer.open(&app.changes[i], v)
