@@ -15,7 +15,7 @@ pub enum Target {
     Result(usize),
     Text(u16),
     Preview,
-    Source(usize),
+    Source(usize, rednib_core::source::Side),
     Shortcut(Command),
 }
 
@@ -72,7 +72,7 @@ impl Pointer {
         let Some((target, offset)) = hits.at(event) else {
             return ControlFlow::Continue(());
         };
-        if let Target::Source(index) = target
+        if let Target::Source(index, side) = target
             && matches!(
                 event.kind,
                 Down(MouseButton::Left) | Drag(MouseButton::Left)
@@ -81,6 +81,13 @@ impl Pointer {
             && let Some(v) = &mut app.state.review
         {
             v.focus = Pane::Code;
+            if matches!(event.kind, Down(_))
+                && !event
+                    .modifiers
+                    .contains(crossterm::event::KeyModifiers::SHIFT)
+            {
+                v.side = side;
+            }
             v.select(
                 &app.changes[i].files[v.open],
                 index,
@@ -99,13 +106,17 @@ impl Pointer {
         };
         let invoke = |app: &mut App, c: &mut Controls, a| c.invoke(app, Command::Review(a));
         match target {
-            Target::Source(_) => {
+            Target::Source(..) => {
                 if let Some(direction) = wheel {
                     let old = app.state.review.as_ref().map(|v| v.focus);
-                    invoke(app, c, Action::Right)?;
+                    if let Some(v) = &mut app.state.review {
+                        v.focus = Pane::Code;
+                    }
                     invoke(app, c, direction)?;
-                    if old == Some(Pane::Files) {
-                        invoke(app, c, Action::Left)?;
+                    if old == Some(Pane::Files)
+                        && let Some(v) = &mut app.state.review
+                    {
+                        v.focus = Pane::Files;
                     }
                 }
             }
@@ -183,21 +194,14 @@ impl Pointer {
                 if wheel.is_none() && index >= len {
                     return ControlFlow::Continue(());
                 }
-                let focus = |p| {
-                    if p == Pane::Files {
-                        Action::Left
-                    } else {
-                        Action::Right
-                    }
-                };
-                if let Some(p) = pane {
-                    invoke(app, c, focus(p))?;
+                if let (Some(p), Some(v)) = (pane, &mut app.state.review) {
+                    v.focus = p;
                 }
                 if let Some(direction) = wheel {
                     self.last = None;
                     invoke(app, c, direction)?;
-                    if let Some(p) = old {
-                        invoke(app, c, focus(p))?;
+                    if let (Some(p), Some(v)) = (old, &mut app.state.review) {
+                        v.focus = p;
                     }
                 } else {
                     for _ in 0..index.abs_diff(current) {

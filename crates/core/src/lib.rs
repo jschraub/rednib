@@ -28,6 +28,8 @@ pub enum Pane {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Review {
+    pub split: bool,
+    pub returning: Option<source::Return>,
     pub origin: Option<usize>,
     pub visual: bool,
     pub side: source::Side,
@@ -46,11 +48,13 @@ impl Review {
             return;
         }
         match action {
-            Action::Left => self.focus = Pane::Files,
-            Action::Right => self.focus = Pane::Code,
+            Action::Left | Action::Right => {
+                self.horizontal_move(&files[self.open], action == Action::Left)
+            }
             Action::Open if self.focus == Pane::Files && self.highlighted < files.len() => {
                 if self.open != self.highlighted {
                     self.clear_range();
+                    self.returning = None;
                     self.horizontal = 0;
                     self.side = source::Side::After;
                     self.tree.positions.insert(self.open, self.line);
@@ -76,7 +80,21 @@ impl Review {
                             if self.visual {
                                 self.extend(f, action == Action::Up)
                             } else {
-                                self.select(f, step(self.line, f.lines.len(), action), false)
+                                let mut index = self.line;
+                                while let Some(line) = f.lines.get(self.line) {
+                                    let next = step(index, f.lines.len(), action);
+                                    if next == index {
+                                        self.clear_range();
+                                        break;
+                                    }
+                                    if !self.split
+                                        || f.lines[next].number(line.side(self.side)).is_some()
+                                    {
+                                        self.select(f, next, false);
+                                        break;
+                                    }
+                                    index = next;
+                                }
                             }
                         }
                     }
