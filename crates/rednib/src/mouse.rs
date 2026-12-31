@@ -133,7 +133,13 @@ impl Pointer {
                 };
                 let (current, len) = match (pane, &app.state.review) {
                     (None, None) => (i, app.changes.len()),
-                    (Some(Pane::Files), Some(v)) => (v.highlighted, app.changes[i].files.len()),
+                    (Some(Pane::Files), Some(v)) => {
+                        let rows = v.tree.visible(&app.changes[i]);
+                        (
+                            rows.iter().position(|r| *r == v.highlighted).unwrap_or(0),
+                            rows.len(),
+                        )
+                    }
                     (Some(Pane::Code), Some(v)) => (
                         v.line,
                         app.changes[i]

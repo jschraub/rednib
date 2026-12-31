@@ -44,7 +44,7 @@ impl Binding {
             {
                 Some("No diff panes in details")
             }
-            Command::Queue if pane.is_some() => Some("Return to the inbox first"),
+            Command::Queue if app.showing_details() => Some("Return to the inbox first"),
             Command::Review(Up | Down) if pane.is_none() && app.changes.is_empty() => {
                 Some("No rows to select")
             }

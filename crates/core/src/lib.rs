@@ -1,4 +1,5 @@
 pub mod comparison;
+pub mod tree;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Change {
     pub comparison: Option<comparison::Comparison>,
@@ -26,6 +27,7 @@ pub enum Pane {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Review {
+    pub tree: tree::Tree,
     pub focus: Pane,
     pub highlighted: usize,
     pub open: usize,
@@ -33,7 +35,8 @@ pub struct Review {
 }
 
 impl Review {
-    fn navigate(&mut self, files: &[Diff], action: Action) {
+    fn navigate(&mut self, change: &Change, action: Action) {
+        let files = &change.files;
         if files.is_empty() {
             return;
         }
@@ -42,14 +45,25 @@ impl Review {
             Action::Right => self.focus = Pane::Code,
             Action::Open if self.focus == Pane::Files && self.highlighted < files.len() => {
                 if self.open != self.highlighted {
+                    self.tree.positions.insert(self.open, self.line);
                     self.open = self.highlighted;
-                    self.line = 0;
+                    self.line = self.tree.positions.get(&self.open).copied().unwrap_or(0);
                 }
                 self.focus = Pane::Code;
             }
             Action::Up | Action::Down => {
                 let (index, count) = match self.focus {
-                    Pane::Files => (&mut self.highlighted, files.len()),
+                    Pane::Files => {
+                        let rows = self.tree.visible(change);
+                        let pos = rows
+                            .iter()
+                            .position(|i| *i == self.highlighted)
+                            .unwrap_or(0);
+                        if let Some(&i) = rows.get(step(pos, rows.len(), action)) {
+                            self.highlighted = i
+                        }
+                        return;
+                    }
                     Pane::Code => (
                         &mut self.line,
                         files.get(self.open).map_or(0, |f| f.lines.len()),
@@ -116,7 +130,7 @@ impl State {
             return (next, Some(Command::Exit));
         } else if let Some(review) = &mut next.review {
             if let Some(change) = changes.get(index) {
-                review.navigate(&change.files, action);
+                review.navigate(change, action);
             }
         } else {
             match action {

@@ -249,19 +249,20 @@ fn review(
         (Rect::default(), area)
     };
     if !tree.is_empty() {
-        let first = page(view.highlighted, tree.height);
+        let rows = view.tree.visible(change);
+        let first = page(
+            rows.iter()
+                .position(|i| *i == view.highlighted)
+                .unwrap_or(0),
+            tree.height,
+        );
         hits.add(tree, Target::List(Some(Pane::Files), first));
-        for (i, file) in files
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take(tree.height.into())
-        {
+        for (pos, &i) in rows.iter().enumerate().skip(first).take(tree.height.into()) {
             row(
                 frame,
                 tree,
-                i - first,
-                &file.path,
+                pos - first,
+                &view.tree.label(change, i),
                 !c.overlay() && view.focus == Pane::Files && i == view.highlighted,
             );
         }
@@ -516,7 +517,12 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         let [entry, help] = Layout::vertical([Length(1), Fill(1)]).areas(block.inner(area));
         frame.render_widget(block, area);
         input_line(frame, entry, ": ", input);
-        frame.render_widget(Paragraph::new("mark | pin | unpin | seen | follow | unfollow | hidden | restore\nsnooze MINUTES | commit | ready | passing | request | update | dismiss").wrap(Wrap{trim:false}),help);
+        let tips = if app.state.review.is_some() {
+            "files PATH or STATUS | files (clear) | directory | group"
+        } else {
+            "mark | pin | unpin | seen | follow | unfollow | hidden | restore\nsnooze MINUTES | commit | ready | passing | request | update | dismiss"
+        };
+        frame.render_widget(Paragraph::new(tips).wrap(Wrap { trim: false }), help);
     }
     if controls.inspect {
         hits.clear();
