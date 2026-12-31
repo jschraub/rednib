@@ -136,6 +136,48 @@ pub struct Store {
     pub repo: String,
 }
 impl Store {
+    pub fn repair(&self, stop: &Stop) -> io::Result<String> {
+        let _lock = self.lock()?;
+        let dir = self.current()?;
+        let pins: Pins = serde_json::from_slice(&fs::read(dir.join("pins.json"))?)?;
+        if Self::verify_at(&dir, stop).is_ok() {
+            return self.status();
+        }
+        for entry in fs::read_dir(&self.root)? {
+            check(stop)?;
+            let entry = entry?;
+            let name = entry.file_name();
+            if !entry.file_type()?.is_dir()
+                || !name.as_encoded_bytes().starts_with(b"generation-")
+                || entry.path() == dir
+            {
+                continue;
+            }
+            if fs::read(entry.path().join("pins.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Pins>(&b).ok())
+                .as_ref()
+                != Some(&pins)
+            {
+                continue;
+            }
+            if Self::verify_at(&entry.path(), stop).is_ok() {
+                check(stop)?;
+                let temp = self.root.join(nonce());
+                fs::write(&temp, name.as_encoded_bytes())?;
+                fs::rename(temp, self.root.join("current"))?;
+                return Ok(format!("Restored verified generation / {}", pins.label()));
+            }
+        }
+        Err(io::Error::other(
+            "No intact local generation for these pins. Use repo rebuild --confirm; current data retained.",
+        ))
+    }
+    pub fn cached_pins(&self) -> io::Result<Pins> {
+        Ok(serde_json::from_slice(&fs::read(
+            self.current()?.join("pins.json"),
+        )?)?)
+    }
     pub fn search(
         &self,
         revision: &Commit,
@@ -552,6 +594,24 @@ mod tests {
         assert!(run(&format!("remove {a}")).is_err());
         run(&format!("remove {b}")).unwrap();
         assert_eq!(fs::read(dev.join("file")).unwrap(), b"original\n");
+    }
+    #[test]
+    fn repair_restores_only_matching_verified_generation() {
+        let (_root, dev, store, pins) = fixture();
+        let stop = Stop::default();
+        let remote = format!("file://{}", dev.display());
+        store.stage(&pins, &remote, true, &stop).unwrap();
+        let old = store.current().unwrap();
+        store.stage(&pins, &remote, true, &stop).unwrap();
+        let damaged = store.current().unwrap();
+        fs::remove_dir_all(damaged.join("objects/pack")).unwrap();
+        assert!(store.verify(&stop).is_err());
+        assert!(store.repair(&Arc::new(AtomicBool::new(true))).is_err());
+        assert_eq!(store.current().unwrap(), damaged);
+        fs::remove_dir_all(dev).unwrap();
+        store.repair(&stop).unwrap();
+        assert_eq!(store.current().unwrap(), old);
+        assert_eq!(store.read(&pins.head, "file", 40).unwrap(), b"original\n");
     }
     #[test]
     fn only_verified_generations_become_current() {
