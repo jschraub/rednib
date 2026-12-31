@@ -3,6 +3,7 @@ use crossterm::event::KeyCode;
 use rednib_core::{Change, Review, annotation::Destination, session::Work};
 #[derive(Default)]
 pub struct Groups {
+    pub all: bool,
     rows: [Vec<(bool, usize)>; 3],
     positions: [usize; 3],
     group: usize,
@@ -11,7 +12,10 @@ pub struct Groups {
 impl Groups {
     pub fn collect(w: &Work, c: &Change, v: &Review, all: bool) -> Option<Self> {
         let a = v.anchor(c);
-        let mut groups = Self::default();
+        let mut groups = Self {
+            all,
+            ..Self::default()
+        };
         for (draft, i, item) in w
             .items
             .iter()
@@ -51,6 +55,52 @@ impl Groups {
         }
         groups.group = groups.rows.iter().position(|r| !r.is_empty())?;
         Some(groups)
+    }
+    pub fn active(&self) -> (usize, usize) {
+        (self.group, self.positions[self.group])
+    }
+    pub fn count(&self, group: usize) -> usize {
+        self.rows[group].len()
+    }
+    pub fn types(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !r.is_empty())
+            .map(|(i, r)| (i, r.len()))
+    }
+    pub fn select(&mut self, group: usize, position: Option<usize>) {
+        let Some(row) = self.rows.get(group) else {
+            return;
+        };
+        let pos = position.unwrap_or(self.positions[group]);
+        if pos < row.len() {
+            self.group = group;
+            self.positions[group] = pos;
+            self.scroll = 0;
+        }
+    }
+    pub fn ordered(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        (0..3).flat_map(move |offset| {
+            let group = (self.group + offset) % 3;
+            let n = self.rows[group].len();
+            (0..n).map(move |i| (group, (self.positions[group] + i) % n))
+        })
+    }
+    pub fn item<'a>(
+        &self,
+        w: &'a Work,
+        (group, pos): (usize, usize),
+    ) -> (bool, &'a rednib_core::annotation::Item) {
+        let (draft, i) = self.rows[group][pos];
+        (
+            draft,
+            if draft {
+                &w.unfinished[i].1
+            } else {
+                &w.items[i]
+            },
+        )
     }
     pub fn summary(&self) -> String {
         self.rows

@@ -1,3 +1,4 @@
+mod annotations;
 use crate::controls::{Command, Controls};
 use crate::mouse::{Hits, Target};
 use ratatui::style::{Color, Modifier};
@@ -23,6 +24,12 @@ fn description_lines(text: &str) -> impl Iterator<Item = Line<'static>> + '_ {
         .map(|line| Line::from(safe(&line.replace('\t', "    "))))
 }
 
+const GOLD: Color = Color::Rgb(255, 213, 115);
+
+fn draw_pointer(frame: &mut Frame, area: Rect) {
+    frame.render_widget("▶".fg(GOLD).bold(), area);
+}
+
 fn row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool) {
     marked_row(frame, area, y, text, active, "");
 }
@@ -37,7 +44,6 @@ fn marked_row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool,
     } else {
         Style::new()
     };
-    let pointer = if active { "> " } else { "  " };
     frame.buffer_mut().set_style(target, style);
     let width = Span::raw(marker).width() as u16;
     let end = target.right().saturating_sub(1);
@@ -49,7 +55,10 @@ fn marked_row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool,
         content.width -= width + 1;
         frame.render_widget(marker, Rect::new(end - width, target.y, width, 1));
     }
-    frame.render_widget(Paragraph::new(format!("{pointer}{}", safe(text))), content);
+    frame.render_widget(Paragraph::new(format!("  {}", safe(text))), content);
+    if active {
+        draw_pointer(frame, target)
+    }
 }
 
 fn page(index: usize, height: u16) -> usize {
@@ -181,7 +190,7 @@ fn pull_list(
             frame
                 .buffer_mut()
                 .set_style(Rect::new(rows.x, y, w, 1), Style::new().reversed().bold());
-            frame.render_widget(">", cell(pointer));
+            draw_pointer(frame, cell(pointer));
         }
         let id = format!("#{}", c.number.unwrap_or_default());
         clipped(
@@ -370,7 +379,7 @@ fn reader(
         return;
     }
     let active = Rect::new(area.x, area.y + (cursor.row - first), area.width, 1);
-    frame.render_widget(">", active);
+    draw_pointer(frame, active);
     frame
         .buffer_mut()
         .set_style(active, Style::new().reversed().bold());
@@ -398,8 +407,7 @@ fn code_line(
         "           : ".into()
     } else {
         format!(
-            "{}{:>4} {:>4} {marker} ",
-            if active { ">" } else { " " },
+            " {:>4} {:>4} {marker} ",
             number(line.before),
             number(line.after)
         )
@@ -459,6 +467,17 @@ fn code_line(
         frame
             .buffer_mut()
             .set_style(area, Style::new().reversed().bold());
+        if continuation == 0 {
+            frame.buffer_mut().set_style(
+                Rect {
+                    x: prefix.x + 1,
+                    width: prefix.width.saturating_sub(1),
+                    ..prefix
+                },
+                Style::new().bg(color).fg(Color::Black),
+            );
+            draw_pointer(frame, area)
+        }
     }
 }
 fn source_text(text: &str) -> String {
@@ -729,12 +748,14 @@ fn review(
             visual.push((pair, n as u16))
         }
     }
+    let opened = c.local.groups.as_ref().filter(|g| !g.all);
     let groups = c
         .local
         .active
         .as_ref()
         .filter(|_| {
             c.local.editor.is_none()
+                && c.local.groups.is_none()
                 && view.focus == Pane::Code
                 && !c.local.reading
                 && c.explorer.preview.is_none()
@@ -743,11 +764,22 @@ fn review(
         })
         .and_then(|s| crate::groups::Groups::collect(&s.work, change, view, false));
     let mut first = page(cursor, lines.height);
+    let work = c.local.active.as_ref().map(|s| &s.work);
+    let active_range = opened
+        .zip(work)
+        .map(|(g, w)| g.item(w, g.active()).1.location());
     let reserved = if editing.is_some() && lines.height >= 4 {
-        7.min(lines.height - 1)
+        7
+    } else if let (Some(g), Some(work)) = (opened, work)
+        && lines.height >= 5
+    {
+        annotations::height(g, work, width + 13)
     } else {
-        u16::from(groups.is_some())
-    };
+        groups
+            .as_ref()
+            .map_or(0, |g| g.ordered().count().min(4) as u16)
+    }
+    .min(lines.height.saturating_sub(1));
     if reserved > 0
         && let Some((pane, _)) = columns.iter().find(|(_, side)| *side == selected)
     {
@@ -764,38 +796,8 @@ fn review(
             pane.width,
             reserved,
         );
-        if let Some(groups) = groups {
-            let summary = groups.summary();
-            let indent = if summary.len() + 28 <= usize::from(slot.width) {
-                13
-            } else {
-                2
-            };
-            let area = Rect::new(
-                slot.x + indent,
-                slot.y,
-                slot.width.saturating_sub(indent),
-                1,
-            );
-            let hint = if summary.len() + 15 <= usize::from(area.width) {
-                " View"
-            } else {
-                ""
-            };
-            clipped(
-                frame,
-                area,
-                Line::from(vec![
-                    Span::raw("[Enter]").bold(),
-                    Span::raw(format!("{hint}  ")),
-                    Span::raw(summary).italic(),
-                ]),
-                c.prefs.theme == Theme::Ascii,
-            );
-            hits.add(
-                slot,
-                Target::Shortcut(Command::Review(rednib_core::Action::Open)),
-            );
+        if let (Some(groups), Some(work)) = (groups, work) {
+            annotations::summaries(frame, slot, hits, &groups, work, c.prefs.theme, false);
         } else {
             *inline = Some(slot);
         }
@@ -861,6 +863,17 @@ fn review(
                     && i == view.line
                     && side == selected,
             );
+            if let Some(loc) = active_range
+                && side == selected
+                && loc.side == selected
+                && file.lines[i]
+                    .number(selected)
+                    .is_some_and(|number| (loc.first..=loc.last).contains(&number))
+            {
+                frame
+                    .buffer_mut()
+                    .set_style(rect, Style::new().underlined());
+            }
         }
     }
     focused
@@ -1009,7 +1022,7 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
             .buffer_mut()
             .set_style(Rect::new(rows.x, y, rows.width, 1), style);
         if active {
-            frame.render_widget(">", Rect { y, ..pointer });
+            draw_pointer(frame, Rect { y, ..pointer });
         }
         let ellipsis = if theme == Theme::Ascii { "~" } else { "…" };
         let mut name = label.to_owned();
@@ -1327,6 +1340,10 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     if let Some(g) = &controls.local.groups
         && let Some(s) = &controls.local.active
     {
+        if let Some(slot) = inline {
+            annotations::panel(frame, slot, hits, controls, g, &s.work);
+            return;
+        }
         let area = body.centered(Max(84), Max(12));
         clear_overlay(frame, area);
         let block = rule(Borders::ALL, theme).title(format!(" {} ", g.summary()));
@@ -1586,31 +1603,29 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
     }
     let theme = controls.prefs.theme;
     let mono = controls.plain || matches!(theme, Theme::Mono | Theme::Ascii);
-    if mono {
-        for cell in &mut frame.buffer_mut().content {
+    for cell in &mut frame.buffer_mut().content {
+        let pointer = cell.fg == GOLD && cell.symbol() == "▶";
+        if pointer && !controls.prefs.show_icons() {
+            cell.set_symbol(">");
+        }
+        if mono {
             cell.fg = Color::Reset;
             cell.bg = Color::Reset;
-        }
-    } else if theme != Theme::Terminal {
-        for cell in &mut frame.buffer_mut().content {
-            if cell.modifier.contains(Modifier::REVERSED) {
-                cell.modifier.remove(Modifier::REVERSED);
+        } else if cell.modifier.contains(Modifier::REVERSED) {
+            cell.modifier.remove(Modifier::REVERSED);
+            if cell.bg == Color::Reset {
                 cell.bg = Color::Rgb(66, 66, 66);
-                cell.fg = if cell.symbol() == ">" {
-                    Color::Rgb(255, 213, 115)
-                } else {
-                    Color::White
-                };
-            } else if theme == Theme::Light {
-                cell.bg = Color::White;
-                if cell.fg == Color::Reset {
-                    cell.fg = Color::Black;
-                }
-            } else {
-                cell.bg = Color::Rgb(25, 25, 25);
-                if cell.fg == Color::Reset {
-                    cell.fg = Color::White;
-                }
+                cell.fg = if pointer { GOLD } else { Color::White };
+            }
+        } else if theme == Theme::Light {
+            cell.bg = Color::White;
+            if cell.fg == Color::Reset {
+                cell.fg = Color::Black;
+            }
+        } else if theme != Theme::Terminal {
+            cell.bg = Color::Rgb(25, 25, 25);
+            if cell.fg == Color::Reset {
+                cell.fg = Color::White;
             }
         }
     }
@@ -1897,13 +1912,13 @@ mod tests {
             let _ = c.invoke(&mut app, Command::Review(action));
             assert_eq!(render(&app, &mut c), before);
         }
-        assert!(before.contains("> ") && before.contains("Back") && !before.contains("Files"));
+        assert!(before.contains("▶ ") && before.contains("Back") && !before.contains("Files"));
         let _ = c.invoke(&mut app, Command::Review(Down));
         assert_ne!(before, render(&app, &mut c));
         for _ in 0..100 {
             let _ = c.invoke(&mut app, Command::Review(Down));
         }
-        assert!(render(&app, &mut c).contains("> Diff details"));
+        assert!(render(&app, &mut c).contains("▶ Diff details"));
         let _ = c.invoke(&mut app, Command::Review(Back));
         assert!(app.state.review.is_none());
     }
@@ -1965,9 +1980,10 @@ mod tests {
                 lines.iter().any(|l| l.contains('╭') && l.contains('╮')),
                 "{lines:#?}"
             );
-            let x = line("Shortcut").find("Shortcut").unwrap();
-            assert_eq!(line("Find in file").find("[Ctrl+F]"), Some(x));
-            assert_eq!(line("Find in change").find("[Ctrl+Alt+F]"), Some(x));
+            let column = |s: &str| Span::raw(line(s).split_once(s).unwrap().0).width();
+            let x = column("Shortcut");
+            assert_eq!(column("[Ctrl+F]"), x);
+            assert_eq!(column("[Ctrl+Alt+F]"), x);
             assert!(line("Description").contains("Search"));
         }
     }
@@ -2003,12 +2019,58 @@ mod tests {
         assert!(screen(&app, 120, 36).contains("Review requested"));
         let _ = app.dispatch(Action::Down);
         let narrow = screen(&app, 70, 30);
-        assert!(narrow.contains("> #407") && narrow.contains("verified_bytes"));
+        assert!(narrow.contains("▶ #407") && narrow.contains("verified_bytes"));
         let _ = app.dispatch(Action::TogglePreview);
         assert!(!screen(&app, 70, 30).contains("verified_bytes"));
         app.changes.clear();
         assert!(screen(&app, 70, 30).contains("No proposed changes"));
     }
+    #[test]
+    fn selected_gutter_keeps_change_colors_beside_the_pointer() {
+        let mut app = App::load(&Demo);
+        app.changes[0].files[0] =
+            rednib_core::Diff::parse("src/editor.rs".into(), "@@ -1,2 +1,2 @@\n same\n-old\n+new");
+        let _ = app.dispatch(Action::Open);
+        let mut c = Controls::default();
+        let mut term = Terminal::new(TestBackend::new(120, 20)).unwrap();
+        for (i, color) in [Color::DarkGray, Color::Red, Color::Green]
+            .into_iter()
+            .enumerate()
+        {
+            app.state.review.as_mut().unwrap().line = i;
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let buf = term.backend().buffer();
+            let y = 3 + i as u16;
+            assert_eq!(buf[(25, y)].symbol(), "▶");
+            assert_eq!(buf[(25, y)].fg, GOLD);
+            assert_eq!(buf[(26, y)].bg, color);
+            assert_eq!(buf[(36, y)].bg, color);
+            assert_eq!(buf[(38, y)].bg, Color::Rgb(66, 66, 66));
+        }
+    }
+
+    #[test]
+    fn pointer_is_gold_and_source_operators_are_unchanged() {
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        app.changes[0].files[0].lines[0].text = "if a > b {".into();
+        for (icons, symbol) in [(true, "▶"), (false, ">")] {
+            let mut controls = Controls::default();
+            controls.prefs.icons = icons;
+            let mut term = Terminal::new(TestBackend::new(120, 20)).unwrap();
+            term.draw(|f| draw(f, &app, &mut controls, &mut Hits::default()))
+                .unwrap();
+            let buf = term.backend().buffer();
+            assert_eq!(buf[(25, 3)].symbol(), symbol);
+            assert_eq!(buf[(25, 3)].fg, Color::Rgb(255, 213, 115));
+            assert_eq!(buf[(25, 3)].bg, Color::Rgb(66, 66, 66));
+            assert_eq!(buf[(26, 3)].bg, Color::DarkGray);
+            let text: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+            assert!(text.contains("if a > b {"));
+        }
+    }
+
     #[test]
     fn split_editor_follows_the_end_of_a_range_on_either_side() {
         use rednib_core::{
