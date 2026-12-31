@@ -1,6 +1,29 @@
 use crate::inbox::Pull;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Section {
+    #[default]
+    Inbox,
+    Mine,
+    History,
+}
+impl Section {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Inbox => "views",
+            Self::Mine => "mine",
+            Self::History => "history",
+        }
+    }
+    pub fn includes(self, p: &Pull, login: &str) -> bool {
+        match self {
+            Self::Inbox => p.outcome.is_none(),
+            Self::Mine => p.outcome.is_none() && p.author.eq_ignore_ascii_case(login),
+            Self::History => p.outcome.is_some(),
+        }
+    }
+}
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct View {
@@ -81,6 +104,9 @@ impl View {
                 return Err("Missing filter value");
             }
             included &= match field {
+                "date" => p.updated.starts_with(x),
+                "revision" => p.revision.starts_with(x),
+                "outcome" => p.outcome.as_deref() == Some(x),
                 "author" => p.author.eq_ignore_ascii_case(x),
                 "repo" => p.repo.to_lowercase().contains(x),
                 "label" => p.labels.iter().any(|l| l.eq_ignore_ascii_case(x)),
@@ -101,6 +127,26 @@ impl View {
         }
         Ok(included)
     }
+}
+#[test]
+fn authored_and_retained_are_distinct() {
+    let mut p = Pull {
+        author: "Sam".into(),
+        direct: true,
+        revision: "abc123".into(),
+        ..Default::default()
+    };
+    assert!(Section::Mine.includes(&p, "sam") && Section::Inbox.includes(&p, "sam"));
+    p.outcome = Some("merged".into());
+    assert!(Section::History.includes(&p, "sam") && !Section::Inbox.includes(&p, "sam"));
+    assert!(
+        View {
+            query: "outcome:merged revision:abc".into(),
+            ..Default::default()
+        }
+        .matches(&p, 0)
+        .unwrap()
+    );
 }
 #[test]
 fn named_search_survives_temporary_filters() {

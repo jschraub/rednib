@@ -8,6 +8,8 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
+Use `:mine`, `:history` and `:inbox` to switch local sections. History retains confirmed closures and merges observed during refresh. `filter date:2026-01 outcome:merged revision:abc` matches the last update date, outcome and head prefix. Each section has separate filters.
+
 `rednib open https://github.com/org/api/pull/42 --github sam` opens a temporary selection. Use `follow` instead of `open` to include it in future monitored refreshes. `:unfollow` removes the local association. Use `--workspace NAME` to disambiguate. Enrollment is explicit through the workspace `repositories` list. GitHub subscriptions are unchanged.
 
 In the live inbox press `:` and type an action. `mark` toggles bulk selection. Use `pin`, `seen`, `follow`, `snooze 60`, `commit`, `request`, `passing`, `ready`, `update` or `dismiss`. Toggle `hidden` to inspect hidden rows and `restore` to wake one.

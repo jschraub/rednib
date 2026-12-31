@@ -430,6 +430,8 @@ struct Team {
 }
 #[derive(Deserialize)]
 struct Remote {
+    state: String,
+    merged_at: Option<String>,
     #[serde(default)]
     requested_teams: Vec<Team>,
     id: u64,
@@ -451,6 +453,13 @@ impl Remote {
         let repo = self.base.repo.ok_or(Failure::Invalid)?;
         let me = |u: &Person| u.login.eq_ignore_ascii_case(login);
         Ok(Pull {
+            outcome: if self.merged_at.is_some() {
+                Some("merged".into())
+            } else if self.state == "closed" {
+                Some("closed".into())
+            } else {
+                None
+            },
             team_ids: self.requested_teams.into_iter().map(|t| t.id).collect(),
             id: self.id,
             number: self.number,
