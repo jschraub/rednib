@@ -393,7 +393,7 @@ fn code_line(
     index: usize,
     continuation: u16,
     view: &Review,
-    active: bool,
+    focused_pane: bool,
 ) {
     let line = &file.lines[index];
     let number = |v: Option<usize>| v.map(|n| n.to_string()).unwrap_or_default();
@@ -454,16 +454,12 @@ fn code_line(
         },
         body,
     );
-    if view
-        .origin
-        .is_some_and(|o| (o.min(view.line)..=o.max(view.line)).contains(&index))
-        && line.number(view.side).is_some()
-    {
-        frame
-            .buffer_mut()
-            .set_style(area, Style::new().underlined());
-    }
-    if active {
+    let cursor = index == view.line;
+    let in_range = view.origin.is_some_and(|origin| {
+        (origin.min(view.line)..=origin.max(view.line)).contains(&index)
+            && line.number(view.side).is_some()
+    });
+    if focused_pane && (cursor || in_range) {
         frame
             .buffer_mut()
             .set_style(area, Style::new().reversed().bold());
@@ -476,7 +472,9 @@ fn code_line(
                 },
                 Style::new().bg(color).fg(Color::Black),
             );
-            draw_pointer(frame, area)
+            if cursor {
+                draw_pointer(frame, area)
+            }
         }
     }
 }
@@ -858,10 +856,7 @@ fn review(
                 i,
                 *n,
                 view,
-                (!c.overlay() || inline.is_some())
-                    && view.focus == Pane::Code
-                    && i == view.line
-                    && side == selected,
+                (!c.overlay() || inline.is_some()) && view.focus == Pane::Code && side == selected,
             );
             if let Some(loc) = active_range
                 && side == selected
@@ -2127,6 +2122,86 @@ mod tests {
         app.changes.clear();
         assert!(screen(&app, 70, 30).contains("No proposed changes"));
     }
+    #[test]
+    fn shift_selection_highlights_whole_lines_in_one_pane() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        for split in [true, false] {
+            let mut app = App::load(&Demo);
+            let _ = app.dispatch(Action::Open);
+            app.state.review.as_mut().unwrap().split = split;
+            let mut c = Controls::default();
+            let mut term = Terminal::new(TestBackend::new(140, 24)).unwrap();
+            for (key, last) in [(KeyCode::Down, 13), (KeyCode::Down, 14), (KeyCode::Up, 13)] {
+                let _ = c.key(&mut app, KeyEvent::new(key, KeyModifiers::SHIFT));
+                let a = app
+                    .state
+                    .review
+                    .as_ref()
+                    .unwrap()
+                    .anchor(&app.changes[0])
+                    .unwrap();
+                assert_eq!((a.first, a.last), (12, last));
+                term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                    .unwrap();
+                let buf = term.backend().buffer();
+                for y in 3..=5 {
+                    assert_eq!(
+                        buf[(139, y)].bg == Color::Rgb(66, 66, 66),
+                        y as usize <= last - 9,
+                        "split={split}, row={y}, last={last}"
+                    );
+                    let x = if split { 83 } else { 25 };
+                    assert_eq!(buf[(x, y)].symbol() == "▶", y as usize == last - 9);
+                    if split {
+                        assert_ne!(buf[(81, y)].bg, Color::Rgb(66, 66, 66));
+                        assert!(!buf[(81, y)].modifier.contains(Modifier::UNDERLINED));
+                    }
+                }
+            }
+            let view = app.state.review.as_mut().unwrap();
+            view.clear_range();
+            view.side = rednib_core::source::Side::Before;
+            view.line = 2;
+            let _ = c.key(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+            let a = app
+                .state
+                .review
+                .as_ref()
+                .unwrap()
+                .anchor(&app.changes[0])
+                .unwrap();
+            assert_eq!((a.first, a.last), (12, 13));
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let buf = term.backend().buffer();
+            assert_eq!(buf[(25, 3)].symbol(), "▶");
+            assert_eq!(buf[(25, 5)].symbol(), " ");
+            for y in 3..=5 {
+                assert_eq!(buf[(81, y)].bg == Color::Rgb(66, 66, 66), y != 4);
+                if split {
+                    assert_ne!(buf[(139, y)].bg, Color::Rgb(66, 66, 66));
+                }
+            }
+            c.prefs.theme = Theme::Mono;
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            assert!(
+                term.backend().buffer()[(81, 5)]
+                    .modifier
+                    .contains(Modifier::REVERSED)
+            );
+            let _ = c.key(&mut app, KeyCode::Esc.into());
+            assert_eq!(app.state.review.as_ref().unwrap().origin, None);
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            assert!(
+                !term.backend().buffer()[(81, 5)]
+                    .modifier
+                    .contains(Modifier::REVERSED)
+            );
+        }
+    }
+
     #[test]
     fn selected_gutter_keeps_change_colors_beside_the_pointer() {
         let mut app = App::load(&Demo);

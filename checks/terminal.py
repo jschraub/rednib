@@ -341,8 +341,9 @@ def review_navigation(binary, home):
         step(fd, DOWN)
         step(fd, b"\x1b[D")
         assert b"saved" in step(fd, b"\x1b[C")
-        step(fd, b"\x1b[1;2B")
-        assert b"update" in step(fd, b"\x1b")
+        assert b"update" in step(fd, b"\x1b[1;2B")
+        # Esc clears the original row. The endpoint keeps its highlight.
+        assert b"saved.get" in step(fd, b"\x1b")
         assert b"[+]" in step(fd, b"Z")
         assert b"update" in step(fd, b"Z")
         for width in (60, 120):
@@ -436,6 +437,27 @@ def command(fd, text):
 
 def paste(fd, text):
     return step(fd, b"\x1b[200~" + text + b"\x1b[201~")
+
+
+def range_note(binary, home):
+    with session([binary, "--demo"], home, 140) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        # Select backwards across an After-only insertion in the Before pane.
+        for key in [b"\r", b"D", b"\x1b[D", DOWN, b"\x1b[1;2A", b"n"]:
+            step(fd, key)
+        title = header(headers[fd], 140, 7)
+        assert "Private note" in title and "Before" in title and "12-13" in title, title
+        paste(fd, b"Check these two lines")
+        step(fd, b"\x13")
+        del headers[fd]
+        os.write(fd, b"q")
+    with sqlite3.connect(home / ".local/state/rednib/default/reviews.sqlite") as db:
+        work = json.loads(db.execute("SELECT work FROM reviews").fetchone()[0])
+        note, = work["items"]
+        anchor = note["original"]
+        assert note["destination"] == "Note"
+        assert (anchor["side"], anchor["first"], anchor["last"]) == ("Before", 12, 13)
+        assert anchor["source"] == "    // Prepare the next step\n    update();", anchor
 
 
 def split_annotations(binary, home):
@@ -718,7 +740,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
+    for test_case in [range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:
