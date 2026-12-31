@@ -1,4 +1,5 @@
 use rednib_core::inbox::Pull;
+use rednib_core::queue::Decisions;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{io, os::unix::fs::DirBuilderExt, path::Path, time::Duration};
 
@@ -14,6 +15,31 @@ pub struct Snapshot {
 }
 
 impl Cache {
+    /// Refuse a stale read-modify-write even if the other process committed
+    /// after this instance's most recent change notification.
+    pub fn update_queue(&mut self, expected: &Decisions, next: &Decisions) -> rusqlite::Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current: Option<String> = tx
+            .query_row(
+                "SELECT value FROM local WHERE login=? AND key='queue'",
+                [&self.login],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let encode = |value: &Decisions| {
+            serde_json::to_string(value).map_err(|_| rusqlite::Error::InvalidQuery)
+        };
+        if current.as_deref().unwrap_or("{}") != encode(expected)? {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO local VALUES(?,'queue',?)",
+            params![self.login, encode(next)?],
+        )?;
+        tx.commit()
+    }
     pub fn open(dir: &Path, login: &str) -> io::Result<Self> {
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -182,6 +208,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut a = Cache::open(home.path(), "sam").unwrap();
         let mut b = Cache::open(home.path(), "sam").unwrap();
+        let empty = Decisions::new();
+        let mut pin = empty.clone();
+        pin.entry(7).or_default().pinned = true;
+        a.update_queue(&empty, &pin).unwrap();
+        assert!(b.update_queue(&empty, &empty).is_err());
+        assert!(b.local::<Decisions>("queue").unwrap()[&7].pinned);
         assert!(a.claim_alert("7:Direct:1").unwrap());
         assert!(!b.claim_alert("7:Direct:1").unwrap());
         assert_eq!(a.coordinate("org/r", 10).unwrap(), Some(true));

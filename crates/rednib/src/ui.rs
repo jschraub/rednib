@@ -325,7 +325,12 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) 
             format!(
                 "  {}  /  {}",
                 safe(&controls.workspace),
-                if app.state.review.is_some() {
+                if app.state.review.is_some()
+                    && let Some(i) = app.state.index(&app.changes)
+                    && app.changes[i].files.is_empty()
+                {
+                    safe(&app.changes[i].project)
+                } else if app.state.review.is_some() {
                     format!("#{}", app.state.selected.unwrap_or_default())
                 } else {
                     "Inbox".into()

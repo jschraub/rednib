@@ -47,6 +47,7 @@ pub struct Account {
 }
 
 struct Transport {
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     limited: std::sync::atomic::AtomicBool,
     client: Client,
     base: String,
@@ -62,6 +63,9 @@ impl Transport {
         etag: Option<&str>,
     ) -> Result<reqwest::blocking::Response, Failure> {
         use std::sync::atomic::Ordering::Relaxed;
+        if self.cancelled.load(Relaxed) {
+            return Err(Failure::Offline);
+        }
         if self.limited.load(Relaxed) {
             return Err(Failure::Limited);
         }
@@ -115,6 +119,9 @@ struct Cached {
     loaded: std::time::Instant,
 }
 impl Github {
+    pub fn cancel_when(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.transport.cancelled = flag;
+    }
     pub fn pull(&self, repo: &str, number: u64) -> Result<Pull, Failure> {
         if !repository(repo) || number == 0 {
             return Err(Failure::Invalid);
@@ -201,6 +208,7 @@ impl Github {
             .build()
             .map_err(|_| Failure::Offline)?;
         let transport = Transport {
+            cancelled: Default::default(),
             limited: Default::default(),
             client,
             base: base.into(),
@@ -690,6 +698,11 @@ mod tests {
     }
     #[test]
     fn verifies_before_exposing_client() {
+        let mut api = fake("sam", vec![WHO]).unwrap();
+        api.cancel_when(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            true,
+        )));
+        assert_eq!(api.repositories().unwrap_err(), Failure::Offline);
         assert_eq!(fake("SAM", vec![WHO]).unwrap().account.id, 7);
         let error = fake("other", vec![WHO]).err().unwrap();
         assert_eq!(error, Failure::Mismatch);

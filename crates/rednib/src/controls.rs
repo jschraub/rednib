@@ -138,6 +138,7 @@ fn fuzzy(query: &str, text: &str) -> bool {
 }
 
 pub struct Controls {
+    pub storage: Option<String>,
     pub prompt: Option<String>,
     pub submitted: Option<String>,
     pub config: Option<std::path::PathBuf>,
@@ -161,6 +162,7 @@ impl Default for Controls {
         Self {
             map: Keymap::resolve(&settings::Keyboard::default()).unwrap(),
             workspace: "Synthetic workspace".into(),
+            storage: None,
             prompt: None,
             submitted: None,
             config: None,

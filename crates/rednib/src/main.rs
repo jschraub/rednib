@@ -72,14 +72,32 @@ fn run(
         let mut controls = Controls::default();
         controls.config = Some(options.file.clone());
         controls.selected = options.workspace.clone();
-        controls.repository = options.args.get(2).cloned();
+        controls.repository = match options.args.first().map(String::as_str) {
+            Some("--github") => options.args.get(2).cloned(),
+            Some("open" | "follow") => options
+                .args
+                .get(1)
+                .and_then(|url| rednib_infra::github::parse_url(url))
+                .map(|(repo, _)| repo),
+            _ => None,
+        };
         controls.reload();
+        if options.args != ["--demo"]
+            && let Some(s) = &controls.resolved
+            && let Some(root) = settings::location("XDG_STATE_HOME", ".local/state")
+        {
+            controls.storage = Some(rednib_infra::workspaces::storage(&root, &options.file, s)?);
+        }
         let mut path = settings::location("XDG_STATE_HOME", ".local/state").map(|p| {
-            if let Some(s) = &controls.resolved
-                && (s.workspace.github.is_some() || options.workspace.is_some())
+            if let Some(id) = &controls.storage
+                && (controls
+                    .resolved
+                    .as_ref()
+                    .is_some_and(|s| s.workspace.github.is_some())
+                    || options.workspace.is_some()
+                    || !options.args.is_empty())
             {
-                p.join(s.workspace.id.as_ref().unwrap_or(&s.label))
-                    .join("interface.toml")
+                p.join(id).join("interface.toml")
             } else {
                 p.join("interface.toml")
             }
@@ -91,6 +109,10 @@ fn run(
         controls.plain = std::env::var_os("NO_COLOR").is_some();
         controls.reload();
         let mut live = live::Live::start(&mut app, &mut controls, options.args.clone())?;
+        if live.is_none() && options.args.is_empty() && controls.notice.is_empty() {
+            controls.notice =
+                "Try the demo or type :connect LOGIN to verify an existing GitHub sign-in".into();
+        }
         if loaded.is_err() {
             controls.notice = "Cannot load interface preferences. Saving disabled.".into();
             path = None;
@@ -108,6 +130,22 @@ fn run(
         let mut pointer = mouse::Pointer::default();
         let mut captured = false;
         loop {
+            if let Some(action) = controls.submitted.as_deref()
+                && let Some(login) = action.strip_prefix("connect ")
+            {
+                if options.args == ["--demo"] {
+                    controls.notice = "Restart without --demo to connect".into();
+                } else if rednib_infra::github::name(login) && controls.resolved.is_some() {
+                    options.args = vec!["--github".into(), login.into()];
+                    continue 'workspace;
+                } else {
+                    controls.notice = "Check the login and select a valid workspace".into();
+                }
+                controls.submitted = None;
+            }
+            if live.is_none() && controls.submitted.take().is_some() {
+                controls.notice = "Use :connect LOGIN for inbox actions".into();
+            }
             if let Some(live) = &mut live {
                 if let Some(action) = controls.submitted.take() {
                     live.action(&action, &mut app, &mut controls);
@@ -171,6 +209,7 @@ fn run(
                     }
                     if controls.dialog.is_none()
                         && !controls.inspect
+                        && options.args != ["--demo"]
                         && key.code == event::KeyCode::Char('w')
                         && let Some(s) = &controls.resolved
                         && s.settings.workspaces.len() > 1
@@ -191,7 +230,7 @@ fn run(
                         && let Some(l) = &mut live
                         && key.code == event::KeyCode::Char('r')
                     {
-                        l.refresh(&mut controls);
+                        l.retry(&mut controls);
                         continue;
                     }
                     pointer = mouse::Pointer::default();

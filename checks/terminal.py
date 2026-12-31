@@ -195,6 +195,34 @@ def cached_inbox(binary, home):
     with session(args, home) as (fd, _, data):
         assert data.index(b"Fix2") < data.index(b"Fix1")
         os.write(fd, b"q")
+    with session([binary], home) as (fd, _, data):
+        assert b"connect" in data
+        for ch in b":connect sam":
+            step(fd, bytes([ch]))
+        os.write(fd, b"\r")
+        receive(fd, b"Fix2")
+        os.write(fd, b"q")
+
+
+def isolated_config(binary, home):
+    file = config(home, "[workspaces.one]\ngithub='sam'\n[workspaces.two]\ngithub='ren'\n")
+    helper = home / "gh"
+    helper.write_text("#!/bin/sh\necho called >> calls\nexit 1\n")
+    helper.chmod(0o700)
+    def run(*args):
+        return subprocess.run([binary, *args], cwd=home, capture_output=True,
+                              env={"HOME": str(home), "PATH": str(home)}, timeout=5)
+    assert run("open", "https://github.com/org/ui/pull/1").returncode != 0
+    assert run("doctor", "--workspace", "two").returncode == 0
+    assert run("config", "show", "--workspace", "one").returncode == 0
+    with session([binary, "--workspace", "one", "--demo"], home) as (fd, _, data):
+        assert b"Preserve" in data
+        step(fd, b"w")
+        os.write(fd, b"q")
+    assert not (home / "calls").exists()
+    file.write_text("token='synthetic-secret'")
+    invalid = run("config", "validate")
+    assert invalid.returncode != 0 and b"synthetic-secret" not in invalid.stderr
 
 
 def measure(binary, home):
@@ -226,6 +254,8 @@ if __name__ == "__main__":
         resize(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:
         cached_inbox(binary, Path(home))
+    with tempfile.TemporaryDirectory() as home:
+        isolated_config(binary, Path(home))
     artifacts = subprocess.check_output([
         "cargo", "test", "--locked", "--no-run", "--bin", "rednib", "--message-format=json"
     ])
