@@ -1,6 +1,22 @@
 use super::*;
 use crate::groups::Groups;
+use rednib_core::discussion::{Link, Thread};
 use rednib_core::session::Work;
+
+fn thread<'a>(work: &'a Work, item: &rednib_core::annotation::Item) -> Option<&'a Thread> {
+    let Link::Reply(id) = item.link.as_ref()? else {
+        return None;
+    };
+    work.discussion
+        .as_ref()?
+        .threads
+        .iter()
+        .find(|t| t.id == *id && !t.messages.is_empty())
+}
+
+fn message(text: &str) -> Paragraph<'static> {
+    Paragraph::new(description_lines(text).collect::<Vec<_>>()).wrap(Wrap { trim: false })
+}
 
 fn ink(group: usize) -> Color {
     [Color::Red, Color::Yellow, Color::Blue][group]
@@ -20,13 +36,23 @@ pub(super) fn height(g: &Groups, work: &Work, width: u16) -> u16 {
         .ordered()
         .map(|key| {
             let (_, item) = g.item(work, key);
-            Paragraph::new(description_lines(&item.text).take(7).collect::<Vec<_>>())
+            let lines = Paragraph::new(description_lines(&item.text).take(7).collect::<Vec<_>>())
                 .wrap(Wrap { trim: false })
                 .line_count(width.saturating_sub(4))
+                .clamp(3, 6);
+            let Some(t) = thread(work, item) else {
+                return lines;
+            };
+            t.messages
+                .iter()
+                .take(6)
+                .fold(lines + 1, |height, m| {
+                    height + 1 + message(&m.body).line_count(width.saturating_sub(4)).max(1)
+                })
+                .min(12)
         })
         .max()
-        .unwrap_or(1)
-        .clamp(3, 6);
+        .unwrap_or(3);
     (3 + lines) as u16 + u16::from(g.ordered().nth(1).is_some())
 }
 
@@ -126,7 +152,11 @@ pub(super) fn panel(
     tabs(frame, panel, hits, g);
     let [heading, body] =
         Layout::vertical([Length(u16::from(inner.height > 1)), Fill(1)]).areas(inner);
+    let linked = thread(work, item);
     let kind = match item.replacement {
+        _ if linked.is_some_and(|t| t.is_outdated) => "Outdated thread",
+        _ if linked.is_some_and(|t| t.is_resolved) => "Resolved thread",
+        _ if linked.is_some() => "Unresolved thread",
         Some(true) => "Included suggestion",
         Some(false) => "Excluded suggestion",
         None => item.destination.label(),
@@ -150,13 +180,40 @@ pub(super) fn panel(
         ]),
         theme == Theme::Ascii,
     );
-    let text = Paragraph::new(description_lines(&item.text).collect::<Vec<_>>())
-        .wrap(Wrap { trim: false });
-    let last = text
-        .line_count(body.width)
-        .saturating_sub(body.height.into())
-        .min(u16::MAX.into()) as u16;
-    frame.render_widget(text.scroll((g.scroll.min(last), 0)), body);
+    if let Some(t) = linked {
+        let status = if unfinished {
+            "Unfinished reply"
+        } else if g.published(work) {
+            "Published reply / local copy"
+        } else {
+            "Unpublished reply"
+        };
+        let messages = t
+            .messages
+            .iter()
+            .map(|m| {
+                let author = m.author.as_ref().map_or("deleted", |a| &a.login);
+                let label = format!(
+                    "@{author}  {}  {}",
+                    m.author_association,
+                    m.state.as_deref().unwrap_or("")
+                );
+                (label, Color::Green, message(&m.body))
+            })
+            .chain(std::iter::once((
+                status.to_owned(),
+                ink(group),
+                message(&item.text),
+            )));
+        conversation(frame, body, theme, g.scroll, messages);
+    } else {
+        let text = message(&item.text);
+        let last = text
+            .line_count(body.width)
+            .saturating_sub(body.height.into())
+            .min(u16::MAX.into()) as u16;
+        frame.render_widget(text.scroll((g.scroll.min(last), 0)), body);
+    }
     let actions = c.modal_actions();
     modal_hints(frame, bottom(panel), hits, &actions[..2]);
     if extra > 0 {
@@ -173,6 +230,83 @@ pub(super) fn panel(
             frame.render_widget(text, rect);
             hits.add(rect, Target::Shortcut(Command::Modal(KeyEvent::from(key))));
             x += rect.width;
+        }
+    }
+}
+
+fn conversation(
+    frame: &mut Frame,
+    body: Rect,
+    theme: Theme,
+    scroll: u16,
+    messages: impl Iterator<Item = (String, Color, Paragraph<'static>)>,
+) {
+    if body.is_empty() {
+        return;
+    }
+    let mut height = 0;
+    let rows = messages
+        .map(|(label, color, text)| {
+            let start = height;
+            height += 1 + text.line_count(body.width).max(1);
+            (start, height, label, color, text)
+        })
+        .collect::<Vec<_>>();
+    let first = usize::from(scroll).min(height.saturating_sub(body.height.into()));
+    let end = first + usize::from(body.height);
+    let ascii = theme == Theme::Ascii;
+    if height > usize::from(body.height) && body.width >= 38 {
+        let hint = if first == 0 {
+            " PgDn "
+        } else if end >= height {
+            " PgUp "
+        } else {
+            " PgUp/PgDn "
+        };
+        let width = hint.len() as u16;
+        frame.render_widget(
+            hint.fg(Color::Reset),
+            Rect::new(body.right() - width, body.bottom(), width, 1),
+        );
+    }
+    for (start, stop, label, color, text) in rows {
+        if stop <= first || start >= end {
+            continue;
+        }
+        if start >= first {
+            let y = body.y + (start - first) as u16;
+            let divider = Rect::new(body.x - 2, y, body.width + 4, 1);
+            let (left, bar, right) = if ascii {
+                ("+", "-", "+")
+            } else {
+                ("├", "─", "┤")
+            };
+            frame.render_widget(
+                format!(
+                    "{left}{}{right}",
+                    bar.repeat(usize::from(divider.width - 2))
+                )
+                .fg(color),
+                divider,
+            );
+            clipped(
+                frame,
+                Rect::new(body.x, y, body.width, 1),
+                Line::from(format!(" {} ", safe(label.trim())))
+                    .fg(color)
+                    .bold(),
+                ascii,
+            );
+        }
+        let top = first.max(start + 1);
+        if top < end {
+            let area = Rect::new(
+                body.x,
+                body.y + (top - first) as u16,
+                body.width,
+                (stop.min(end) - top) as u16,
+            );
+            frame.render_widget(text.scroll(((top - start - 1) as u16, 0)), area);
         }
     }
 }

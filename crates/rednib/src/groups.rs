@@ -119,6 +119,10 @@ impl Groups {
     fn selected(&self) -> (bool, usize) {
         self.rows[self.group][self.positions[self.group]]
     }
+    pub fn published(&self, w: &Work) -> bool {
+        let (unfinished, index) = self.selected();
+        !unfinished && w.published(index + 1)
+    }
     pub fn text(&self, w: &Work) -> String {
         let (draft, i) = self.selected();
         let item = if draft {
