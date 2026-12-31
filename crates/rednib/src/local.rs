@@ -37,6 +37,22 @@ impl Controls {
         v: &mut Review,
         action: &str,
     ) -> Result<String, String> {
+        if matches!(
+            action,
+            "review file" | "review next" | "review hunk" | "undo mark"
+        ) {
+            self.local_action(c, v, "start")?;
+            let label = self
+                .local
+                .active
+                .as_mut()
+                .unwrap()
+                .work
+                .progress
+                .mark(c, v, action)?;
+            self.local_action(c, v, "save")?;
+            return Ok(label);
+        }
         if action == "save" {
             let s = self.local.active.as_mut().ok_or("Start a review first")?;
             if c.tree_revision.is_none() {

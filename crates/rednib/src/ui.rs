@@ -357,15 +357,24 @@ fn review(
         );
         hits.add(tree, Target::List(Some(Pane::Files), first));
         for (pos, &i) in rows.iter().enumerate().skip(first).take(tree.height.into()) {
+            let progress = c
+                .local
+                .active
+                .as_ref()
+                .filter(|_| change.tree_revision.is_none())
+                .map_or("", |s| s.work.progress.label(&change.files[i]));
             row(
                 frame,
                 tree,
                 pos - first,
-                &if view.options.no_renames {
-                    change.files[i].path.clone()
-                } else {
-                    view.tree.label(change, i)
-                },
+                &format!(
+                    "{progress}{}",
+                    if view.options.no_renames {
+                        change.files[i].path.clone()
+                    } else {
+                        view.tree.label(change, i)
+                    }
+                ),
                 !c.overlay() && view.focus == Pane::Files && i == view.highlighted,
             );
         }

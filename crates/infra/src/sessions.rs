@@ -66,7 +66,10 @@ impl Journal {
         let id = if let Some(id) = existing {
             id
         } else {
-            let work = Work { view: view.clone() };
+            let work = Work {
+                view: view.clone(),
+                ..Default::default()
+            };
             tx.execute(
                 "INSERT INTO reviews(reviewer,repo,proposal,source,work) VALUES(?,?,?,?,?)",
                 params![
