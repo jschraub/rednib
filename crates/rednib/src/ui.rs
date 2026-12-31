@@ -18,6 +18,11 @@ fn safe(text: &str) -> String {
         .collect()
 }
 
+fn description_lines(text: &str) -> impl Iterator<Item = Line<'static>> + '_ {
+    text.lines()
+        .map(|line| Line::from(safe(&line.replace('\t', "    "))))
+}
+
 fn row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool) {
     if y >= usize::from(area.height) {
         return;
@@ -95,14 +100,14 @@ fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, c: &Controls
         hits.add(edge, Target::Divider(area, vertical));
         let block = rule(border, c.prefs.theme).padding(Padding::horizontal(1));
         let c = &app.changes[index];
-        let lines = vec![
+        let mut lines = vec![
             Line::from(format!("{}  #{}", safe(&c.project), c.id)).bold(),
             Line::from(safe(&c.status)).italic(),
             Line::default(),
-            Line::from(safe(&c.description)),
-            Line::default(),
-            Line::from(format!("+ {}", safe(&c.excerpt))),
         ];
+        lines.extend(description_lines(&c.description));
+        lines.push(Line::default());
+        lines.push(Line::from(format!("+ {}", safe(&c.excerpt))));
         frame.render_widget(
             Paragraph::new(lines)
                 .block(block)
@@ -149,17 +154,16 @@ fn review(
     let files = &change.files;
     let Some(file) = files.get(view.open) else {
         if files.is_empty() && !change.excerpt.is_empty() {
-            frame.render_widget(
-                Paragraph::new(format!(
-                    "{}\n{}\n{}\n\n{}\n\nDiff unavailable in this milestone",
-                    safe(&change.title),
-                    safe(&change.status),
-                    safe(&change.excerpt),
-                    safe(&change.description)
-                ))
-                .wrap(Wrap { trim: false }),
-                area,
-            );
+            let mut lines = vec![
+                Line::from(safe(&change.title)),
+                Line::from(safe(&change.status)),
+                Line::from(safe(&change.excerpt)),
+                Line::default(),
+            ];
+            lines.extend(description_lines(&change.description));
+            lines.push(Line::default());
+            lines.push(Line::from("Diff unavailable in this milestone"));
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
         } else {
             frame.render_widget("No changed files", area);
         }
@@ -520,6 +524,37 @@ mod tests {
         let _ = c.invoke(&mut app, Command::Zoom);
         assert_eq!(app.state, original);
         assert_eq!(screen(&app, 110, 24), wide);
+    }
+
+    #[test]
+    fn preview_and_details_preserve_description_layout() {
+        let mut app = App::load(&Demo);
+        app.changes[0].files.clear();
+        app.changes[0].description =
+            "## Summary\r\n\r\n\tqueue → rows\n## Evidence\n\x1b[2J".into();
+        let preview = screen(&app, 120, 30);
+        let _ = app.dispatch(Action::Open);
+        for text in [preview, screen(&app, 120, 30)] {
+            let cells: Vec<_> = text.chars().collect();
+            let lines: Vec<String> = cells.chunks(120).map(|row| row.iter().collect()).collect();
+            let start = lines
+                .iter()
+                .position(|line| line.contains("## Summary"))
+                .unwrap();
+            let column = lines[start]
+                .split_once("## Summary")
+                .unwrap()
+                .0
+                .chars()
+                .count();
+            for (offset, expected) in ["## Summary", "", "    queue → rows", "## Evidence", "�[2J"]
+                .iter()
+                .enumerate()
+            {
+                let line: String = lines[start + offset].chars().skip(column).collect();
+                assert_eq!(line.trim_end(), *expected);
+            }
+        }
     }
 
     #[test]
