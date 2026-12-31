@@ -45,6 +45,119 @@ pub struct Binding {
 }
 
 impl Binding {
+    pub fn category(&self) -> &'static str {
+        use Command::*;
+        match self.command {
+            Task(t) => t.category(),
+            Modal(_) => "Editing",
+            TogglePin | Refresh | Review(Action::TogglePreview) => "Inbox",
+            Find | FindChange | FindRepo | Next | Previous => "Search",
+            Fold | Split => "Diff",
+            Explore("threads") => "Discussions",
+            Explore("submit" | "mark all and submit") => "Submission",
+            Explore(
+                "comment" | "comment change" | "note" | "instruction" | "suggest" | "items"
+                | "draft",
+            ) => "Annotations",
+            Explore(
+                "repo status" | "repo verify" | "worktree list" | "offline" | "storage status"
+                | "tree before" | "tree after",
+            ) => "Repository",
+            Explore(
+                "context" | "function" | "expand all" | "reveal all" | "wrap" | "inspect" | "link"
+                | "reading" | "full before" | "full after",
+            ) => "Diff",
+            Explore(_) | Details => "Review",
+            Review(Action::Quit) | Palette | Help | Reload | Inspect | Queue | Mouse => "General",
+            Review(_) | LeftPane => "Navigation",
+            Footer | Zoom | Collapse | Grow | Shrink | Theme | Reset => "Layout",
+        }
+    }
+    pub fn description(&self) -> &'static str {
+        use Command::*;
+        match self.command {
+            Task(task) => task.description(),
+            Find => "Search the current file.",
+            FindChange => "Search across changed files.",
+            FindRepo => "Search the cached repository at the pinned revision.",
+            Next => "Jump to the next search result.",
+            Previous => "Jump to the previous search result.",
+            Split => "Switch between unified and side-by-side diffs.",
+            Fold => "Hide or reveal the current hunk.",
+            LeftPane => "Move focus to the pane on the left.",
+            Details => "Inspect the change description, revisions and diff coverage.",
+            Review(Action::Open) => "Open the selected item.",
+            Review(Action::TogglePreview) => "Show or hide details for the selected pull request.",
+            Review(Action::Back) => "Return to the previous view.",
+            Review(Action::Up) => "Select the previous row.",
+            Review(Action::Down) => "Select the next row.",
+            Review(Action::Left) => "Focus the file list.",
+            Review(Action::Right) => "Focus the diff.",
+            Review(Action::Quit) => "Close RedNib and restore the terminal.",
+            Palette => "Search available actions by name or shortcut.",
+            Help => "Look up keyboard shortcuts for this view.",
+            Reload => "Read configuration and keyboard bindings again.",
+            Inspect => "Inspect the active settings and where they came from.",
+            Queue => "Enter a command directly.",
+            TogglePin => "Pin or unpin only the highlighted pull request.",
+            Refresh => "Check GitHub for updates.",
+            Mouse => "Switch between app controls and terminal text selection.",
+            Footer => "Show or hide keyboard hints.",
+            Zoom => "Expand the focused pane or restore the previous layout.",
+            Collapse => "Hide or restore the secondary pane.",
+            Grow => "Increase the primary pane width.",
+            Shrink => "Decrease the primary pane width.",
+            Theme => "Cycle through terminal color themes.",
+            Reset => "Restore default pane sizes and visibility.",
+            Explore("submit") => "Preview feedback and choose a verdict before publishing.",
+            Explore("threads") => "Read comments, replies and review summaries from GitHub.",
+            Explore("comment") => "Draft public feedback locally on the selected lines.",
+            Explore("note") => "Keep a private note on the selected lines.",
+            Explore("instruction") => "Save a question for a future assisted review.",
+            Explore("suggest") => "Edit a proposed replacement for the selected code.",
+            Explore("full before" | "full after") => {
+                "Read the entire file at the selected revision."
+            }
+            Explore("tree before" | "tree after") => "Browse all files at the pinned revision.",
+            Explore("context") => "Show source lines around the selection.",
+            Explore("function") => "Expand the surrounding function when available.",
+            Explore("forward") => "Return to the next saved source position.",
+            Explore("revisions") => "Check whether the target or head changed on GitHub.",
+            Explore("delta") => "Inspect changes since the pinned revision.",
+            Explore("items") => "Browse drafts, private notes and saved instructions.",
+            Explore("takeover") => "Transfer editing rights from another terminal.",
+            Explore("mark all and submit") => {
+                "Mark files reviewed and open the submission preview."
+            }
+            Explore("review file") => "Record local progress for the current file.",
+            Explore("review hunk") => "Record local progress for the current hunk.",
+            Explore("review next") => "Mark this file reviewed and open the next file.",
+            Explore("undo mark") => "Restore the previous review progress.",
+            Explore("start") => "Save this comparison as a local review session.",
+            Explore("pause") => "Save the review and return to the inbox.",
+            Explore("draft") => "Continue writing an unfinished draft.",
+            Explore("reading") => "Show or hide annotations in the diff.",
+            Explore("wrap") => "Wrap long lines to the pane width.",
+            Explore("link") => "Show the GitHub URL for the selection.",
+            Explore("offline") => "Check which review data is available offline.",
+            Explore("tab next" | "tab previous" | "tabs" | "tab first" | "tab last") => {
+                "Navigate or organize unfinished local reviews."
+            }
+            Explore(_) => "Inspect the current review and its pinned source.",
+            Modal(_) => match self.label {
+                "Save" | "Retry" => "Save the draft locally.",
+                "External editor" => "Continue editing in the configured editor.",
+                "Preview" => "Render Markdown without changing the draft.",
+                "Destination" => "Switch between a comment, private note and instruction.",
+                "Include" => "Approve this replacement for inclusion in the review.",
+                "Exclude" => "Keep the replacement local.",
+                "Keep" => "Close the editor and keep unfinished text.",
+                "Undo" => "Revert the last edit.",
+                "Redo" => "Reapply the last undone edit.",
+                _ => "Apply to the current selection.",
+            },
+        }
+    }
     pub fn disabled(&self, app: &App, controls: &Controls) -> Option<&'static str> {
         use Action::*;
         let pane = app.state.review.as_ref().map(|v| v.focus);
@@ -381,6 +494,7 @@ pub fn key_name(key: KeyEvent) -> Option<String> {
 #[derive(Default)]
 pub struct Dialog {
     actions: Vec<Binding>,
+    pub category: Option<&'static str>,
     pub help: bool,
     pub query: String,
     pub selected: usize,
@@ -636,10 +750,30 @@ impl Controls {
             .expect("registered command")
     }
 
+    pub fn cycle_category(&mut self, app: &App, backwards: bool) {
+        let Some(dialog) = self.dialog.as_mut() else {
+            return;
+        };
+        let current = dialog.category.take();
+        let mut categories = vec![None];
+        for binding in self.results(app) {
+            let category = Some(binding.category());
+            if !categories.contains(&category) {
+                categories.push(category)
+            }
+        }
+        let index = categories.iter().position(|c| *c == current).unwrap_or(0);
+        let step = if backwards { categories.len() - 1 } else { 1 };
+        let dialog = self.dialog.as_mut().unwrap();
+        dialog.category = categories[(index + step) % categories.len()];
+        dialog.selected = 0;
+    }
+
     pub fn results(&self, app: &App) -> Vec<&Binding> {
         let Some(dialog) = &self.dialog else {
             return vec![];
         };
+        let query = dialog.query.trim().to_lowercase();
         let mut matches: Vec<_> = self
             .available(app)
             .iter()
@@ -654,19 +788,53 @@ impl Controls {
                         _ => return false,
                     }
                 }
-                fuzzy(
-                    &dialog.query,
-                    &format!("{} {} {}", b.label, b.aliases, b.keys.join(" ")),
+                if dialog.category.is_some_and(|cat| cat != b.category()) {
+                    return false;
+                }
+                if query.is_empty() {
+                    return true;
+                }
+                let text = format!(
+                    "{} {} {} {} {}",
+                    b.label,
+                    b.aliases,
+                    b.keys.join(" "),
+                    b.category(),
+                    b.description()
                 )
+                .to_lowercase();
+                query
+                    .split_whitespace()
+                    .all(|word| text.contains(word) || fuzzy(word, b.label))
             })
             .collect();
-        let query = dialog.query.to_lowercase();
+        let preferred = if self.board.visible {
+            if self.board.preview {
+                "Submission"
+            } else {
+                "Discussions"
+            }
+        } else if app.state.review.is_some() {
+            "Search"
+        } else {
+            "Inbox"
+        };
         matches.sort_by_cached_key(|b| {
+            let category = b.category();
+            let label = b.label.to_lowercase();
             (
-                !b.label.eq_ignore_ascii_case(&dialog.query),
+                label != query,
                 b.disabled(app, self).is_some(),
-                !b.label.to_lowercase().starts_with(&query),
-                !matches!(b.command, Command::Task(task) if task.preferred(self)),
+                !(query.len() > 1 && b.keys.iter().any(|key| key.eq_ignore_ascii_case(&query))),
+                !label.starts_with(&query),
+                !query.split_whitespace().all(|word| label.contains(word)),
+                if !query.is_empty() && fuzzy(&query, &label) {
+                    label.len()
+                } else {
+                    usize::MAX
+                },
+                category != preferred,
+                category,
             )
         });
         matches
@@ -883,6 +1051,14 @@ impl Controls {
                 .map(|b| b.command);
             let dialog = self.dialog.as_mut().unwrap();
             match key.code {
+                KeyCode::Tab | KeyCode::BackTab => self.cycle_category(
+                    app,
+                    key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT),
+                ),
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    dialog.query.clear();
+                    dialog.selected = 0;
+                }
                 KeyCode::Esc => self.dialog = None,
                 KeyCode::Enter => {
                     if let Some(command) = choice {
@@ -1051,6 +1227,32 @@ mod tests {
             press(&mut c, &mut app, key);
         }
         assert_eq!(c.submitted.as_deref(), Some("change x"));
+    }
+
+    #[test]
+    fn search_filters_by_category_description_and_shortcut() {
+        use KeyCode::*;
+        let mut app = App::load(&Demo);
+        let mut c = Controls::default();
+        press(&mut c, &mut app, Enter);
+        let _ = c.invoke(&mut app, Command::Palette);
+        press(&mut c, &mut app, Tab);
+        assert_eq!(c.dialog.as_ref().unwrap().category, Some("Search"));
+        assert!(c.results(&app).iter().all(|b| b.category() == "Search"));
+        for ch in "pinned repository".chars() {
+            press(&mut c, &mut app, Char(ch));
+        }
+        assert_eq!(c.results(&app)[0].command, Command::FindRepo);
+        press(&mut c, &mut app, BackTab);
+        assert_eq!(c.dialog.as_ref().unwrap().category, None);
+        assert_eq!(c.dialog.as_ref().unwrap().query, "pinned repository");
+        let _ = c.key(&mut app, KeyEvent::new(Char('u'), KeyModifiers::CONTROL));
+        assert!(c.dialog.as_ref().unwrap().query.is_empty());
+        for ch in "ctrl+alt+f".chars() {
+            press(&mut c, &mut app, Char(ch));
+        }
+        assert_eq!(c.results(&app)[0].command, Command::FindChange);
+        assert!(c.submitted.is_none());
     }
 
     #[test]

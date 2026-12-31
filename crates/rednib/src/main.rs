@@ -387,7 +387,12 @@ fn run(
                     {
                         let _ = controls.key(&mut app, key);
                     }
-                    Event::Paste(_) if controls.dialog.is_some() => (),
+                    Event::Paste(text) if let Some(dialog) = &mut controls.dialog => {
+                        dialog
+                            .query
+                            .push_str(&text.split_whitespace().collect::<Vec<_>>().join(" "));
+                        dialog.selected = 0;
+                    }
                     Event::Paste(text) if controls.argument.is_some() => {
                         if let Some(query) = &mut controls.prompt {
                             query.extend(text.chars().filter(|ch| !ch.is_control()));

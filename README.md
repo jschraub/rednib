@@ -10,7 +10,9 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` or `b` to return from pull request details to the inbox, then again to choose another repository. On an unconfigured launch, open **Commands** with Ctrl+P and choose **Connect GitHub account**. No Git checkout of the reviewed repository is needed.
 
-Press **Ctrl+P** or click **Commands** to find an action by name. For example, choose **Filter inbox** and enter the search text, or choose **Snooze** and enter the number of minutes. Esc cancels. The palette also works inside GitHub discussions and the submission preview. The `:` forms below remain available as shortcuts.
+Press **Ctrl+P** or click **Commands**. Type words in any order to search names, descriptions, categories and shortcuts. Use **Tab** and **Shift+Tab** to cycle through matching categories, or click the category beside the search field. **Ctrl+U** clears the search. **Esc** cancels.
+
+Choose **Filter inbox** and enter the search text, or choose **Snooze** and enter the number of minutes. The palette also works inside GitHub discussions and the submission preview. The `:` forms below remain available as shortcuts.
 
 In pull request details, use Up/Down, the wheel or a click to move the highlighted row. Files and Code shortcuts apply only to a diff. In the inbox, scroll over the preview to read more without changing the selected pull request. Back clears the active filter before leaving a view. From Mine, History or Hidden, Back returns to the inbox and restores the previous selection when it still exists.
 

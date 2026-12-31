@@ -28,6 +28,67 @@ pub struct Task {
 }
 
 impl Task {
+    pub fn description(self) -> &'static str {
+        match self.action {
+            "connect" => "Use an existing GitHub sign-in.",
+            "mark" => "Add or remove this row from the bulk selection.",
+            "pin" => "Keep marked pull requests at the top of the priority list.",
+            "unpin" => "Return marked pull requests to their normal priority.",
+            "seen" => "Clear the new activity indicator without marking a review complete.",
+            "follow" => "Keep this pull request in the local inbox.",
+            "unfollow" => "Stop tracking this pull request manually.",
+            "snooze" => "Hide selected items for a number of minutes.",
+            "commit" if self.scope == Scope::Inbox => "Hide until a new commit arrives.",
+            "ready" => "Hide the draft until it is ready for review.",
+            "passing" => "Hide until the required checks pass.",
+            "request" => "Hide until another direct review request.",
+            "update" if self.scope == Scope::Inbox => "Hide until the pull request changes.",
+            "dismiss" => "Hide the selection until you restore it.",
+            "restore" => "Return selected items to the inbox.",
+            "hidden" => "Switch between visible and hidden pull requests.",
+            "inbox" => "Return to your review queue.",
+            "mine" => "Show changes you authored.",
+            "history" => "Browse closed and merged changes.",
+            "filter" if self.input == Input::Run => "Show the entire current view.",
+            "filter" => "Narrow the current view by text or filters.",
+            "save" if self.scope == Scope::Inbox => {
+                "Name and save the current filters and sorting."
+            }
+            "view" => "Load a named set of filters and sorting options.",
+            "columns" => "Switch between compact and detailed rows.",
+            "group" if self.scope == Scope::Inbox => {
+                "Keep pull requests from the same repository together."
+            }
+            "approve" | "comment-only" | "changes" => {
+                "Set the verdict in the preview without publishing."
+            }
+            "summary" => "Change the public text at the top of the review.",
+            "exclude" => "Leave this draft out of the submission.",
+            "include" => "Add an eligible draft back to the submission.",
+            "reply" => "Write a local reply to a numbered thread.",
+            "receipts" => "Inspect confirmed and interrupted GitHub actions.",
+            "pending" => "Check for drafts already staged on GitHub.",
+            "retry" => "Review duplicate risk before allowing another attempt.",
+            "edit" => "Open a saved annotation in the editor.",
+            "post" | "reply-now" | "reply-resolve" | "resolve" | "reopen" | "revise" | "delete"
+            | "withdraw" => "Preview the GitHub action before confirming it.",
+            _ => match self.input {
+                Input::Confirm(warning) => warning,
+                Input::Value(hint) => hint,
+                Input::Pair(first, _) => first,
+                _ if self.action.starts_with("sort ") => {
+                    "Change the order of the current inbox view."
+                }
+                _ if self.action.starts_with("after ") => {
+                    "Set what happens after successful submission."
+                }
+                _ if self.scope == Scope::Submission => {
+                    "Update the review preview without publishing."
+                }
+                _ => "Apply to the current review.",
+            },
+        }
+    }
     pub fn disabled(self, app: &App, c: &Controls) -> Option<&'static str> {
         let board = c.board.visible;
         match self.scope {
@@ -61,15 +122,47 @@ impl Task {
             Scope::Discussion | Scope::Submission | Scope::Feedback
         )
     }
-    pub fn preferred(self, c: &Controls) -> bool {
-        if c.board.visible {
-            return if c.board.preview {
-                self.scope == Scope::Submission
-            } else {
-                self.scope == Scope::Discussion
-            };
+    pub fn category(self) -> &'static str {
+        match self.scope {
+            Scope::Inbox
+                if self.action.starts_with("sort ")
+                    || matches!(
+                        self.action,
+                        "filter"
+                            | "view"
+                            | "save"
+                            | "group"
+                            | "columns"
+                            | "history"
+                            | "mine"
+                            | "hidden"
+                            | "inbox"
+                    ) =>
+            {
+                "Views"
+            }
+            Scope::Inbox => "Inbox",
+            Scope::Submission => "Submission",
+            Scope::Discussion => "Discussions",
+            Scope::Feedback if matches!(self.action, "pending" | "unresolved") => "Discussions",
+            Scope::Feedback
+                if matches!(
+                    self.action,
+                    "receipts" | "retry" | "post" | "reply-now" | "reply-resolve"
+                ) =>
+            {
+                "Submission"
+            }
+            Scope::Feedback => "Annotations",
+            Scope::Review => match self.action.split_whitespace().next().unwrap_or_default() {
+                "worktree" | "repo" | "offline" | "storage" => "Repository",
+                "comment" | "note" | "instruction" | "covered" | "draft" | "copy" | "convert"
+                | "relocate" => "Annotations",
+                "files" | "directory" | "group" | "context" | "fold" | "continuous" | "words"
+                | "renames" | "whitespace" | "trailing" | "blank" | "remember" => "Diff",
+                _ => "Review",
+            },
         }
-        self.scope == Scope::Inbox && (c.connected_inbox != (self.action == "connect"))
     }
 
     pub fn start(self, c: &mut Controls) {
