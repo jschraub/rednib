@@ -174,6 +174,7 @@ impl Reader {
 }
 
 pub struct Controls {
+    pub explorer: crate::explore::Explorer,
     pub diff: rednib_core::presentation::Options,
     pub preview_id: Option<u64>,
     pub preview_offset: u16,
@@ -203,6 +204,7 @@ pub struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
+            explorer: Default::default(),
             diff: Default::default(),
             preview_id: None,
             preview_offset: 0,
@@ -367,6 +369,19 @@ impl Controls {
             }
             Command::Review(Action::Back) if app.state.review.is_none() => {
                 self.submitted = self.inbox_back.map(str::to_owned);
+            }
+            Command::Review(Action::Back) if self.explorer.back(app) => {
+                self.notice = "Returned to pinned view".into()
+            }
+            Command::Review(Action::Open) if app.state.review.is_some() => {
+                if let Some(i) = app.state.index(&app.changes)
+                    && let Some(v) = &app.state.review
+                    && let Some(note) = self.explorer.open(&app.changes[i], v)
+                {
+                    self.notice = note;
+                } else {
+                    return app.dispatch(Action::Open);
+                }
             }
             Command::Review(action) => return app.dispatch(action),
             Command::Palette | Command::Help => {

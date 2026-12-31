@@ -39,6 +39,9 @@ impl Tree {
     }
     pub fn label(&self, change: &Change, i: usize) -> String {
         let path = &change.files[i].path;
+        if change.tree_revision.is_some() {
+            return path.clone();
+        }
         if self.collapsed.contains(parent(path)) {
             return format!("[+] {}/", parent(path));
         }

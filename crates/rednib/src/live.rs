@@ -785,6 +785,14 @@ impl Live {
             && let Some(p) = self.pulls.iter().find(|p| Some(p.id) == app.state.selected)
         {
             self.opened = Some(p.id);
+            if let Some(uid) = self.source.uid {
+                c.explorer.access = Some(crate::explore::Access {
+                    login: self.source.login.clone(),
+                    uid,
+                    credential: self.source.credential.clone(),
+                    repo: p.repo.clone(),
+                });
+            }
             if !p.target_revision.is_empty() {
                 self.comparison = Some(ComparisonRequest::start(&self.source, p.clone()));
                 c.notice = "Loading pinned diff / Esc Back".into();
