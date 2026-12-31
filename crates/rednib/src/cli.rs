@@ -63,12 +63,18 @@ impl Options {
                 .collect::<Vec<_>>()
                 .as_slice()
             {
-                ["doctor"] => println!("{}", backup::doctor(&db)?),
+                ["doctor"] => {
+                    let _guard = rednib_infra::storage::guard(&dir, false)?;
+                    backup::ready(&dir)?;
+                    println!("{}", backup::doctor(&db)?)
+                }
                 ["backup", path] => {
                     let _guard = rednib_infra::storage::guard(&dir, false)?;
+                    backup::ready(&dir)?;
                     backup::backup(&db, std::path::Path::new(path))?;
                     println!("Verified backup")
                 }
+                ["recover-restore", "--confirm"] => println!("{}", backup::recover_restore(&dir)?),
                 ["restore", path, "--confirm"] => println!(
                     "Restored. Original retained at {}",
                     backup::restore(&dir, std::path::Path::new(path))?.display()
@@ -199,7 +205,6 @@ impl Options {
                 .ok_or(io::Error::other("Missing state directory"))?;
             let id = rednib_infra::workspaces::storage(&root, &self.file, &resolved)?;
             let mut db = crate::local::journal(&id)?;
-            let _guard = rednib_infra::storage::guard(&root.join(&id), false)?;
             if self.args[0] == "export" {
                 use rednib_infra::export;
                 let session = db.load(self.args.get(1).and_then(|v| v.parse().ok()).ok_or(

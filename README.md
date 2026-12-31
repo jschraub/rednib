@@ -68,7 +68,9 @@ rednib storage purge --workspace default --repo org/ui --dry-run
 
 Export includes public drafts and included suggestions. `--notes`, `--instructions` and `--excerpts` add sensitive material independently. `--format text` produces plain text. `--format diff` requires `--excerpts`. A workspace can set `restrict_export = true` to block these additions. Backups contain the entire review database, including private work. Store them accordingly.
 
-Close active reviews before maintenance. Cleanup preserves pinned caches and modified worktrees. Purge permanently deletes scoped local data when repeated with `--yes` in place of `--dry-run`. `--all` includes removed workspaces. Modified managed worktrees require separate `--discard-modified` approval. Keep backups outside the managed storage directory.
+Close active reviews before maintenance. Cleanup preserves pinned caches and modified worktrees. Purge permanently deletes scoped local data when repeated with `--yes` in place of `--dry-run`. Workspace and global purge include managed recovery copies. Repository purge stops if a recovery database could contain unrelated work. `--all` includes removed workspaces. Modified managed worktrees require separate `--discard-modified` approval. Keep backups outside the managed storage directory.
+
+After an interrupted database restore, run `rednib database recover-restore --confirm`. RedNib rolls back a partial file move or validates the installed database and retains the original. Normal review writes stay blocked until recovery completes.
 
 ### Keep a local copy
 
