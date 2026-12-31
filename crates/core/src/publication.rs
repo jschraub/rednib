@@ -524,7 +524,7 @@ impl Preview {
                 s.source
                     .files
                     .iter()
-                    .filter(|f| s.work.progress.label(f) != "[x] ")
+                    .filter(|f| s.work.progress.status(f) != crate::session::FileProgress::Reviewed)
                     .count()
             );
         } else {
