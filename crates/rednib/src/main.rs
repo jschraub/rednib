@@ -4,6 +4,7 @@ use crossterm::{
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
+mod mouse;
 mod ui;
 use ratatui::{Terminal, backend::CrosstermBackend};
 use rednib_app::App;
@@ -28,7 +29,12 @@ struct Screen;
 
 impl Drop for Screen {
     fn drop(&mut self) {
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+        let _ = execute!(
+            io::stdout(),
+            event::DisableMouseCapture,
+            LeaveAlternateScreen,
+            Show
+        );
         let _ = terminal::disable_raw_mode();
     }
 }
@@ -48,8 +54,19 @@ fn main() -> io::Result<()> {
     let _screen = Screen;
     execute!(io::stdout(), EnterAlternateScreen)?;
     let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    let mut pointer = mouse::Pointer::default();
+    let mut captured = false;
     loop {
-        term.draw(|frame| ui::draw(frame, &app, &controls))?;
+        if controls.mouse != captured {
+            if controls.mouse {
+                execute!(io::stdout(), event::EnableMouseCapture)?;
+            } else {
+                execute!(io::stdout(), event::DisableMouseCapture)?;
+            }
+            captured = controls.mouse;
+        }
+        let mut hits = mouse::Hits::default();
+        term.draw(|frame| ui::draw(frame, &app, &controls, &mut hits))?;
         while !event::poll(Duration::from_millis(50))? {
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
@@ -58,11 +75,23 @@ fn main() -> io::Result<()> {
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
-        if let Event::Key(key) = event::read()?
-            && key.kind != KeyEventKind::Release
-            && controls.key(&mut app, key).is_break()
-        {
-            return Ok(());
+        match event::read()? {
+            Event::Mouse(event) if captured => {
+                if pointer
+                    .handle(event, &hits, &mut controls, &mut app)
+                    .is_break()
+                {
+                    return Ok(());
+                }
+            }
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                pointer = mouse::Pointer::default();
+                if controls.key(&mut app, key).is_break() {
+                    return Ok(());
+                }
+            }
+            Event::Resize(..) => pointer = mouse::Pointer::default(),
+            _ => (),
         }
     }
 }
