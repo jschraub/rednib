@@ -249,6 +249,15 @@ impl Preview {
         let mut plan = Self::default();
         let w = &s.work;
         let selection = &w.selection;
+        if w.records.iter().any(|r| {
+            matches!(
+                r.outcome,
+                Outcome::InFlight | Outcome::Uncertain | Outcome::Staged(_)
+            )
+        }) {
+            plan.problems
+                .push("Verification required / :receipts".into())
+        }
         let Some(diff) = s.source.comparison.as_ref() else {
             plan.problems.push("No hosted comparison".into());
             return plan;
@@ -277,7 +286,10 @@ impl Preview {
         let mut items = vec![];
         for (i, item) in w.items.iter().enumerate() {
             let n = i + 1;
-            if item.destination != Destination::Comment
+            if w.records
+                .iter()
+                .any(|r| matches!(r.outcome, Outcome::Published(_)) && r.action.items.contains(&n))
+                || item.destination != Destination::Comment
                 || item.replacement == Some(false)
                 || matches!(
                     item.placement,
@@ -389,6 +401,53 @@ impl Preview {
             out += &a.describe()
         }
         out + "\n:edit N / :exclude N / :include N / :general N / :fallback N"
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    Prepared,
+    InFlight,
+    Staged(String),
+    Published(String),
+    Failed(String),
+    Uncertain,
+    Cancelled,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    pub action: Action,
+    pub outcome: Outcome,
+    pub started: i64,
+    pub head: String,
+    pub reviewer: u64,
+    pub node: String,
+}
+impl Verdict {
+    pub fn state(&self) -> &'static str {
+        match self {
+            Self::Approve => "APPROVED",
+            Self::Comment => "COMMENTED",
+            Self::Changes => "CHANGES_REQUESTED",
+        }
+    }
+}
+impl Preview {
+    pub fn confirm(&self, s: &Session, d: &Discussion) -> Result<Vec<Record>, &'static str> {
+        if !self.problems.is_empty() || self.actions.is_empty() || Self::build(s, d) != *self {
+            return Err("Selection changed or blocked / inspect preview");
+        }
+        Ok(self
+            .actions
+            .iter()
+            .map(|action| Record {
+                action: action.clone(),
+                outcome: Outcome::Prepared,
+                started: 0,
+                head: d.head.clone(),
+                reviewer: d.reviewer,
+                node: d.node.clone(),
+            })
+            .collect())
     }
 }
 #[cfg(test)]

@@ -333,6 +333,8 @@ fn run(
             let mut event = event::read()?;
             loop {
                 match event {
+                    Event::Key(key) if controls.sending() => controls.board_key(key.code),
+                    _ if controls.sending() => (),
                     Event::Key(key)
                         if controls.board.visible
                             && controls.prompt.is_none()

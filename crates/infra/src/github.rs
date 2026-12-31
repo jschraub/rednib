@@ -276,6 +276,7 @@ impl Github {
         }
         let client = Client::builder()
             .user_agent("rednib")
+            .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(15))
             .redirect(Policy::none())
             .build()
@@ -891,3 +892,4 @@ mod tests {
     }
 }
 mod discussions;
+mod publish;
