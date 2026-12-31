@@ -290,15 +290,16 @@ def cached_inbox(binary, home):
         headers[fd] = bytearray(data)
         os.write(fd, b"\x1b")
         receive(fd, b"Cannot list")
-        assert "Pinned" in header(headers[fd], target=3)
-        row = header(headers[fd], target=4)
+        assert not header(headers[fd], target=3)[:60].strip()
+        assert "Pinned" in header(headers[fd], target=4)
+        row = header(headers[fd], target=5)
         assert 0 < row.find("org/ui") < row.find("📌"), row
         palette_action(fd, b"unpin repository")
-        assert "org" in header(headers[fd],target=3)
-        assert "ui" in header(headers[fd],target=4) and "org/ui" not in header(headers[fd],target=4)[:60]
+        assert "org" in header(headers[fd],target=4)
+        assert "ui" in header(headers[fd],target=5) and "org/ui" not in header(headers[fd],target=5)[:60]
         assert "📌".encode() in step(fd, b"P")
         palette_action(fd, b"hide icons")
-        assert "Pin" in header(headers[fd], target=4)
+        assert "Pin" in header(headers[fd], target=5)
         del headers[fd]
         os.write(fd, b"q")
     with session(args, home) as (fd, _, data):

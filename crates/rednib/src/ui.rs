@@ -289,6 +289,7 @@ fn repository_list(
         r.project.split_once('/').map_or("", |p| p.0)
     }
     enum Row<'a> {
+        Space,
         Heading(&'a str, usize),
         Repository(usize),
     }
@@ -303,7 +304,7 @@ fn repository_list(
         for offset in 0..group.len() {
             let i = start + offset;
             // Keep each heading with a repository. Repeat it on continuation pages.
-            let needed = if offset == 0 && height > 1 { 2 } else { 1 };
+            let needed = if offset == 0 { height.min(3) } else { 1 };
             if page_rows.len() + needed > height {
                 if i > index {
                     break 'groups;
@@ -311,6 +312,9 @@ fn repository_list(
                 page_rows.clear();
             }
             if height > 1 && (offset == 0 || page_rows.is_empty()) {
+                if height >= 3 {
+                    page_rows.push(Row::Space);
+                }
                 page_rows.push(Row::Heading(label, group.len()));
             }
             page_rows.push(Row::Repository(i));
@@ -320,6 +324,7 @@ fn repository_list(
     for (y, row) in page_rows.into_iter().enumerate() {
         let area = Rect::new(list.x, list.y + y as u16, list.width, 1);
         match row {
+            Row::Space => (),
             Row::Repository(i) => {
                 let repo = &app.changes[i];
                 let name = if repo.pinned || height == 1 {
@@ -2147,7 +2152,7 @@ mod tests {
         app.state.preview_hidden = true;
         let mut c = Controls::default();
         c.inbox_label = "Repositories";
-        let mut term = Terminal::new(TestBackend::new(50, 10)).unwrap();
+        let mut term = Terminal::new(TestBackend::new(50, 11)).unwrap();
         let mut hits = Hits::default();
         term.draw(|f| {
             inbox(f, &app, f.area(), &mut hits, &mut c);
@@ -2155,25 +2160,28 @@ mod tests {
         .unwrap();
         let buf = term.backend().buffer();
         let line = |y: u16| (0..50).map(|x| buf[(x, y)].symbol()).collect::<String>();
-        assert!(line(0).starts_with("  Pinned  1"));
-        assert!(line(1).contains("studio/site") && line(1).contains("📌"));
-        assert!(line(2).starts_with("  lab  3"));
-        assert_eq!(line(3).trim(), "api");
-        assert!(line(6).starts_with("  team  1"));
+        for y in [0, 3, 8] {
+            assert!(line(y).trim().is_empty());
+        }
+        assert!(line(1).starts_with("  Pinned  1"));
+        assert!(line(2).contains("studio/site") && line(2).contains("📌"));
+        assert!(line(4).starts_with("  lab  3"));
+        assert_eq!(line(5).trim(), "api");
+        assert!(line(9).starts_with("  team  1"));
         c.prefs.theme = Theme::Ascii;
         term.draw(|f| {
             inbox(f, &app, f.area(), &mut hits, &mut c);
         })
         .unwrap();
         let buf = term.backend().buffer();
-        assert_eq!(buf[(16, 0)].symbol(), "-");
+        assert_eq!(buf[(16, 1)].symbol(), "-");
         assert_eq!(
-            (46..49).map(|x| buf[(x, 1)].symbol()).collect::<String>(),
+            (46..49).map(|x| buf[(x, 2)].symbol()).collect::<String>(),
             "Pin"
         );
         c.prefs.theme = Theme::Dark;
         let mut pointer = crate::mouse::Pointer::default();
-        for (row, expected) in [(2, 0), (4, 2), (7, 4)] {
+        for (row, expected) in [(3, 0), (4, 0), (6, 2), (10, 4)] {
             let event = MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column: 5,
