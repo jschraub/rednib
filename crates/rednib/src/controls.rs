@@ -154,6 +154,7 @@ pub fn bindings() -> Vec<Binding> {
         ),
         (Explore("function"), "Enclosing function", "context", ""),
         (Explore("forward"), "Forward", "history", ""),
+        (Explore("suggest"), "Propose replacement", "suggestion", "S"),
         (Explore("items"), "All annotations", "local items", ""),
         (
             Explore("reading"),

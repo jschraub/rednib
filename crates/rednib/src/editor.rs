@@ -46,6 +46,9 @@ impl Editor {
         self.cursor += text.len()
     }
     fn checkpoint(&mut self) {
+        if self.item.replacement.is_some() {
+            self.item.replacement = Some(false)
+        }
         self.redo.clear();
         self.undo.push((self.item.text.clone(), self.cursor));
         if self.undo.len() > 100
@@ -62,6 +65,9 @@ impl Editor {
             (&mut self.undo, &mut self.redo)
         };
         if let Some((text, cursor)) = from.pop() {
+            if self.item.replacement.is_some() {
+                self.item.replacement = Some(false)
+            }
             to.push((std::mem::replace(&mut self.item.text, text), self.cursor));
             self.cursor = cursor;
             self.selection = None;
@@ -71,6 +77,9 @@ impl Editor {
     pub fn display(&self) -> String {
         let mut text = self.item.text.clone();
         if self.preview {
+            if self.item.replacement.is_some() {
+                return self.item.preview();
+            }
             return text;
         }
         if let Some(a) = self.selection {
@@ -128,6 +137,19 @@ impl Controls {
             return;
         }
         if e.preview {
+            if key.code == Key::Char('a')
+                && let Some(approved) = &mut e.item.replacement
+            {
+                *approved = !*approved;
+                e.dirty = Some(std::time::Instant::now());
+                self.notice = if *approved {
+                    "Included locally / F2 then Ctrl+S to save"
+                } else {
+                    "Replacement excluded"
+                }
+                .into();
+                return;
+            }
             if key.code == Key::Esc {
                 e.preview = false
             }
@@ -246,12 +268,12 @@ impl Controls {
                     Err(_) => self.notice = "Rescue failed / text retained".into(),
                 }
             }
-            Key::Tab => {
+            Key::Tab if e.item.replacement.is_none() => {
                 e.item.destination = e.item.destination.next();
                 e.dirty = Some(std::time::Instant::now())
             }
             Key::Char('s') if ctrl => {
-                if e.item.text.trim().is_empty() {
+                if e.item.text.trim().is_empty() && e.item.replacement.is_none() {
                     self.notice = "Enter text first".into();
                     return;
                 }
@@ -308,4 +330,31 @@ impl Controls {
             _ => (),
         }
     }
+}
+#[test]
+fn editing_invalidates_replacement_approval() {
+    use rednib_core::{
+        annotation::{Destination, Location},
+        source::Side,
+    };
+    let mut e = Editor::new(
+        Item {
+            original: Location {
+                source: "old\ncode".into(),
+                first: 1,
+                last: 2,
+                side: Side::Before,
+                path: "src/lib.rs".into(),
+                revision: None,
+            },
+            text: "new".into(),
+            destination: Destination::Comment,
+            copied_from: None,
+            replacement: Some(true),
+        },
+        None,
+    );
+    e.insert("\ntext");
+    assert_eq!(e.item.replacement, Some(false));
+    assert_eq!(e.item.preview(), "- old\n- code\n+ new\n+ text");
 }

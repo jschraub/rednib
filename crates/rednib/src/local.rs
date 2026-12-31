@@ -47,6 +47,19 @@ impl Controls {
     ) -> Result<String, String> {
         use rednib_core::annotation::{Destination, Item, Location};
         let (name, scope) = action.split_once(' ').unwrap_or((action, ""));
+        if name == "suggest" {
+            self.local_action(c, v, "start")?;
+            let original = Location::capture(c, v, "")?;
+            let item = Item {
+                destination: Destination::Comment,
+                text: original.source.clone(),
+                original,
+                copied_from: None,
+                replacement: Some(false),
+            };
+            self.local.editor = Some(crate::editor::Editor::new(item, None));
+            return Ok("Replacement / Ctrl+A select / F2 preview / Ctrl+S keep excluded".into());
+        }
         if action == "reading" {
             self.local.reading = !self.local.reading;
             return Ok(if self.local.reading {
@@ -106,6 +119,7 @@ impl Controls {
             }
             self.local.editor = Some(crate::editor::Editor::new(
                 Item {
+                    replacement: None,
                     destination,
                     original,
                     text: String::new(),
@@ -130,6 +144,7 @@ impl Controls {
                 .ok_or("Unknown item")?
                 .clone();
             if name != "edit" {
+                item.replacement = None;
                 item.destination =
                     Destination::parse(target).ok_or("Choose comment, instruction or note")?;
                 item.copied_from = Some(i + 1);

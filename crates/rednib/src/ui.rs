@@ -852,7 +852,13 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
                 a.first,
                 a.last
             ))
-            .title_bottom(if e.preview {
+            .title_bottom(if e.preview && e.item.replacement.is_some() {
+                if e.item.replacement == Some(true) {
+                    " Included / a Exclude / F2 Return "
+                } else {
+                    " Excluded / a Include / F2 Return "
+                }
+            } else if e.preview {
                 " Preview / F2 Return "
             } else if e.normal {
                 " Normal / i Insert / Esc Leave "
