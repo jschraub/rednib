@@ -192,6 +192,16 @@ def cached_inbox(binary, home):
         step(fd, b"b")
         for ch in b":pin\r":
             step(fd, bytes([ch]))
+        step(fd, DOWN)
+        step(fd, DOWN)
+        for command in [b":history\r", b":mine\r", b":hidden\r", b":filter missing\r"]:
+            for ch in command[:-1]:
+                step(fd, bytes([ch]))
+            assert b"No proposed" in step(fd, b"\r")
+            assert b"Fix2" in step(fd, b"\x1b")
+            opened = step(fd, b"\r")
+            assert b"Fix3" in opened and b"Diff" in opened, opened[:350]
+            assert b"Fix2" in step(fd, b"b")
         os.write(fd, b"q")
     with session(args, home) as (fd, _, data):
         assert data.index(b"Fix2") < data.index(b"Fix1")

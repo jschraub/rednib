@@ -35,12 +35,25 @@ impl Binding {
         use Action::*;
         let pane = app.state.review.as_ref().map(|v| v.focus);
         match self.command {
+            Command::Review(Open | Left | Right)
+            | Command::Zoom
+            | Command::Collapse
+            | Command::Grow
+            | Command::Shrink
+                if app.showing_details() =>
+            {
+                Some("No diff panes in details")
+            }
+            Command::Queue if pane.is_some() => Some("Return to the inbox first"),
+            Command::Review(Up | Down) if pane.is_none() && app.changes.is_empty() => {
+                Some("No rows to select")
+            }
             Command::Review(Open) if app.state.index(&app.changes).is_none() => {
                 Some("No change selected")
             }
             Command::Review(Open) if pane == Some(Pane::Code) => Some("Select a file in Files"),
             Command::Review(TogglePreview) if pane.is_some() => Some("Available in Inbox"),
-            Command::Review(Back) if pane.is_none() && !controls.repository_inbox => {
+            Command::Review(Back) if pane.is_none() && controls.inbox_back.is_none() => {
                 Some("Already at the top level")
             }
             Command::Review(Left | Right) if pane.is_none() => Some("Open a change first"),
@@ -140,8 +153,25 @@ fn fuzzy(query: &str, text: &str) -> bool {
         .all(|q| chars.any(|c| c == q))
 }
 
+#[derive(Default)]
+pub struct Reader {
+    pub row: u16,
+    pub last: u16,
+}
+
+impl Reader {
+    pub fn move_by(&mut self, delta: i16) {
+        self.row = self.row.saturating_add_signed(delta).min(self.last);
+    }
+}
+
 pub struct Controls {
-    pub repository_inbox: bool,
+    pub preview_id: Option<u64>,
+    pub preview_offset: u16,
+    pub details: Reader,
+    pub configuration: Reader,
+    pub inbox_back: Option<&'static str>,
+    pub inbox_label: &'static str,
     pub storage: Option<String>,
     pub prompt: Option<String>,
     pub submitted: Option<String>,
@@ -164,7 +194,12 @@ pub struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
-            repository_inbox: false,
+            preview_id: None,
+            preview_offset: 0,
+            details: Reader::default(),
+            configuration: Reader::default(),
+            inbox_back: None,
+            inbox_label: "Inbox",
             map: Keymap::resolve(&settings::Keyboard::default()).unwrap(),
             workspace: "Synthetic workspace".into(),
             storage: None,
@@ -187,6 +222,10 @@ impl Default for Controls {
 }
 
 impl Controls {
+    pub fn overlay(&self) -> bool {
+        self.dialog.is_some() || self.inspect || self.prompt.is_some()
+    }
+
     pub fn reload(&mut self) {
         let Some(file) = &self.config else {
             return;
@@ -299,9 +338,24 @@ impl Controls {
                 };
             }
             Command::Reload => self.reload(),
-            Command::Inspect => self.inspect = true,
+            Command::Inspect => {
+                self.configuration = Reader::default();
+                self.inspect = true;
+            }
+            Command::Review(Action::Up | Action::Down) if app.showing_details() => {
+                self.details
+                    .move_by(if command == Command::Review(Action::Up) {
+                        -1
+                    } else {
+                        1
+                    });
+            }
+            Command::Review(Action::Back) if app.showing_details() => {
+                self.details = Reader::default();
+                return app.dispatch(Action::Back);
+            }
             Command::Review(Action::Back) if app.state.review.is_none() => {
-                self.submitted = Some("repositories".into());
+                self.submitted = self.inbox_back.map(str::to_owned);
             }
             Command::Review(action) => return app.dispatch(action),
             Command::Palette | Command::Help => {
@@ -330,8 +384,11 @@ impl Controls {
             return ControlFlow::Continue(());
         }
         if self.inspect {
-            if key.code == KeyCode::Esc {
-                self.inspect = false;
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('b') => self.inspect = false,
+                KeyCode::Up | KeyCode::Char('k') => self.configuration.move_by(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.configuration.move_by(1),
+                _ => (),
             }
             return ControlFlow::Continue(());
         }

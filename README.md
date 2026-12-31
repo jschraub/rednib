@@ -10,6 +10,8 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` or `b` to return from pull request details to the inbox, then again to choose another repository. On an unconfigured launch you can also type `:connect LOGIN` and press Enter. No Git checkout of the reviewed repository is needed.
 
+In pull request details, use Up/Down, the wheel or a click to move the highlighted row. Files and Code shortcuts apply only to a diff. In the inbox, scroll over the preview to read more without changing the selected pull request. Back clears the active filter before leaving a view. From Mine, History or Hidden, Back returns to the inbox and restores the previous selection when it still exists.
+
 ### Inbox reference
 
 `[workspace.alerts]` defaults to in-app delivery. Set `events = ["direct", "requested_again", "reply", "mention", "wake", "agent_complete", "agent_failed"]` to specify the default list explicitly. Optional events include `team`, `commit`, `ci`, `resolved`, `merged`, `closed`. A repository `alerts` table replaces the workspace policy. `bell = true`, `desktop = true` and `command = ["/absolute/path/to/helper"]` opt into external delivery. The helper receives one additional argument. `detail` is `minimal` by default, `restricted` for workspace and event or `full` for pull details. Conversation and agent signals are currently synthetic.

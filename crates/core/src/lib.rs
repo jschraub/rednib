@@ -32,6 +32,9 @@ pub struct Review {
 
 impl Review {
     fn navigate(&mut self, files: &[Diff], action: Action) {
+        if files.is_empty() {
+            return;
+        }
         match action {
             Action::Left => self.focus = Pane::Files,
             Action::Right => self.focus = Pane::Code,

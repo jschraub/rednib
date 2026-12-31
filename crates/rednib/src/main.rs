@@ -57,7 +57,7 @@ fn main() -> io::Result<()> {
 
 type ScreenTerminal = Terminal<CrosstermBackend<io::Stdout>>;
 fn run(
-    mut draw: impl FnMut(&mut ScreenTerminal, &App, &Controls, &mut mouse::Hits) -> io::Result<()>,
+    mut draw: impl FnMut(&mut ScreenTerminal, &App, &mut Controls, &mut mouse::Hits) -> io::Result<()>,
 ) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("RedNib needs an interactive terminal"));
@@ -171,7 +171,7 @@ fn run(
                 captured = controls.prefs.mouse;
             }
             let mut hits = mouse::Hits::default();
-            draw(&mut term, &app, &controls, &mut hits)?;
+            draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
                 if stop.load(Ordering::Relaxed) {
                     return Ok(());
@@ -224,7 +224,7 @@ fn run(
                         && let Some(l) = &mut live
                         && key.code == event::KeyCode::Esc
                         && app.state.review.is_none()
-                        && !controls.repository_inbox
+                        && controls.inbox_back.is_none()
                     {
                         l.cancel(&mut controls);
                     }

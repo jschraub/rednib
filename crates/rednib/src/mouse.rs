@@ -13,6 +13,8 @@ pub enum Target {
     Divider(Rect, bool),
     List(Option<Pane>, usize),
     Result(usize),
+    Text(u16),
+    Preview,
     Shortcut(Command),
 }
 
@@ -77,6 +79,28 @@ impl Pointer {
         };
         let invoke = |app: &mut App, c: &mut Controls, a| c.invoke(app, Command::Review(a));
         match target {
+            Target::Preview => match wheel {
+                Some(Action::Up) => c.preview_offset = c.preview_offset.saturating_sub(1),
+                Some(_) => c.preview_offset = c.preview_offset.saturating_add(1),
+                None => (),
+            },
+            Target::Text(first) => {
+                let reader = if c.inspect {
+                    &mut c.configuration
+                } else {
+                    &mut c.details
+                };
+                match wheel {
+                    Some(Action::Up) => reader.move_by(-1),
+                    Some(_) => reader.move_by(1),
+                    None => {
+                        let row = first.saturating_add(offset as u16);
+                        if row <= reader.last {
+                            reader.row = row;
+                        }
+                    }
+                }
+            }
             Target::Divider(area, vertical) => {
                 if wheel.is_none() {
                     self.drag = Some((area, vertical));

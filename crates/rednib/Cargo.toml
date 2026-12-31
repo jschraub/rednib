@@ -10,5 +10,5 @@ rednib-core.workspace = true
 rednib-app.workspace = true
 rednib-infra.workspace = true
 crossterm = "0.29"
-ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "unstable-rendered-line-info"] }
 signal-hook = "0.3"

@@ -40,7 +40,35 @@ struct Source {
     login: String,
     repo: Option<String>,
 }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ViewPosition {
+    section: &'static str,
+    hidden: bool,
+    filtered: bool,
+}
+
 impl Source {
+    fn position(&self) -> ViewPosition {
+        ViewPosition {
+            section: self.section.key(),
+            hidden: self.hidden,
+            filtered: !self.views.current.query.is_empty(),
+        }
+    }
+    fn navigation(&self, c: &mut Controls) {
+        let filtered = !self.views.current.query.is_empty();
+        (c.inbox_label, c.inbox_back) = match self.repo.as_deref() {
+            None => ("Repositories", None),
+            Some(_) if self.target.is_some() => ("Linked pull request", Some("repository")),
+            Some(_) if filtered => ("Filtered", Some("filter")),
+            Some(_) if self.hidden => ("Hidden", Some("hidden")),
+            Some(_) if self.section == Section::Mine => ("Mine", Some("inbox")),
+            Some(_) if self.section == Section::History => ("History", Some("inbox")),
+            Some("monitored") => ("Inbox", None),
+            Some(_) => ("Inbox", Some("repositories")),
+        };
+    }
+
     fn rows(&self, pulls: &[Pull], decisions: &Decisions) -> Vec<Change> {
         let time = now();
         let view = &self.views.current;
@@ -218,6 +246,7 @@ impl Source {
     }
 }
 pub struct Live {
+    selections: std::collections::BTreeMap<ViewPosition, u64>,
     repositories: Vec<Repo>,
     next: i64,
     heartbeat: i64,
@@ -380,8 +409,9 @@ impl Live {
         let pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
         app.changes = source.rows(&pulls, &decisions);
         app.state = State::initial(&app.changes);
-        c.repository_inbox = target.is_none() && source.repo.as_deref().is_some_and(repository);
+        source.navigation(c);
         let mut live = Self {
+            selections: Default::default(),
             repositories: vec![],
             next: 0,
             heartbeat: 0,
@@ -446,7 +476,11 @@ impl Live {
             "{} / loading @{} [Esc] {}",
             source.workspace,
             source.login,
-            if c.repository_inbox { "Back" } else { "Cancel" }
+            if c.inbox_back.is_some() {
+                "Back"
+            } else {
+                "Cancel"
+            }
         );
         if let Some(t) = self.updated {
             c.workspace = format!(
@@ -511,12 +545,7 @@ impl Live {
                 }
             }
         }
-        if self.observe.elapsed().as_millis() >= 150
-            && app.state.review.is_none()
-            && c.dialog.is_none()
-            && c.prompt.is_none()
-            && !c.inspect
-        {
+        if self.observe.elapsed().as_millis() >= 150 && app.state.review.is_none() && !c.overlay() {
             self.observe = std::time::Instant::now();
             if let Ok(version) = self.cache.version()
                 && version != self.version
@@ -542,15 +571,21 @@ impl Live {
         changed
     }
     fn render(&mut self, app: &mut App) {
+        let previous = app.state.index(&app.changes).unwrap_or(0);
         app.changes = self.source.rows(&self.pulls, &self.decisions);
         self.source
             .marks
             .retain(|id| app.changes.iter().any(|r| r.id == *id));
         if app.state.index(&app.changes).is_none() {
-            app.state.selected = app.changes.first().map(|c| c.id);
+            app.state.selected = app
+                .changes
+                .get(previous)
+                .or_else(|| app.changes.last())
+                .map(|c| c.id);
         }
     }
     fn leave_scope(&mut self) {
+        self.selections.clear();
         self.source
             .cancelled
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -571,7 +606,7 @@ impl Live {
         let repo_id = self.pulls.first().map_or(0, |p| p.repo_id);
         self.pulls.clear();
         self.updated = None;
-        c.repository_inbox = false;
+        self.source.navigation(c);
         c.repository = None;
         app.changes = self
             .repositories
@@ -596,14 +631,39 @@ impl Live {
         );
     }
 
+    fn change_view(&mut self, app: &mut App, update: impl FnOnce(&mut Source)) {
+        let previous = self.source.position();
+        update(&mut self.source);
+        let next = self.source.position();
+        if previous != next {
+            if let Some(id) = app.state.selected {
+                self.selections.insert(previous, id);
+            }
+            if let Some(id) = self.selections.get(&next) {
+                app.state.selected = Some(*id);
+            }
+        }
+        self.render(app);
+    }
+
     pub fn action(&mut self, action: &str, app: &mut App, c: &mut Controls) {
         if app.state.review.is_some() || self.source.repo.is_none() {
             c.notice = "Return to the inbox first".into();
             return;
         }
         c.notice.clear();
-        if action == "repositories" && c.repository_inbox {
+        if action == "repositories" && c.inbox_back == Some("repositories") {
             self.show_repositories(app, c);
+            return;
+        }
+        if action == "repository" && self.source.target.is_some() {
+            if let Some(repo) = self.source.repo.clone() {
+                self.open_repository(repo, app, c);
+            }
+            return;
+        }
+        if self.source.target.is_some() && !matches!(action, "follow" | "unfollow") {
+            c.notice = "Go back to the repository inbox first".into();
             return;
         }
         if let Some(section) = match action {
@@ -614,12 +674,12 @@ impl Live {
         } {
             match self.cache.local(section.key()) {
                 Ok(views) => {
-                    self.source.views = views;
-                    self.source.section = section;
-                    self.source.hidden = false;
-                    self.source.marks.clear();
-                    self.render(app);
-                    c.notice = format!("View: {action}");
+                    self.change_view(app, |source| {
+                        source.views = views;
+                        source.section = section;
+                        source.hidden = false;
+                        source.marks.clear();
+                    });
                 }
                 Err(_) => c.notice = "Cannot load view".into(),
             }
@@ -635,15 +695,21 @@ impl Live {
                     c.notice = "Cannot save views".into();
                     return;
                 }
-                self.source.views = next;
-                self.render(app);
+                self.change_view(app, |source| source.views = next);
                 return;
             }
             Ok(None) => (),
         }
+        if self.source.section != Section::Inbox && matches!(action, "hidden" | "mark") {
+            c.notice = "Use :inbox first".into();
+            return;
+        }
         if action == "hidden" {
-            self.source.hidden = !self.source.hidden;
-            self.source.marks.clear();
+            self.change_view(app, |source| {
+                source.hidden = !source.hidden;
+                source.marks.clear();
+            });
+            return;
         } else if let Some(id) = app.state.selected {
             if action == "mark" {
                 if !self.source.marks.insert(id) {
@@ -671,13 +737,16 @@ impl Live {
                 self.decisions = next;
                 self.source.marks.clear();
             }
+        } else {
+            c.notice = "No pull request selected".into();
         }
         self.render(app);
     }
     pub fn after_input(&mut self, app: &mut App, c: &mut Controls) {
+        self.source.navigation(c);
         if app.state.review.is_none() {
             if self.opened.take().is_some() {
-                app.changes = self.source.rows(&self.pulls, &self.decisions);
+                self.render(app);
             }
         } else if self.opened.is_none()
             && let Some(p) = self.pulls.iter().find(|p| Some(p.id) == app.state.selected)
@@ -695,31 +764,35 @@ impl Live {
             && app.state.review.is_some()
             && let Some(i) = app.state.index(&app.changes)
         {
-            let repo = app.changes[i].project.clone();
-            let snapshot = match self.cache.load(&repo) {
-                Ok(snapshot) => snapshot,
-                Err(_) => {
-                    app.state.review = None;
-                    c.notice = "Cannot load repository cache".into();
-                    return;
-                }
-            };
-            self.leave_scope();
-            c.notice.clear();
-            self.updated = snapshot.as_ref().map(|s| s.updated);
-            self.pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
-            c.repository_inbox = true;
-            c.repository = Some(repo.clone());
-            c.workspace = format!(
-                "{} / @{} / {repo}",
-                self.source.workspace, self.source.login
-            );
-            self.source.repo = Some(repo);
-            app.state.review = None;
-            app.state.selected = None;
-            self.render(app);
-            self.schedule(app, c);
+            self.open_repository(app.changes[i].project.clone(), app, c);
         }
+    }
+    fn open_repository(&mut self, repo: String, app: &mut App, c: &mut Controls) {
+        let snapshot = match self.cache.load(&repo) {
+            Ok(snapshot) => snapshot,
+            Err(_) => {
+                app.state.review = None;
+                c.notice = "Cannot load repository cache".into();
+                return;
+            }
+        };
+        self.leave_scope();
+        c.notice.clear();
+        self.updated = snapshot.as_ref().map(|s| s.updated);
+        self.pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
+        self.source.target = None;
+        self.follow_on_open = false;
+        c.repository = Some(repo.clone());
+        c.workspace = format!(
+            "{} / @{} / {repo}",
+            self.source.workspace, self.source.login
+        );
+        self.source.repo = Some(repo);
+        self.source.navigation(c);
+        app.state.review = None;
+        app.state.selected = None;
+        self.render(app);
+        self.schedule(app, c);
     }
     pub fn cancel(&mut self, c: &mut Controls) {
         if self.pending.take().is_some() {
@@ -734,7 +807,7 @@ impl Live {
         if self.schedule(app, c) {
             return true;
         }
-        if app.state.review.is_some() || c.dialog.is_some() || c.prompt.is_some() || c.inspect {
+        if app.state.review.is_some() || c.overlay() {
             return false;
         }
         let time = now();
