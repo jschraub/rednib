@@ -147,29 +147,71 @@ impl Rules {
             .collect()
     }
 }
-pub fn push_age(timestamp: &str, now: i64) -> Option<String> {
-    let pushed =
+fn elapsed(timestamp: &str, now: i64) -> Option<i64> {
+    let date =
         time::OffsetDateTime::parse(timestamp, &time::format_description::well_known::Rfc3339)
             .ok()?;
-    let seconds = (now - pushed.unix_timestamp()).max(0);
-    Some(match seconds {
-        0..60 => "now".into(),
+    Some(now.saturating_sub(date.unix_timestamp()).max(0))
+}
+
+pub fn compact_age(seconds: i64) -> String {
+    match seconds {
+        ..60 => "now".into(),
         60..3600 => format!("{}m", seconds / 60),
         3600..86400 => format!("{}h", seconds / 3600),
-        _ => format!("{}d", seconds / 86400),
-    })
+        _ => match seconds / 86400 {
+            days @ 1..=6 => format!("{days}d"),
+            days @ 7..=364 => format!("{}w", days / 7),
+            days => {
+                let tenths = (days * 10 + 182) / 365;
+                if tenths % 10 == 0 {
+                    format!("{}y", tenths / 10)
+                } else {
+                    format!("{}.{}y", tenths / 10, tenths % 10)
+                }
+            }
+        },
+    }
+}
+
+pub fn timestamp_age(timestamp: &str, now: i64) -> Option<String> {
+    elapsed(timestamp, now).map(compact_age)
+}
+
+#[test]
+fn display_ages_keep_filters_in_days() {
+    for (seconds, label) in [
+        (0, "now"),
+        (60, "1m"),
+        (3600, "1h"),
+        (86400, "1d"),
+        (7 * 86400 - 1, "6d"),
+        (7 * 86400, "1w"),
+        (29 * 86400, "4w"),
+        (30 * 86400, "4w"),
+        (62 * 86400, "8w"),
+        (112 * 86400, "16w"),
+        (364 * 86400, "52w"),
+        (365 * 86400, "1y"),
+        (630 * 86400, "1.7y"),
+        (1093 * 86400, "3y"),
+    ] {
+        assert_eq!(compact_age(seconds), label);
+    }
+    let pull = Pull {
+        created: "1970-01-01T00:00:00Z".into(),
+        ..Default::default()
+    };
+    assert_eq!(pull.age(630 * 86400), Some(630));
+    assert_eq!(pull.row(630 * 86400).inbox_row.unwrap().age, "1.7y");
+    assert_eq!(timestamp_age("", 0), None);
 }
 impl Pull {
     pub fn age(&self, now: i64) -> Option<i64> {
-        let date = time::OffsetDateTime::parse(
-            &self.created,
-            &time::format_description::well_known::Rfc3339,
-        )
-        .ok()?;
-        Some((now - date.unix_timestamp()).max(0) / 86400)
+        elapsed(&self.created, now).map(|seconds| seconds / 86400)
     }
     pub fn row(&self, now: i64) -> Change {
-        let age = self.age(now).map_or("?".into(), |d| format!("{d}d"));
+        let age = timestamp_age(&self.created, now).unwrap_or_else(|| "?".into());
         let status = format!(
             "@{} / {} / {} {age} / CI {} / {}",
             self.author,

@@ -454,7 +454,9 @@ fn repository_list(
                         cell(count),
                     );
                 }
-                if let Some(time) = rednib_core::inbox::push_age(&repo.status, crate::live::now()) {
+                if let Some(time) =
+                    rednib_core::inbox::timestamp_age(&repo.status, crate::live::now())
+                {
                     frame.render_widget(
                         Line::styled(format!("{time}  "), secondary).right_aligned(),
                         cell(age),
