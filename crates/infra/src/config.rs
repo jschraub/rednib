@@ -42,6 +42,7 @@ pub struct Override {
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Workspace {
+    pub views: BTreeMap<String, String>,
     pub priority: rednib_core::queue::Priority,
     pub discovery: rednib_core::inbox::Rules,
     pub organizations: Vec<String>,
@@ -262,6 +263,13 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
     })
 }
 fn validate(w: &Workspace) -> Result<(), String> {
+    for query in w.views.values() {
+        rednib_core::view::View {
+            query: query.clone(),
+            ..Default::default()
+        }
+        .matches(&Default::default(), 0)?;
+    }
     if !w.priority.bands.is_sorted() {
         return Err("Sort priority bands in ascending order".into());
     }

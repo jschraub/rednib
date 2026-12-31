@@ -8,6 +8,10 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
+In the live inbox press `:` and type an action. `mark` toggles bulk selection. Use `pin`, `seen`, `follow`, `snooze 60`, `commit`, `request`, `passing`, `ready`, `update` or `dismiss`. Toggle `hidden` to inspect hidden rows and `restore` to wake one.
+
+Try `filter repo:api draft:false lines:<200`, `sort recent`, `group` (by repository), `columns` (compact), `save small` and `view small`. `filter` alone clears the search. Other terms: `author`, `label`, `status`, `age` (days), `files`, `ci`, `discussions`, `findings`. Unknown counts never match zero. File-defined views use `[workspace.views]` with entries like `ready = "draft:false"`.
+
 Set `[workspace.priority]` with `metadata = true` to fetch file counts, commit status and review summaries for monitored pulls. This costs extra API requests. Unknown metadata stays unknown. `bots` accepts `group`, `normal`, `last`, `exclude`. `ci` accepts `show`, `last`, `passing`. `bands` supplies five ascending thresholds. `exclude` replaces ignored path prefixes and filenames.
 
 Monitored inboxes default to direct requests (including drafts), ready team requests and active reviews. Explicit repository browsing shows all open pulls. Set `[workspace.discovery]` or `[workspace.overrides."org/api".discovery]` with `modes = { direct = "both", team = "ready", all = "draft" }`. Other modes: `assigned`, `active`, `participated`, `owner`, `authored`. Missing metadata cannot satisfy a filter. Code-owner and active session signals require later integrations.

@@ -171,3 +171,4 @@ mod tests {
 }
 pub mod inbox;
 pub mod queue;
+pub mod view;

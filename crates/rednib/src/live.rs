@@ -23,6 +23,7 @@ enum Page {
 }
 #[derive(Clone)]
 struct Source {
+    views: rednib_core::view::Views,
     hidden: bool,
     marks: std::collections::BTreeSet<u64>,
     config: rednib_infra::config::Workspace,
@@ -35,6 +36,7 @@ struct Source {
 impl Source {
     fn rows(&self, pulls: &[Pull], decisions: &Decisions) -> Vec<Change> {
         let time = now();
+        let view = &self.views.current;
         let mut rows: Vec<_> = pulls
             .iter()
             .filter_map(|p| {
@@ -46,7 +48,13 @@ impl Source {
                 {
                     return None;
                 }
+                if !view.matches(p, time).unwrap_or(false) {
+                    return None;
+                }
                 let mut row = p.row(time);
+                if view.compact {
+                    row.title = format!("#{} {}", p.number, p.title);
+                }
                 let local = decisions.get(&p.id).cloned().unwrap_or_default();
                 if self.hidden != local.hidden.is_some() {
                     return None;
@@ -82,10 +90,22 @@ impl Source {
                 Some((
                     (rank, p.requested_at.as_ref().unwrap_or(&p.created), p.id),
                     row,
+                    p,
                 ))
             })
             .collect();
         rows.sort_by_key(|r| r.0);
+        match view.sort.as_str() {
+            "repo" => rows.sort_by_key(|r| &r.2.repo),
+            "age" => rows.sort_by_key(|r| &r.2.created),
+            "recent" => rows.sort_by_key(|r| std::cmp::Reverse(&r.2.updated)),
+            "author" => rows.sort_by_key(|r| &r.2.author),
+            "size" => rows.sort_by_key(|r| r.2.adjusted.unwrap_or(u64::MAX)),
+            _ => (),
+        }
+        if view.grouped {
+            rows.sort_by_key(|r| &r.2.repo);
+        }
         rows.into_iter().map(|r| r.1).collect()
     }
     fn read(&self) -> Result<Page, Failure> {
@@ -167,6 +187,7 @@ impl Live {
             || !config.organizations.is_empty()
             || config.account_requests;
         let source = Source {
+            views: cache.local("views").map_err(io::Error::other)?,
             hidden: false,
             marks: Default::default(),
             config,
@@ -247,6 +268,22 @@ impl Live {
             return;
         }
         c.notice.clear();
+        match self.source.views.edit(action, &self.source.config.views) {
+            Err(e) => {
+                c.notice = e.into();
+                return;
+            }
+            Ok(Some(next)) => {
+                if self.cache.save("views", &next).is_err() {
+                    c.notice = "Cannot save views".into();
+                    return;
+                }
+                self.source.views = next;
+                self.render(app);
+                return;
+            }
+            Ok(None) => (),
+        }
         if action == "hidden" {
             self.source.hidden = !self.source.hidden;
             self.source.marks.clear();
