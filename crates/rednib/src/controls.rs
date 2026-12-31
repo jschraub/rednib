@@ -904,7 +904,7 @@ impl Controls {
             Command::Next => self.submitted = Some("next".into()),
             Command::Previous => self.submitted = Some("previous".into()),
             Command::Fold => self.submitted = Some("fold".into()),
-            Command::Split => self.diff.split = !self.diff.split,
+            Command::Split => self.prefs.diff.split = !self.prefs.diff.split,
             Command::Queue => self.prompt = Some(String::new()),
             Command::TogglePin => self.submitted = Some("toggle pin".into()),
             Command::Refresh => self.submitted = Some("refresh".into()),

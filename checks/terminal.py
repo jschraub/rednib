@@ -272,7 +272,8 @@ def cached_inbox(binary, home):
         os.write(fd, b"\x1b")
         while "Choose repository" not in header(headers[fd]):
             receive(fd, FRAME)
-        assert "📌".encode() in step(fd, b"P")
+        os.write(fd, b"P")
+        receive(fd, "📌".encode())
         os.write(fd, b"\r")
         receive(fd, b"Fix2")
         row = header(headers[fd], target=4)
@@ -285,7 +286,8 @@ def cached_inbox(binary, home):
     with session(args, home) as (fd, _, data):
         assert b"Fix2" in data
         headers[fd] = bytearray(data)
-        step(fd, b"\x1b")
+        os.write(fd, b"\x1b")
+        receive(fd, b"Cannot list")
         row = header(headers[fd], target=3)
         assert 0 < row.find("org/ui") < row.find("📌"), row
         palette_action(fd, b"unpin repository")
@@ -357,6 +359,37 @@ def review_navigation(binary, home):
         step(fd, b"e")
         assert b"CHANGELOG" in step(fd, DOWN)
         assert b"CHANGELOG" in step(fd, b"\r")
+        os.write(fd, b"q")
+
+
+def remember_split(binary, home):
+    args = [binary, "--demo"]
+    with session(args, home) as (fd, _, _):
+        step(fd, b"\r")
+        step(fd, b"c")
+        paste(fd, b"unified draft")
+        step(fd, b"\x13")
+        step(fd, b"\x1b")
+        step(fd, DOWN)
+        step(fd, b"\r")
+        step(fd, b"c")
+        paste(fd, b"second draft")
+        step(fd, b"\x13")
+        os.write(fd, b"q")
+    # Resume uses workspace preferences. The demo launcher has its own settings.
+    other = [binary, "resume", "2"]
+    with session(other, home) as (fd, _, _):
+        assert b"Before" in step(fd, b"D")
+        os.write(fd, b"q")
+    with session(other, home, 72) as (fd, _, start):
+        assert b"Before" not in start
+        os.write(fd, b"q")
+    with session([binary, "resume", "1"], home) as (fd, _, start):
+        assert b"Before" in start and b"After" in start
+        step(fd, b"D")
+        os.write(fd, b"q")
+    with session(other, home) as (fd, _, start):
+        assert b"Before" not in start
         os.write(fd, b"q")
 
 
@@ -626,7 +659,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, disconnected]:
+    for test_case in [editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:
