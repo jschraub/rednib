@@ -257,7 +257,7 @@ impl Source {
     }
 }
 pub struct Live {
-    comparison: Option<ComparisonRequest>,
+    comparison: Option<Opening>,
     selections: std::collections::BTreeMap<ViewPosition, u64>,
     repositories: Vec<Repo>,
     repository_pins: std::collections::BTreeSet<u64>,
@@ -284,6 +284,11 @@ impl Drop for Live {
     }
 }
 type Loaded = (rednib_core::comparison::Comparison, Vec<rednib_core::Diff>);
+struct Opening {
+    pull: Pull,
+    view: rednib_core::Review,
+    request: ComparisonRequest,
+}
 struct ComparisonRequest {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     result: Receiver<Result<Loaded, Failure>>,
@@ -524,6 +529,12 @@ impl Live {
         Some(self.decisions.get(&id).is_some_and(|d| d.pinned))
     }
     pub fn refresh_status(&self) -> Option<String> {
+        if let Some(opening) = &self.comparison {
+            return Some(format!(
+                "Loading pinned diff #{} / Esc Cancel",
+                opening.pull.number
+            ));
+        }
         self.pending.as_ref()?;
         if self.source.repo.is_none() {
             return Some("Loading repositories...".into());
@@ -711,6 +722,7 @@ impl Live {
         }
     }
     fn leave_scope(&mut self) {
+        self.comparison = None;
         self.selections.clear();
         self.source
             .cancelled
@@ -782,6 +794,10 @@ impl Live {
     }
 
     pub fn action(&mut self, action: &str, app: &mut App, c: &mut Controls) {
+        if action == "cancel open" {
+            self.comparison = None;
+            return;
+        }
         if self.source.repo.is_none()
             && action == "toggle pin"
             && let Some(pinned) = self.selected_pin(app)
@@ -973,6 +989,21 @@ impl Live {
     pub fn after_input(&mut self, app: &mut App, c: &mut Controls) {
         self.published(app, c);
         self.source.navigation(c);
+        if let Some(opening) = &self.comparison {
+            if app.state.selected == Some(opening.pull.id)
+                && self.pulls.iter().any(|p| {
+                    p.id == opening.pull.id
+                        && p.revision == opening.pull.revision
+                        && p.target_revision == opening.pull.target_revision
+                })
+            {
+                // Repeated Open keeps the original request and the inbox active.
+                app.state.review = None;
+                c.inbox_back = Some("cancel open");
+                return;
+            }
+            self.comparison = None;
+        }
         if app.state.review.is_none() {
             if self.opened.take().is_some() {
                 self.comparison = None;
@@ -982,44 +1013,55 @@ impl Live {
         } else if self.opened.is_none()
             && let Some(p) = self.pulls.iter().find(|p| Some(p.id) == app.state.selected)
         {
-            self.opened = Some(p.id);
-            if let Some(uid) = self.source.uid
-                && let Some(root) = settings::location("XDG_STATE_HOME", ".local/state")
-                && let Ok(store) = rednib_infra::repository::Store::new(
-                    &root,
-                    c.storage.as_deref().unwrap_or("default"),
-                    &self.source.login,
-                    &p.repo,
-                )
+            if !p.target_revision.is_empty()
+                && let Some(view) = app.state.review.take()
             {
-                c.explorer.access = Some(crate::explore::Access {
+                self.comparison = Some(Opening {
                     pull: p.clone(),
-                    archive: None,
-                    store,
-                    policy: self.source.config.fetch_for(&p.repo).clone(),
-                    login: self.source.login.clone(),
-                    uid,
-                    credential: self.source.credential.clone(),
-                    repo: p.repo.clone(),
+                    view,
+                    request: ComparisonRequest::start(&self.source, p.clone()),
                 });
+                c.notice.clear();
+                c.inbox_back = Some("cancel open");
+                return;
             }
-            if !p.target_revision.is_empty() {
-                self.comparison = Some(ComparisonRequest::start(&self.source, p.clone()));
-                c.notice = "Loading pinned diff / Esc Back".into();
-            }
-            let mut next = self.decisions.clone();
-            next.entry(p.id).or_default().mark(p);
-            if self.cache.update_queue(&self.decisions, &next).is_ok() {
-                self.decisions = next;
-            } else {
-                c.notice = "Cannot save seen state".into();
-            }
+            self.enter(p.clone(), c);
         }
         if self.source.repo.is_none()
             && app.state.review.is_some()
             && let Some(i) = app.state.index(&app.changes)
         {
             self.open_repository(app.changes[i].project.clone(), app, c);
+        }
+    }
+    fn enter(&mut self, p: Pull, c: &mut Controls) {
+        self.opened = Some(p.id);
+        if let Some(uid) = self.source.uid
+            && let Some(root) = settings::location("XDG_STATE_HOME", ".local/state")
+            && let Ok(store) = rednib_infra::repository::Store::new(
+                &root,
+                c.storage.as_deref().unwrap_or("default"),
+                &self.source.login,
+                &p.repo,
+            )
+        {
+            c.explorer.access = Some(crate::explore::Access {
+                pull: p.clone(),
+                archive: None,
+                store,
+                policy: self.source.config.fetch_for(&p.repo).clone(),
+                login: self.source.login.clone(),
+                uid,
+                credential: self.source.credential.clone(),
+                repo: p.repo.clone(),
+            });
+        }
+        let mut next = self.decisions.clone();
+        next.entry(p.id).or_default().mark(&p);
+        if self.cache.update_queue(&self.decisions, &next).is_ok() {
+            self.decisions = next;
+        } else {
+            c.notice = "Cannot save seen state".into();
         }
     }
     fn open_repository(&mut self, repo: String, app: &mut App, c: &mut Controls) {
@@ -1060,17 +1102,26 @@ impl Live {
     }
     pub fn poll(&mut self, app: &mut App, c: &mut Controls) -> bool {
         if !c.overlay()
-            && let Some(request) = &self.comparison
-            && app.state.review.is_some()
-            && let Some(index) = app.state.index(&app.changes)
-            && self.opened == app.state.selected
+            && let Some(opening) = &self.comparison
         {
-            let result = match request.result.try_recv() {
+            let Some(index) = app
+                .state
+                .index(&app.changes)
+                .filter(|_| app.state.selected == Some(opening.pull.id))
+            else {
+                self.comparison = None;
+                self.source.navigation(c);
+                return true;
+            };
+            let result = match opening.request.result.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => return false,
                 Err(_) => Err(Failure::Offline),
                 Ok(r) => r,
             };
-            self.comparison = None;
+            let opening = self.comparison.take().unwrap();
+            self.source.navigation(c);
+            app.state.review = Some(opening.view);
+            self.enter(opening.pull, c);
             match result {
                 Ok((diff, files)) => {
                     let row = &mut app.changes[index];
@@ -1240,6 +1291,7 @@ impl Live {
                     }
                     if app.state.selected.is_some() {
                         let _ = app.dispatch(rednib_core::Action::Open);
+                        self.after_input(app, c);
                     }
                     return true;
                 }
