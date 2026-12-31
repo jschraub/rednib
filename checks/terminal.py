@@ -13,7 +13,31 @@ import fcntl
 import json
 import signal
 import sqlite3
+import re
+import unicodedata
 from contextlib import contextmanager
+
+
+headers = {}
+
+
+def header(data, width=120):
+    """Replay the absolute cursor moves and styled runs in the first row."""
+    row, column = 1, 1
+    cells = [" "] * width
+    for part in re.split(r"(\x1b\[[0-?]*[ -/]*[@-~])", data.decode(errors="replace")):
+        if part.startswith("\x1b["):
+            if part.endswith("H"):
+                pos = part[2:-1].split(";")
+                row, column = (int(n or 1) for n in (pos + ["1"])[:2])
+            if part == "\x1b[2J":
+                cells = [" "] * width
+        elif row == 1:
+            for ch in part:
+                if 1 <= column <= width:
+                    cells[column - 1] = ch
+                column += 2 if unicodedata.east_asian_width(ch) in "FW" else 1
+    return "".join(cells)
 
 
 def receive(fd, marker):
@@ -22,7 +46,10 @@ def receive(fd, marker):
     while marker not in data:
         if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
             raise AssertionError((marker, data[-400:]))
-        data.extend(os.read(fd, 65536))
+        chunk = os.read(fd, 65536)
+        data.extend(chunk)
+        if fd in headers:
+            headers[fd].extend(chunk)
     return bytes(data)
 
 
@@ -208,16 +235,20 @@ def cached_inbox(binary, home):
         os.write(fd, b"q")
     with session([binary], home) as (fd, _, data):
         assert b"connect" in data
+        headers[fd] = bytearray(data)
         for ch in b":connect sam":
             step(fd, bytes([ch]))
         os.write(fd, b"\r")
         receive(fd, b"Fix2")
         os.write(fd, b"\x1b")
-        receive(fd, b"Choose repository")
+        while "Choose repository" not in header(headers[fd]):
+            receive(fd, FRAME)
         os.write(fd, b"\r")
         receive(fd, b"Fix2")
         os.write(fd, b"b")
-        receive(fd, b"Choose repository")
+        while "Choose repository" not in header(headers[fd]):
+            receive(fd, FRAME)
+        del headers[fd]
         os.write(fd, b"q")
 
 
