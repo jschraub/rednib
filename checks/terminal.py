@@ -306,12 +306,29 @@ def cached_inbox(binary, home):
         assert "Pinned" in header(headers[fd],target=5)
         palette_action(fd, b"hide icons")
         assert "Pinned" in header(headers[fd], target=5)
+        step(fd, b" ")
+        assert "+ Pinned (1)" in header(headers[fd], target=5)
+        assert not header(headers[fd], target=6).strip()
         del headers[fd]
         os.write(fd, b"q")
     with session(args, home) as (fd, _, data):
         assert "📌".encode() not in data and "✒".encode() not in data
         assert "Pin" in header(data, target=4)
         assert "📌".encode() in palette_action(fd, b"show icons")
+        headers[fd] = bytearray(data)
+        os.write(fd, b"\x1b")
+        receive(fd, b"Cannot list")
+        assert "+ Pinned (1)" in header(headers[fd], target=5)
+        step(fd,b" ")
+        assert "ui" in header(headers[fd],target=6)
+        del headers[fd]
+        os.write(fd, b"q")
+    with session(args, home) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        os.write(fd, b"\x1b")
+        receive(fd, b"Cannot list")
+        assert "ui" in header(headers[fd],target=6)
+        del headers[fd]
         os.write(fd, b"q")
 
 

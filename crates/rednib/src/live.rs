@@ -781,6 +781,10 @@ impl Live {
             .cache
             .local::<Vec<u64>>("recent-repositories")
             .unwrap_or_default();
+        match self.cache.collapsed_groups() {
+            Ok(groups) => c.picker.restore(groups),
+            Err(_) => c.notice = "Cannot load repository groups".into(),
+        }
         c.picker.load(
             app,
             repository_rows(repos, &self.repository_pins),
@@ -809,7 +813,12 @@ impl Live {
                 pushed_at: None,
             }),
         );
-        app.state.selected = app.changes.iter().find(|r| r.project == repo).map(|r| r.id);
+        app.state.selected = app
+            .changes
+            .iter()
+            .find(|r| r.project == repo)
+            .or_else(|| app.changes.first())
+            .map(|r| r.id);
         if self.repositories.is_empty() {
             self.refresh(c);
         }
@@ -1030,6 +1039,11 @@ impl Live {
         c.notice = note;
     }
     pub fn after_input(&mut self, app: &mut App, c: &mut Controls) {
+        if let Some((group, collapsed)) = c.picker.pending.take()
+            && self.cache.set_group_collapsed(&group, collapsed).is_err()
+        {
+            c.notice = "Cannot save repository group state".into();
+        }
         self.published(app, c);
         self.source.navigation(c);
         if let Some(opening) = &self.comparison {

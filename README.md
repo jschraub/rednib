@@ -12,7 +12,7 @@ Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHu
 
 **Repositories** shows pins first, then up to five recently opened repositories, then the rest by owner. Each repository appears once. Press **Shift+P** or choose **Pin repository** in Commands to pin or unpin. Pins and recent selections stay local to this workspace and account. Repository pins leave pull request priorities unchanged.
 
-Type to filter by owner or repository. Use `/` to start with a shortcut character or in Vim mode. Esc restores your selection. Left collapses an owner, Right expands it. You can also click the owner heading. Search includes collapsed groups.
+Type to filter by owner or repository. Use `/` to start with a shortcut character or in Vim mode. Esc restores your selection. Press **Space** to toggle the current group, including Pinned and Recently opened. Left collapses, Right expands. You can also click the heading or choose **Toggle repository group** in Commands. RedNib remembers each choice per workspace and account. Search includes collapsed groups without changing those choices.
 
 **Cached PRs** counts open pull requests at the last saved repository refresh. **Pushed** shows time since the last push reported by GitHub. Missing data and zero counts leave blank cells. Neither column makes additional requests.
 
