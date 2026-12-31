@@ -2,6 +2,7 @@ pub mod annotation;
 pub mod comparison;
 pub mod fold;
 pub mod presentation;
+pub mod reconcile;
 pub mod session;
 pub mod source;
 pub mod tree;

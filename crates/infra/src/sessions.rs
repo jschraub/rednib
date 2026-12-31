@@ -128,11 +128,15 @@ impl Journal {
         self.claim(id, false)
     }
     pub fn save(&mut self, s: &mut Session) -> io::Result<()> {
+        self.commit(s, false)
+    }
+    pub fn commit(&mut self, s: &mut Session, update: bool) -> io::Result<()> {
         let (_, generation) = self
             .lease
             .filter(|(id, _)| *id == s.id)
             .ok_or(Error::other("Read-only / use :takeover"))?;
-        let n=self.db.execute("UPDATE reviews SET work=?,state=?,version=version+1,updated=unixepoch() WHERE id=? AND version=? AND EXISTS(SELECT 1 FROM writers WHERE id=reviews.id AND generation=? AND owner=? AND submitting=0 AND expires>unixepoch())",params![encode(&s.work)?,if s.work.paused{"paused"}else{"open"},s.id,s.version,generation,self.owner]).map_err(Error::other)?;
+        let source = update.then(|| encode(&s.source)).transpose()?;
+        let n=self.db.execute("UPDATE reviews SET source=coalesce(?,source),work=?,state=?,version=version+1,updated=unixepoch() WHERE id=? AND version=? AND EXISTS(SELECT 1 FROM writers WHERE id=reviews.id AND generation=? AND owner=? AND submitting=0 AND expires>unixepoch())",params![source,encode(&s.work)?,if s.work.paused{"paused"}else{"open"},s.id,s.version,generation,self.owner]).map_err(Error::other)?;
         if n != 1 {
             return Err(Error::other("Review changed in another terminal"));
         }
