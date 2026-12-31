@@ -44,13 +44,24 @@ impl Options {
         })
     }
     pub fn offline(&self) -> io::Result<bool> {
-        if self.args == ["sessions"] {
+        if self.args == ["sessions"] || self.args.first().is_some_and(|a| a == "recover") {
             let resolved = config::resolve(&self.file, self.workspace.as_deref(), None)
                 .map_err(io::Error::other)?;
             let root = settings::location("XDG_STATE_HOME", ".local/state")
                 .ok_or(io::Error::other("Missing state directory"))?;
             let id = rednib_infra::workspaces::storage(&root, &self.file, &resolved)?;
-            for (id, label) in crate::local::journal(&id)?.list()? {
+            let mut db = crate::local::journal(&id)?;
+            if self.args[0] == "recover" {
+                let n = self
+                    .args
+                    .get(1)
+                    .and_then(|v| v.parse().ok())
+                    .ok_or(io::Error::other("Use recover ID"))?;
+                db.recover(n)?;
+                println!("Recovered {n} / resume {n}");
+                return Ok(true);
+            }
+            for (id, label) in db.list()? {
                 println!("{id}  {label}")
             }
             return Ok(true);

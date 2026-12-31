@@ -18,6 +18,33 @@ fn encode<T: serde::Serialize>(v: &T) -> io::Result<String> {
     Ok(serde_json::to_string(v)?)
 }
 impl Journal {
+    pub fn finish(&mut self, s: &mut Session, discard: bool) -> io::Result<()> {
+        let (_, g) = self
+            .lease
+            .filter(|(id, _)| *id == s.id)
+            .ok_or(Error::other("Read-only"))?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(Error::other)?;
+        let n=tx.execute("UPDATE reviews SET state=?,work=?,version=version+1,updated=unixepoch() WHERE id=? AND version=? AND state IN ('open','paused') AND EXISTS(SELECT 1 FROM writers WHERE id=reviews.id AND owner=? AND generation=? AND expires>unixepoch() AND submitting=0)",params![if discard{"discarded"}else{"completed"},encode(&s.work)?,s.id,s.version,self.owner,g]).map_err(Error::other)?;
+        if n != 1 {
+            return Err(Error::other("Ownership or session changed"));
+        }
+        tx.execute("UPDATE writers SET expires=0 WHERE id=?", [s.id])
+            .map_err(Error::other)?;
+        tx.commit().map_err(Error::other)?;
+        s.version += 1;
+        self.lease = None;
+        Ok(())
+    }
+    pub fn recover(&mut self, id: i64) -> io::Result<()> {
+        let n=self.db.execute("UPDATE reviews SET state='paused',version=version+1,updated=unixepoch() WHERE id=? AND state='discarded' AND NOT EXISTS(SELECT 1 FROM writers WHERE id=reviews.id AND (submitting=1 OR expires>unixepoch()))",[id]).map_err(|_|Error::other("An unfinished review already exists or storage is busy"))?;
+        if n != 1 {
+            return Err(Error::other("No recoverable discarded review"));
+        }
+        Ok(())
+    }
     pub fn unfinished(&self, reviewer: &str, c: &Change) -> io::Result<Option<i64>> {
         self.db.query_row("SELECT id FROM reviews WHERE reviewer=? AND repo=? AND proposal=? AND state IN ('open','paused')",params![reviewer,c.project,c.id.to_string()],|r|r.get(0)).optional().map_err(Error::other)
     }
@@ -108,6 +135,7 @@ impl Journal {
             id
         } else {
             let work = Work {
+                previous:tx.query_row("SELECT max(id) FROM reviews WHERE reviewer=? AND repo=? AND proposal=? AND state='completed'",key,|r|r.get(0)).map_err(Error::other)?,
                 view: view.clone(),
                 ..Default::default()
             };
@@ -185,6 +213,22 @@ mod tests {
         b.db.execute("UPDATE writers SET submitting=1", []).unwrap();
         a.claim(old.id, true).unwrap();
         assert!(!a.writable(old.id));
+    }
+    #[test]
+    fn later_round_and_discard_recovery() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Journal::open(home.path()).unwrap();
+        let mut first = db.start("sam", &fixture(), &Review::default()).unwrap();
+        db.finish(&mut first, false).unwrap();
+        assert!(db.save(&mut first).is_err());
+        let mut later = db.start("sam", &fixture(), &Review::default()).unwrap();
+        assert_eq!(later.work.previous, Some(first.id));
+        db.finish(&mut later, true).unwrap();
+        db.recover(later.id).unwrap();
+        assert_eq!(
+            db.start("sam", &fixture(), &Review::default()).unwrap().id,
+            later.id
+        );
     }
     #[test]
     fn identities_and_restart() {
