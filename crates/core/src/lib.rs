@@ -7,6 +7,8 @@ pub mod source;
 pub mod tree;
 #[derive(Debug, Default, PartialEq, Eq, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Change {
+    #[serde(default)]
+    pub target: String,
     pub number: Option<u64>,
     pub tree_revision: Option<comparison::Commit>,
     pub comparison: Option<comparison::Comparison>,

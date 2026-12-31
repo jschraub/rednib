@@ -123,6 +123,33 @@ struct Cached {
     loaded: std::time::Instant,
 }
 impl Github {
+    pub fn parent(
+        &self,
+        repo: &str,
+        sha: &rednib_core::comparison::Commit,
+    ) -> Result<rednib_core::comparison::Commit, Failure> {
+        #[derive(Deserialize)]
+        struct CommitRef {
+            sha: rednib_core::comparison::Commit,
+        }
+        #[derive(Deserialize)]
+        struct Parents {
+            parents: Vec<CommitRef>,
+        }
+        if !repository(repo) {
+            return Err(Failure::Invalid);
+        }
+        let data: Parents = self
+            .transport
+            .get(&format!("/repos/{repo}/git/commits/{}", sha.id()))?
+            .json()
+            .map_err(|_| Failure::Invalid)?;
+        data.parents
+            .into_iter()
+            .next()
+            .map(|p| p.sha)
+            .ok_or(Failure::Invalid)
+    }
     pub fn comparison(&self, pull: &Pull) -> Result<rednib_core::comparison::Comparison, Failure> {
         use rednib_core::comparison::*;
         #[derive(Deserialize)]

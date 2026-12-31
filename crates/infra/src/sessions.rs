@@ -18,6 +18,9 @@ fn encode<T: serde::Serialize>(v: &T) -> io::Result<String> {
     Ok(serde_json::to_string(v)?)
 }
 impl Journal {
+    pub fn unfinished(&self, reviewer: &str, c: &Change) -> io::Result<Option<i64>> {
+        self.db.query_row("SELECT id FROM reviews WHERE reviewer=? AND repo=? AND proposal=? AND state IN ('open','paused')",params![reviewer,c.project,c.id.to_string()],|r|r.get(0)).optional().map_err(Error::other)
+    }
     pub fn tabs(&self) -> io::Result<Vec<(i64, String)>> {
         let mut q=self.db.prepare("SELECT id, repo || ' #' || json_extract(source,'$.number') || CASE WHEN json_array_length(work,'$.items')+json_array_length(work,'$.unfinished')>0 THEN '*' ELSE '' END FROM reviews WHERE state IN ('open','paused') ORDER BY coalesce(json_extract(work,'$.tab'),0),id").map_err(Error::other)?;
         q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))

@@ -155,6 +155,13 @@ pub fn bindings() -> Vec<Binding> {
         (Explore("function"), "Enclosing function", "context", ""),
         (Explore("forward"), "Forward", "history", ""),
         (
+            Explore("revisions"),
+            "Check new revisions",
+            "push rewrite retarget",
+            "",
+        ),
+        (Explore("delta"), "Compare new commits", "incremental", ""),
+        (
             Explore("tab next"),
             "Next review tab",
             "switch session",
