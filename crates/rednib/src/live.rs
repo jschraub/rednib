@@ -22,6 +22,7 @@ enum Page {
 }
 #[derive(Clone)]
 struct Source {
+    credential: rednib_infra::config::Credential,
     workspace: String,
     uid: Option<u64>,
     login: String,
@@ -29,7 +30,7 @@ struct Source {
 }
 impl Source {
     fn read(&self) -> Result<Page, Failure> {
-        let api = Github::connect(&self.login)?;
+        let api = Github::authenticate(&self.login, &self.credential)?;
         if self.uid.is_some_and(|id| id != api.account.id) {
             return Err(Failure::Mismatch);
         }
@@ -76,12 +77,23 @@ impl Live {
             .as_ref()
             .map_or("default", |s| s.label.as_str())
             .to_string();
+        let id = c
+            .resolved
+            .as_ref()
+            .and_then(|s| s.workspace.id.as_deref())
+            .unwrap_or(&workspace);
         let dir = settings::location("XDG_STATE_HOME", ".local/state")
             .ok_or(io::Error::other("Missing state directory"))?
-            .join(&workspace);
+            .join(id);
         let cache = Cache::open(&dir, &args[1])?;
         let identity = cache.identity().map_err(io::Error::other)?;
         let source = Source {
+            credential: c
+                .resolved
+                .as_ref()
+                .and_then(|s| s.workspace.credentials.get(&args[1]))
+                .cloned()
+                .unwrap_or_default(),
             workspace,
             uid: identity.as_ref().map(|v| v.0),
             login: args[1].clone(),
@@ -119,7 +131,8 @@ impl Live {
         );
         if let Some(t) = self.updated {
             c.workspace = format!(
-                "default / @{} / stale {}s / refreshing",
+                "{} / @{} / stale {}s / refreshing",
+                source.workspace,
                 source.login,
                 now() - t
             );

@@ -44,7 +44,33 @@ impl Options {
         })
     }
     pub fn offline(&self) -> io::Result<bool> {
-        if self.args == ["init"] {
+        if self.args.first().is_some_and(|a| a == "doctor") {
+            let s = config::resolve(&self.file, self.workspace.as_deref(), None)
+                .map_err(io::Error::other)?;
+            let installed = std::env::var_os("PATH")
+                .is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join("gh").is_file()));
+            println!(
+                "Workspace {} / gh present: {installed} / configured account: {}",
+                s.label,
+                s.workspace.github.is_some()
+            );
+            if self.args == ["doctor", "--network"] {
+                let login = s
+                    .workspace
+                    .github
+                    .ok_or(io::Error::other("Configure github first"))?;
+                rednib_infra::github::Github::authenticate(
+                    &login,
+                    &s.workspace
+                        .credentials
+                        .get(&login)
+                        .cloned()
+                        .unwrap_or_default(),
+                )
+                .map_err(|e| io::Error::other(e.advice()))?;
+                println!("Verified @{login}");
+            }
+        } else if self.args == ["init"] {
             if let Some(parent) = self.file.parent() {
                 std::fs::create_dir_all(parent)?;
             }

@@ -41,12 +41,23 @@ pub struct Override {
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Workspace {
+    pub id: Option<String>,
+    pub credentials: BTreeMap<String, Credential>,
     pub github: Option<String>,
     pub repositories: Vec<String>,
     pub appearance: Appearance,
     pub review: Review,
     pub writing: Writing,
     pub overrides: BTreeMap<String, Override>,
+}
+#[derive(Clone, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Credential {
+    #[default]
+    Gh,
+    Environment(String),
+    Command(Vec<String>),
+    Keyring(String),
 }
 pub struct Resolved {
     pub settings: Settings,
@@ -142,7 +153,11 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
     if settings.workspace.is_some() && !settings.workspaces.is_empty() {
         return Err("Use either workspace or workspaces".into());
     }
+    let mut ids = std::collections::BTreeSet::new();
     for (key, w) in &settings.workspaces {
+        if !ids.insert(w.id.as_ref().unwrap_or(key).to_ascii_lowercase()) {
+            return Err("Duplicate workspace ID".into());
+        }
         if !name(key) {
             return Err("Invalid workspace name".into());
         }
@@ -233,6 +248,24 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
     })
 }
 fn validate(w: &Workspace) -> Result<(), String> {
+    if w.id.as_deref().is_some_and(|s| !name(s))
+        || w.credentials.iter().any(|(login, source)| {
+            !name(login)
+                || match source {
+                    Credential::Command(cmd) => {
+                        cmd.first().is_none_or(|p| !Path::new(p).is_absolute())
+                            || cmd.iter().any(|a| a.contains('\0'))
+                    }
+                    Credential::Environment(var) => !name(var),
+                    Credential::Keyring(service) => !name(service),
+                    Credential::Gh => false,
+                }
+        })
+    {
+        return Err(
+            "Check workspace ID and credential references. Use absolute command paths.".into(),
+        );
+    }
     if w.github.as_deref().is_some_and(|s| !name(s))
         || w.repositories
             .iter()
@@ -249,6 +282,31 @@ pub fn schema() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ambiguous_and_renamed_workspaces() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("config.toml");
+        fs::write(
+            &f,
+            "[workspaces.work]\nid='org-a'\n[workspaces.home]\nid='personal'",
+        )
+        .unwrap();
+        assert!(resolve(&f, None, None).is_err());
+        let original = resolve(&f, Some("work"), None).unwrap().workspace.id;
+        fs::write(
+            &f,
+            "[workspaces.work]\nid='org-b'\n[workspaces.old]\nid='org-a'",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve(&f, Some("old"), None).unwrap().workspace.id,
+            original
+        );
+        assert_ne!(
+            resolve(&f, Some("work"), None).unwrap().workspace.id,
+            original
+        );
+    }
     #[test]
     fn included_paths_and_replacements() {
         let d = tempfile::tempdir().unwrap();

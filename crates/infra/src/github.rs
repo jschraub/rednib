@@ -81,6 +81,44 @@ pub struct Github {
     transport: Transport,
 }
 impl Github {
+    pub fn authenticate(login: &str, source: &crate::config::Credential) -> Result<Self, Failure> {
+        use crate::config::Credential::*;
+        let mut command = match source {
+            Gh => return Self::connect(login),
+            Environment(key) => {
+                return Self::with_token(
+                    login,
+                    std::env::var(key).map_err(|_| Failure::Credentials)?,
+                    "https://api.github.com",
+                );
+            }
+            Command(argv) => {
+                let mut cmd = std::process::Command::new(argv.first().ok_or(Failure::Credentials)?);
+                cmd.args(&argv[1..]);
+                cmd
+            }
+            Keyring(service) => {
+                #[cfg(target_os = "macos")]
+                let mut cmd = std::process::Command::new("/usr/bin/security");
+                #[cfg(target_os = "macos")]
+                cmd.args(["find-generic-password", "-s", service, "-a", login, "-w"]);
+                #[cfg(not(target_os = "macos"))]
+                let mut cmd = std::process::Command::new("secret-tool");
+                #[cfg(not(target_os = "macos"))]
+                cmd.args(["lookup", "service", service, "account", login]);
+                cmd
+            }
+        };
+        let out = command.output().map_err(|_| Failure::MissingTool)?;
+        if !out.status.success() {
+            return Err(Failure::Credentials);
+        }
+        Self::with_token(
+            login,
+            String::from_utf8(out.stdout).map_err(|_| Failure::Credentials)?,
+            "https://api.github.com",
+        )
+    }
     pub fn connect(login: &str) -> Result<Self, Failure> {
         Self::verify(login, Command::new("gh"), "https://api.github.com")
     }
@@ -98,6 +136,13 @@ impl Github {
             .trim()
             .to_owned();
         if !out.status.success() || token.is_empty() {
+            return Err(Failure::Credentials);
+        }
+        Self::with_token(login, token, base)
+    }
+    fn with_token(login: &str, token: String, base: &str) -> Result<Self, Failure> {
+        let token = token.trim().to_string();
+        if token.is_empty() || !name(login) {
             return Err(Failure::Credentials);
         }
         let client = Client::builder()

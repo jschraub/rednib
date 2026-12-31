@@ -8,6 +8,10 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
+Choose `--workspace NAME` with multiple named workspaces. Press `w` to cycle. Set a unique, stable `id` under each `[workspaces.NAME]` to retain its local data across renames. Use a new ID when reusing a name. Restore the old ID explicitly to reconnect. Without an ID the label is the storage key. Use `doctor` for local checks and `doctor --network` to verify an account.
+
+`github = "sam"` defaults to `gh`. To override it set `credentials.sam = { environment = "SAM_GITHUB_TOKEN" }`, `{ keyring = "rednib" }` (macOS Keychain or Linux `secret-tool`) or `{ command = ["/absolute/path/to/helper"] }` inside the workspace. Only use trusted settings. Credential commands execute locally and must return the token on stdout.
+
 `rednib init` creates a minimal file without replacing an existing one. `config validate`, `config show [OWNER/REPO]` and `config schema` work offline. Use `--config PATH` or `--workspace NAME`. See [workspace examples](docs/workspaces.md). The Configuration palette action shows effective interface settings and review defaults. Start with `--demo` to suppress configured GitHub access.
 
 Select a repository with Enter or use `rednib --github LOGIN OWNER/REPO`. Enter opens pull request metadata. Escape cancels pending results or returns to the list. Full hosted diffs follow in M3.
