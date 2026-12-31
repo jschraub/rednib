@@ -34,6 +34,7 @@ pub struct Writing {
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Override {
+    pub discovery: Option<rednib_core::inbox::Rules>,
     pub appearance: Appearance,
     pub review: Review,
     pub writing: Writing,
@@ -41,6 +42,7 @@ pub struct Override {
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Workspace {
+    pub discovery: rednib_core::inbox::Rules,
     pub organizations: Vec<String>,
     pub exclude: Vec<String>,
     pub account_requests: bool,
@@ -52,6 +54,14 @@ pub struct Workspace {
     pub review: Review,
     pub writing: Writing,
     pub overrides: BTreeMap<String, Override>,
+}
+impl Workspace {
+    pub fn rules(&self, repo: &str) -> &rednib_core::inbox::Rules {
+        self.overrides
+            .get(repo)
+            .and_then(|o| o.discovery.as_ref())
+            .unwrap_or(&self.discovery)
+    }
 }
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]

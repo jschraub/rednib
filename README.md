@@ -8,6 +8,8 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
+Monitored inboxes default to direct requests (including drafts), ready team requests and active reviews. Explicit repository browsing shows all open pulls. Set `[workspace.discovery]` or `[workspace.overrides."org/api".discovery]` with `modes = { direct = "both", team = "ready", all = "draft" }`. Other modes: `assigned`, `active`, `participated`, `owner`, `authored`. Missing metadata cannot satisfy a filter. Code-owner and active session signals require later integrations.
+
 Combine `repositories = ["org/api"]`, `organizations = ["org"]`, `exclude = ["org/archive"]` and `account_requests = true` inside a workspace. Direct requests outside the monitored set are marked. Add a repository to `repositories` to enroll it. An incomplete refresh keeps the last complete snapshot on disk.
 
 Choose `--workspace NAME` with multiple named workspaces. Press `w` to cycle. Set a unique, stable `id` under each `[workspaces.NAME]` to retain its local data across renames. Use a new ID when reusing a name. Restore the old ID explicitly to reconnect. Without an ID the label is the storage key. Use `doctor` for local checks and `doctor --network` to verify an account.

@@ -1221,6 +1221,7 @@ name = "rednib-core"
 version = "0.1.0-dev"
 dependencies = [
  "proptest",
+ "schemars",
  "serde",
  "time",
 ]

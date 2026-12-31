@@ -30,6 +30,31 @@ struct Source {
     repo: Option<String>,
 }
 impl Source {
+    fn rows(&self, pulls: &[Pull]) -> Vec<Change> {
+        let time = now();
+        pulls
+            .iter()
+            .filter_map(|p| {
+                if self
+                    .config
+                    .exclude
+                    .iter()
+                    .any(|r| p.repo.eq_ignore_ascii_case(r))
+                {
+                    return None;
+                }
+                let mut row = p.row(time);
+                if self.repo.as_deref() == Some("monitored") {
+                    let reasons = self.config.rules(&p.repo).reasons(p, &self.login);
+                    if reasons.is_empty() {
+                        return None;
+                    }
+                    row.description = format!("{} / {}", reasons.join(", "), row.description);
+                }
+                Some(row)
+            })
+            .collect()
+    }
     fn read(&self) -> Result<Page, Failure> {
         let api = Github::authenticate(&self.login, &self.credential)?;
         if self.uid.is_some_and(|id| id != api.account.id) {
@@ -132,7 +157,7 @@ impl Live {
             .flatten();
         let updated = snapshot.as_ref().map(|s| s.updated);
         let pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
-        app.changes = pulls.iter().map(|p| p.row(now())).collect();
+        app.changes = source.rows(&pulls);
         app.state = State::initial(&app.changes);
         let mut live = Self {
             cache,
@@ -241,7 +266,7 @@ impl Live {
                 }
                 self.source.uid = Some(uid);
                 self.pulls = pulls;
-                app.changes = self.pulls.iter().map(|p| p.row(now())).collect();
+                app.changes = self.source.rows(&self.pulls);
             }
             Err(e) => {
                 c.workspace = format!(

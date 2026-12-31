@@ -4,6 +4,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Pull {
+    pub team: bool,
+    pub team_ids: Vec<u64>,
+    pub active: bool,
+    pub participated: bool,
+    pub owner: bool,
+    pub ci: Option<String>,
+    pub paths: Option<Vec<String>>,
+    pub lines: Option<u64>,
+    pub status: Option<String>,
     pub outside: bool,
     pub id: u64,
     pub number: u64,
@@ -22,6 +31,114 @@ pub struct Pull {
     pub direct: bool,
     pub assigned: bool,
     pub bot: bool,
+}
+use schemars::JsonSchema;
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, Ord, PartialOrd, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Direct,
+    Team,
+    Active,
+    All,
+    Assigned,
+    Owner,
+    Participated,
+    Authored,
+}
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Both,
+    Ready,
+    Draft,
+}
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Rules {
+    pub modes: std::collections::BTreeMap<Mode, Stage>,
+    pub author: Option<String>,
+    pub label: Option<String>,
+    pub source: Option<String>,
+    pub target: Option<String>,
+    pub path: Option<String>,
+    pub max_lines: Option<u64>,
+    pub ci: Option<String>,
+    pub status: Option<String>,
+    pub repo: Option<String>,
+}
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            modes: [
+                (Mode::Direct, Stage::Both),
+                (Mode::Team, Stage::Ready),
+                (Mode::Active, Stage::Ready),
+            ]
+            .into(),
+            author: None,
+            label: None,
+            source: None,
+            target: None,
+            path: None,
+            max_lines: None,
+            ci: None,
+            status: None,
+            repo: None,
+        }
+    }
+}
+impl Rules {
+    pub fn reasons(&self, p: &Pull, login: &str) -> Vec<&'static str> {
+        let eligible = self
+            .author
+            .as_ref()
+            .is_none_or(|x| p.author.eq_ignore_ascii_case(x))
+            && self
+                .repo
+                .as_ref()
+                .is_none_or(|x| p.repo.eq_ignore_ascii_case(x))
+            && self.label.as_ref().is_none_or(|x| p.labels.contains(x))
+            && self.source.as_ref().is_none_or(|x| x == &p.source)
+            && self.target.as_ref().is_none_or(|x| x == &p.target)
+            && self.ci.as_ref().is_none_or(|x| Some(x) == p.ci.as_ref())
+            && self
+                .status
+                .as_ref()
+                .is_none_or(|x| Some(x) == p.status.as_ref())
+            && self
+                .max_lines
+                .is_none_or(|max| p.lines.is_some_and(|n| n <= max))
+            && self.path.as_ref().is_none_or(|x| {
+                p.paths
+                    .as_ref()
+                    .is_some_and(|paths| paths.iter().any(|path| path.starts_with(x)))
+            });
+        self.modes
+            .iter()
+            .filter_map(|(mode, stage)| {
+                if !eligible && *mode != Mode::Direct {
+                    return None;
+                }
+                if matches!(
+                    (stage, p.draft),
+                    (Stage::Ready, true) | (Stage::Draft, false)
+                ) {
+                    return None;
+                }
+                let (yes, reason) = match mode {
+                    Mode::Direct => (p.direct, "Direct request"),
+                    Mode::Team => (p.team, "Team request"),
+                    Mode::Active => (p.active, "Active review"),
+                    Mode::All => (true, "All open"),
+                    Mode::Assigned => (p.assigned, "Assigned"),
+                    Mode::Owner => (p.owner, "Code owner"),
+                    Mode::Participated => (p.participated, "Participated"),
+                    Mode::Authored => (p.author.eq_ignore_ascii_case(login), "Authored"),
+                };
+                yes.then_some(reason)
+            })
+            .collect()
+    }
 }
 impl Pull {
     pub fn age(&self, now: i64) -> Option<i64> {
@@ -62,6 +179,21 @@ impl Pull {
             },
             excerpt: format!("{} -> {} / {}", self.source, self.target, self.revision),
             ..Default::default()
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    proptest! {
+        #[test]
+        fn direct_is_independent(draft in any::<bool>(),team in any::<bool>(),filtered in any::<bool>()){
+            let p=Pull{draft,team,direct:true,..Default::default()};
+            let rules=Rules{author:filtered.then(||"sam".into()),..Default::default()};
+            let reasons=rules.reasons(&p,"sam");
+            prop_assert_eq!(reasons[0],"Direct request");
+            prop_assert_eq!(reasons.len(),1+usize::from(team&&!draft&&!filtered));
         }
     }
 }
