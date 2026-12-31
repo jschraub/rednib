@@ -1,4 +1,5 @@
 pub mod comparison;
+pub mod source;
 pub mod tree;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Change {
@@ -15,7 +16,7 @@ pub struct Change {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Diff {
     pub path: String,
-    pub lines: Vec<String>,
+    pub lines: Vec<source::SourceLine>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,6 +29,7 @@ pub enum Pane {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Review {
     pub tree: tree::Tree,
+    pub horizontal: u16,
     pub focus: Pane,
     pub highlighted: usize,
     pub open: usize,
@@ -157,7 +159,7 @@ mod tests {
     proptest! {
         #[test]
         fn pane_navigation_never_changes_the_open_file_by_browsing(events in proptest::collection::vec(0..5usize,0..100)){
-            let changes=[Change{files:(0..3).map(|i|Diff{path:i.to_string(),lines:vec![String::new();i+1]}).collect(),..Default::default()}];
+            let changes=[Change{files:(0..3).map(|i|Diff::parse(i.to_string(),&format!("@@ -1 +1 @@\n{}"," \n".repeat(i+1)))).collect(),..Default::default()}];
             let mut state=State::initial(&changes).update(&changes,Action::Open).0;
             for i in events{
                 let action=[Action::Left,Action::Right,Action::Up,Action::Down,Action::Open][i];

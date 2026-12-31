@@ -196,6 +196,84 @@ fn reader(
     hits.add(area, Target::Text(first));
 }
 
+fn code_line(
+    frame: &mut Frame,
+    area: Rect,
+    file: &rednib_core::Diff,
+    index: usize,
+    view: &Review,
+    active: bool,
+) {
+    let line = &file.lines[index];
+    let number = |v: Option<usize>| v.map(|n| n.to_string()).unwrap_or_default();
+    let marker = line.marker();
+    let color = match marker {
+        '+' => Color::Green,
+        '-' => Color::Red,
+        _ => Color::DarkGray,
+    };
+    let gutter = format!(
+        "{}{:>4} {:>4} {marker} ",
+        if active { ">" } else { " " },
+        number(line.before),
+        number(line.after)
+    );
+    let [prefix, body] = Layout::horizontal([Length(gutter.len() as u16), Fill(1)]).areas(area);
+    frame.render_widget(Span::styled(gutter, Style::new().fg(color)), prefix);
+    let text = source_text(&line.text);
+    let mut spans = Vec::new();
+    let other = line.peer.map(|p| source_text(&file.lines[p].text));
+    let common = other.as_ref().map(|o| {
+        text.chars()
+            .zip(o.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum::<usize>()
+    });
+    if let Some(n) = common {
+        spans.push(Span::raw(&text[..n]));
+        spans.push(Span::raw(&text[n..]).underlined());
+    } else if text.len() < 4096
+        && [".rs", ".ts", ".js", ".py", ".go"]
+            .iter()
+            .any(|ext| file.path.ends_with(ext))
+    {
+        for token in text.split_inclusive(char::is_whitespace) {
+            spans.push(match token.trim() {
+                "fn" | "let" | "mut" | "pub" | "async" | "if" | "else" | "return" | "def"
+                | "func" | "const" | "struct" | "class" | "impl" | "use" | "match" => {
+                    Span::raw(token).cyan()
+                }
+                _ => Span::raw(token),
+            });
+        }
+    } else {
+        spans.push(Span::raw(&text));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).scroll((0, view.horizontal)),
+        body,
+    );
+    if active {
+        frame
+            .buffer_mut()
+            .set_style(area, Style::new().reversed().bold());
+    }
+}
+fn source_text(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        match ch {
+            '\t' => out.push_str("    "),
+            c if c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') => {
+                out.extend(c.escape_default())
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn review(
     frame: &mut Frame,
     app: &App,
@@ -277,18 +355,19 @@ fn review(
     }
     let first = page(view.line, lines.height);
     hits.add(lines, Target::List(Some(Pane::Code), first));
-    for (i, text) in file
+    for (i, _) in file
         .lines
         .iter()
         .enumerate()
         .skip(first)
         .take(lines.height.into())
     {
-        row(
+        code_line(
             frame,
-            lines,
-            i - first,
-            text,
+            Rect::new(lines.x, lines.y + (i - first) as u16, lines.width, 1),
+            file,
+            i,
+            view,
             !c.overlay() && view.focus == Pane::Code && view.line == i,
         );
     }

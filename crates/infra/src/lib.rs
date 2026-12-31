@@ -72,26 +72,8 @@ impl Inbox for Demo {
                 description: description.into(),
                 excerpt: excerpt.into(),
                 files: vec![
-                    Diff {
-                        path: format!("src/{project}.rs"),
-                        lines: vec![
-                            "@@ -12,3 +12,4 @@".into(),
-                            "     // Prepare the next step".into(),
-                            format!("+    {excerpt}"),
-                            "     update();".into(),
-                            " }".into(),
-                        ],
-                    },
-                    Diff {
-                        path: "CHANGELOG.md".into(),
-                        lines: vec![
-                            "@@ -1,3 +1,3 @@".into(),
-                            " # Unreleased".into(),
-                            " ".into(),
-                            "-- No changes yet".into(),
-                            format!("+- {title} (#{id})"),
-                        ],
-                    },
+Diff::parse(format!("src/{project}.rs"),&format!("@@ -12,3 +12,4 @@\n     // Prepare the next step\n+    {excerpt}\n     update();\n }}")),
+Diff::parse("CHANGELOG.md".into(),&format!("@@ -1,3 +1,3 @@\n # Unreleased\n \n-- No changes yet\n+- {title} (#{id})")),
                 ],
             },
         )

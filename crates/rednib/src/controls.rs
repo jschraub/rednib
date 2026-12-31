@@ -420,6 +420,17 @@ impl Controls {
                 }
                 _ => (),
             }
+        } else if let Some(v) = &mut app.state.review
+            && v.focus == Pane::Code
+            && matches!(key.code, KeyCode::Char('[' | ']'))
+        {
+            v.horizontal = v
+                .horizontal
+                .saturating_add_signed(if key.code == KeyCode::Char('[') {
+                    -8
+                } else {
+                    8
+                });
         } else if let Some(name) = key_name(key) {
             if key.code == KeyCode::Esc && (!self.sequence.is_empty() || self.count > 0) {
                 self.sequence.clear();

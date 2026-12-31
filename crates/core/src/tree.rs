@@ -109,10 +109,7 @@ fn filter_preserves_open_file_and_line() {
     use crate::{Action::*, Diff, State};
     let change = Change {
         files: ["nested/lib/a", "nested/lib/b", "README"]
-            .map(|p| Diff {
-                path: p.into(),
-                lines: vec![" a".into(), " b".into()],
-            })
+            .map(|p| Diff::parse(p.into(), "@@ -1 +1 @@\n a\n b"))
             .into(),
         ..Default::default()
     };
