@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Pull {
+    pub outcome: Option<String>,
     pub discussions: Option<u64>,
     pub findings: Option<u64>,
     pub adjusted: Option<u64>,
@@ -157,10 +158,12 @@ impl Pull {
     pub fn row(&self, now: i64) -> Change {
         let age = self.age(now).map_or("?".into(), |d| format!("{d}d"));
         let status = format!(
-            "@{} / {} / open {age} / CI {}",
+            "@{} / {} / {} {age} / CI {} / {}",
             self.author,
             if self.draft { "Draft" } else { "Ready" },
-            self.ci.as_deref().unwrap_or("unknown")
+            self.outcome.as_deref().unwrap_or("open"),
+            self.ci.as_deref().unwrap_or("unknown"),
+            self.status.as_deref().unwrap_or("review unknown")
         );
         Change {
             id: self.id,

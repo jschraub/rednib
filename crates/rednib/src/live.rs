@@ -1,6 +1,7 @@
 use crate::Controls;
 use rednib_app::App;
 use rednib_core::queue::Decisions;
+use rednib_core::view::Section;
 use rednib_core::{Change, State, inbox::Pull};
 use rednib_infra::github::{Discovery, Failure, Github, Repo, name, repository};
 use rednib_infra::{cache::Cache, settings};
@@ -23,6 +24,7 @@ enum Page {
 }
 #[derive(Clone)]
 struct Source {
+    section: Section,
     target: Option<u64>,
     follows: Vec<(String, u64)>,
     views: rednib_core::view::Views,
@@ -54,6 +56,15 @@ impl Source {
                     return None;
                 }
                 let mut row = p.row(time);
+                if self.target.is_none() && !self.section.includes(p, &self.login) {
+                    return None;
+                }
+                if self.section != Section::Inbox || self.target.is_some() {
+                    if let Some(outcome) = &p.outcome {
+                        row.title.insert_str(0, &format!("[{outcome}] "));
+                    }
+                    return Some(((0, &p.created, p.id), row, p));
+                }
                 if view.compact {
                     row.title = format!("#{} {}", p.number, p.title);
                 }
@@ -110,7 +121,7 @@ impl Source {
         }
         rows.into_iter().map(|r| r.1).collect()
     }
-    fn read(&self) -> Result<Page, Failure> {
+    fn read(&self, previous: Vec<Pull>) -> Result<Page, Failure> {
         let api = Github::authenticate(&self.login, &self.credential)?;
         if self.uid.is_some_and(|id| id != api.account.id) {
             return Err(Failure::Mismatch);
@@ -124,7 +135,7 @@ impl Source {
                 },
             ));
         }
-        match &self.repo {
+        let mut page = match &self.repo {
             Some(repo) if repo == "monitored" => {
                 let mut batch = api.discover(&self.config);
                 for (repo, number) in &self.follows {
@@ -157,7 +168,46 @@ impl Source {
                 )
             }),
             None => api.repositories().map(Page::Repositories),
+        }?;
+        if let Page::Pulls(_, batch) = &mut page {
+            let ids: std::collections::HashSet<_> = batch.pulls.iter().map(|p| p.id).collect();
+            for old in previous {
+                if ids.contains(&old.id) {
+                    continue;
+                }
+                if old.outcome.is_some() {
+                    batch.pulls.push(old);
+                    continue;
+                }
+                let eligible = self.repo.as_deref() == Some(&old.repo)
+                    || self
+                        .config
+                        .repositories
+                        .iter()
+                        .any(|r| r.eq_ignore_ascii_case(&old.repo))
+                    || self.config.organizations.iter().any(|org| {
+                        old.repo
+                            .split('/')
+                            .next()
+                            .is_some_and(|owner| owner.eq_ignore_ascii_case(org))
+                    });
+                if !eligible
+                    || self
+                        .config
+                        .exclude
+                        .iter()
+                        .any(|r| r.eq_ignore_ascii_case(&old.repo))
+                {
+                    continue;
+                }
+                match api.pull(&old.repo, old.number) {
+                    Ok(p) if p.id == old.id && p.outcome.is_some() => batch.pulls.push(p),
+                    Ok(_) => batch.failures.push((old.repo, Failure::Invalid)),
+                    Err(e) => batch.failures.push((old.repo, e)),
+                }
+            }
         }
+        Ok(page)
     }
 }
 pub struct Live {
@@ -251,6 +301,7 @@ impl Live {
             || !config.organizations.is_empty()
             || config.account_requests;
         let source = Source {
+            section: Section::Inbox,
             target,
             follows: vec![],
             views: cache.local("views").map_err(io::Error::other)?,
@@ -322,8 +373,9 @@ impl Live {
         }
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
+        let previous = self.pulls.clone();
         thread::spawn(move || {
-            let _ = tx.send(source.read());
+            let _ = tx.send(source.read(previous));
         });
     }
     fn render(&mut self, app: &mut App) {
@@ -341,13 +393,32 @@ impl Live {
             return;
         }
         c.notice.clear();
+        if let Some(section) = match action {
+            "mine" => Some(Section::Mine),
+            "history" => Some(Section::History),
+            "inbox" => Some(Section::Inbox),
+            _ => None,
+        } {
+            match self.cache.local(section.key()) {
+                Ok(views) => {
+                    self.source.views = views;
+                    self.source.section = section;
+                    self.source.hidden = false;
+                    self.source.marks.clear();
+                    self.render(app);
+                    c.notice = format!("View: {action}");
+                }
+                Err(_) => c.notice = "Cannot load view".into(),
+            }
+            return;
+        }
         match self.source.views.edit(action, &self.source.config.views) {
             Err(e) => {
                 c.notice = e.into();
                 return;
             }
             Ok(Some(next)) => {
-                if self.cache.save("views", &next).is_err() {
+                if self.cache.save(self.source.section.key(), &next).is_err() {
                     c.notice = "Cannot save views".into();
                     return;
                 }
