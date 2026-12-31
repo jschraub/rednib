@@ -35,6 +35,7 @@ pub enum Command {
     ToggleOwner,
     RemoveRecent,
     Startup,
+    AnnotationHints,
     Monitored,
     Refresh,
     Mouse,
@@ -88,7 +89,7 @@ impl Binding {
             | Refresh
             | Review(Action::TogglePreview) => "Inbox",
             Find | FindChange | FindRepo | Next | Previous => "Search",
-            Fold | Split | DiffSigns => "Diff",
+            Fold | Split | DiffSigns | AnnotationHints => "Diff",
             Explore("threads") => "Discussions",
             Explore("submit" | "mark all and submit") => "Submission",
             Explore(
@@ -116,6 +117,7 @@ impl Binding {
         match self.command {
             Task(task) => task.description(),
             Startup => "Choose what opens when you launch RedNib in this workspace.",
+            AnnotationHints => "Choose how many preview lines appear below annotated code.",
             Monitored => "Open the combined inbox for monitored repositories and followed changes.",
             Find => "Search the current file.",
             FindChange => "Search across changed files.",
@@ -359,6 +361,7 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
     use Action::*;
     use Command::*;
     let mut entries = vec![
+        (AnnotationHints,"Annotation hints","display markers summaries comments notes asks instructions findings density preview lines",""),
         (
             Startup,
             "Startup preferences",
@@ -717,9 +720,42 @@ impl Reader {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Preference {
+    Startup(settings::Startup),
+    Hints(settings::AnnotationHints),
+}
+impl Preference {
+    pub fn choices(self) -> &'static [Self] {
+        use settings::{AnnotationHints::*, Startup::*};
+        match self {
+            Self::Startup(_) => &[
+                Self::Startup(Repositories),
+                Self::Startup(LastRepository),
+                Self::Startup(LastReview),
+            ],
+            Self::Hints(_) => &[
+                Self::Hints(MarkersOnly),
+                Self::Hints(OneLine),
+                Self::Hints(PerType),
+                Self::Hints(PerItem),
+            ],
+        }
+    }
+    pub fn label(self) -> &'static str {
+        use settings::AnnotationHints::*;
+        match self {
+            Self::Startup(s) => s.label(),
+            Self::Hints(MarkersOnly) => "Markers only",
+            Self::Hints(OneLine) => "One line total",
+            Self::Hints(PerType) => "One line per type",
+            Self::Hints(PerItem) => "One line per item",
+        }
+    }
+}
 pub struct Controls {
     pub findings: crate::findings::Panel,
-    pub startup_choice: Option<usize>,
+    pub preference: Option<(Preference, usize)>,
     pub monitored: bool,
     pub picker: crate::picker::Picker,
     pub readiness: Option<String>,
@@ -783,7 +819,7 @@ impl Default for Controls {
             inbox_back: None,
             inbox_label: "Inbox",
             picker: Default::default(),
-            startup_choice: None,
+            preference: None,
             monitored: false,
             map: Keymap::resolve(&settings::Keyboard::default()).unwrap(),
             workspace: "Synthetic workspace".into(),
@@ -827,12 +863,21 @@ impl Controls {
             }
         })
     }
-    pub fn choose_startup(&mut self, index: usize) {
-        if let Some(&choice) = settings::Startup::CHOICES.get(index) {
-            self.prefs.startup = Some(choice);
-            self.startup_choice = None;
-            self.notice = format!("Startup: {}", choice.label());
+    pub fn choose_preference(&mut self, index: usize) {
+        let Some((current, _)) = self.preference else {
+            return;
+        };
+        let Some(&choice) = current.choices().get(index) else {
+            return;
+        };
+        match choice {
+            Preference::Startup(value) => {
+                self.prefs.startup = Some(value);
+                self.notice = format!("Startup: {}", choice.label());
+            }
+            Preference::Hints(value) => self.prefs.annotation_hints = value,
         }
+        self.preference = None;
     }
     pub fn readiness_poll(&mut self) -> bool {
         let Some(rx) = &self.checking else {
@@ -852,7 +897,7 @@ impl Controls {
     pub fn blocks_review_refresh(&self) -> bool {
         self.board.visible
             || self.findings.open
-            || self.startup_choice.is_some()
+            || self.preference.is_some()
             || self.local.editor.is_some()
             || self.dialog.is_some()
             || self.inspect
@@ -1122,10 +1167,17 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
-            Command::Startup => {
-                self.startup_choice = settings::Startup::CHOICES
+            Command::Startup | Command::AnnotationHints => {
+                let current = if command == Command::Startup {
+                    Preference::Startup(self.startup())
+                } else {
+                    Preference::Hints(self.prefs.annotation_hints)
+                };
+                self.preference = current
+                    .choices()
                     .iter()
-                    .position(|v| *v == self.startup())
+                    .position(|v| *v == current)
+                    .map(|index| (current, index));
             }
             Command::Monitored => self.submitted = Some("monitored".into()),
             Command::SearchRepositories => self.picker.append(app, ""),
@@ -1335,13 +1387,17 @@ impl Controls {
     }
 
     pub fn key(&mut self, app: &mut App, key: KeyEvent) -> ControlFlow<()> {
-        if let Some(i) = self.startup_choice {
-            let n = settings::Startup::CHOICES.len();
+        if let Some((current, i)) = self.preference {
+            let n = current.choices().len();
             match key.code {
-                KeyCode::Up | KeyCode::Char('k') => self.startup_choice = Some((i + n - 1) % n),
-                KeyCode::Down | KeyCode::Char('j') => self.startup_choice = Some((i + 1) % n),
-                KeyCode::Enter => self.choose_startup(i),
-                KeyCode::Esc => self.startup_choice = None,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.preference = Some((current, (i + n - 1) % n))
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.preference = Some((current, (i + 1) % n))
+                }
+                KeyCode::Enter => self.choose_preference(i),
+                KeyCode::Esc => self.preference = None,
                 _ => (),
             }
             return ControlFlow::Continue(());
