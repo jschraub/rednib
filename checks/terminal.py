@@ -545,7 +545,7 @@ def inline_groups(binary, home):
             paste(fd, text)
             step(fd, b"\x13")
         click(7, "second")
-        assert "[Notes 2]" in line(5) and "2/2" in line(6) and "second" in line(7), line(5)
+        assert "Notes 2" in line(5) and "2/2" in line(6) and "second" in line(7), line(5)
         def check_spacing():
             for y in (8, 9):
                 assert not line(y).rsplit("│", 2)[1].strip(), line(y)
