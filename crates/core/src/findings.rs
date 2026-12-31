@@ -75,13 +75,16 @@ pub enum Status {
     Complete,
 }
 
+#[derive(Clone)]
 pub struct Fragment {
     pub attempt: usize,
     pub reason: &'static str,
     pub text: String,
 }
 
+#[derive(Clone)]
 pub struct Report {
+    pub tools: ToolActivity,
     pub pins: Pins,
     pub findings: Vec<Finding>,
     pub fragments: Vec<Fragment>,
@@ -89,9 +92,15 @@ pub struct Report {
     pub covered: Vec<String>,
     pub status: Status,
 }
+#[derive(Clone, Default)]
+pub struct ToolActivity {
+    pub reads: usize,
+    pub failed: usize,
+}
 impl Report {
     pub fn new(pins: Pins) -> Self {
         Self {
+            tools: Default::default(),
             pins,
             findings: vec![],
             fragments: vec![],

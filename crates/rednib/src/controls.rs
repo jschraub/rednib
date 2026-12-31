@@ -14,6 +14,8 @@ pub enum Command {
     Setup,
     Context,
     Readiness,
+    StartAgent,
+    Findings,
     LeftPane,
     Find,
     FindChange,
@@ -101,7 +103,7 @@ impl Binding {
                 "context" | "function" | "expand all" | "reveal all" | "wrap" | "inspect" | "link"
                 | "reading" | "full before" | "full after",
             ) => "Diff",
-            Explore(_) | Details | Setup | Context | Readiness => "Review",
+            Explore(_) | Details | Setup | Context | Readiness | StartAgent | Findings => "Review",
             Startup | Review(Action::Quit) | Palette | Help | Reload | Inspect | Queue | Mouse => {
                 "General"
             }
@@ -126,6 +128,10 @@ impl Binding {
             Details => "Inspect the change description, revisions and diff coverage.",
             Context => "Inspect and select material for one Managed investigation.",
             Readiness => "Check OpenCode and required instructions without sending code.",
+            StartAgent => {
+                "Confirm a simulated run in demo mode. Live assistance requires verified isolation and billing."
+            }
+            Findings => "Inspect progress, evidence and coverage. Choose when to reveal findings.",
             Setup => "Preview criteria and edit the private brief without starting an agent.",
             Review(Action::Open) => "Open the selected item.",
             Review(Action::TogglePreview) => "Show or hide details for the selected pull request.",
@@ -255,7 +261,19 @@ impl Binding {
             {
                 Some("Open a change first")
             }
-            Command::Setup | Command::Context
+            Command::StartAgent | Command::Findings
+                if controls.inbox_label == "Repositories"
+                    || app.state.index(&app.changes).is_none() =>
+            {
+                Some("Select a change first")
+            }
+            Command::StartAgent if !controls.findings.demo => {
+                Some("Managed assistance disabled / Check OpenCode readiness")
+            }
+            Command::StartAgent if controls.findings.running() => {
+                Some("A simulated review is running")
+            }
+            Command::Setup | Command::Context | Command::StartAgent | Command::Findings
                 if controls.explorer.preview.is_some()
                     || app
                         .state
@@ -308,7 +326,15 @@ impl Binding {
             }
             Command::Review(Open)
                 if pane == Some(Pane::Code)
-                    && (controls.local.reading || controls.local.active.is_none()) =>
+                    && (controls.local.reading
+                        || (controls.local.active.is_none()
+                            && !app
+                                .state
+                                .index(&app.changes)
+                                .zip(app.state.review.as_ref())
+                                .is_some_and(|(i, v)| {
+                                    controls.line_findings(&app.changes[i], v).next().is_some()
+                                }))) =>
             {
                 Some("Select a file in Files")
             }
@@ -554,6 +580,18 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
             "managed preflight sign-in skills subscription agent",
             "",
         ),
+        (
+            StartAgent,
+            "Start agent review",
+            "managed run simulated demo",
+            "A",
+        ),
+        (
+            Findings,
+            "Review findings",
+            "agent progress results coverage reveal",
+            "O",
+        ),
         (LeftPane, "Previous pane", "before files", "Left"),
         (Review(Left), "Files", "focus left", "e Tab"),
         (Review(Right), "Code", "focus right diff", "Right"),
@@ -680,6 +718,7 @@ impl Reader {
 }
 
 pub struct Controls {
+    pub findings: crate::findings::Panel,
     pub startup_choice: Option<usize>,
     pub monitored: bool,
     pub picker: crate::picker::Picker,
@@ -733,6 +772,7 @@ impl Default for Controls {
             review_info: false,
             setup: None,
             readiness: None,
+            findings: Default::default(),
             checking: None,
             context: None,
             diff: Default::default(),
@@ -811,6 +851,7 @@ impl Controls {
     }
     pub fn blocks_review_refresh(&self) -> bool {
         self.board.visible
+            || self.findings.open
             || self.startup_choice.is_some()
             || self.local.editor.is_some()
             || self.dialog.is_some()
@@ -947,9 +988,11 @@ impl Controls {
                 add(Char('z'), "Ctrl+Z", "Undo");
                 add(Char('y'), "Ctrl+Y", "Redo");
             }
-        } else if self.local.groups.is_some() {
+        } else if let Some(g) = &self.local.groups {
             add(Esc, "Esc", "Back");
-            add(Enter, "Enter", "Edit");
+            if g.finding().is_none() {
+                add(Enter, "Enter", "Edit");
+            }
             add(Down, "Down", "Next");
             add(Up, "Up", "Previous");
             add(Right, "Right", "Next type");
@@ -1105,6 +1148,8 @@ impl Controls {
             Command::Modal(_) => unreachable!(),
             Command::Explore(action) => self.submitted = Some(action.into()),
             Command::Setup => self.open_setup(app),
+            Command::StartAgent => self.prepare_agent(app),
+            Command::Findings => self.show_findings(app),
             Command::Readiness => {
                 if let (Some(path), Some(i)) = (self.config.clone(), app.state.index(&app.changes))
                 {
@@ -1237,12 +1282,10 @@ impl Controls {
             Command::Review(Action::Open) if app.state.review.is_some() => {
                 if !self.local.reading
                     && self.explorer.preview.is_none()
-                    && let Some(s) = &self.local.active
                     && let Some(i) = app.state.index(&app.changes)
                     && let Some(v) = &app.state.review
                     && v.focus == Pane::Code
-                    && let Some(groups) =
-                        crate::groups::Groups::collect(&s.work, &app.changes[i], v, false)
+                    && let Some(groups) = self.inline_groups(&app.changes[i], v)
                 {
                     self.local.groups = Some(groups);
                     return ControlFlow::Continue(());

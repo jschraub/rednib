@@ -78,6 +78,24 @@ instruction-only skills. RedNib discards the account details. OAuth metadata
 alone cannot establish the billing route, model access, renewal or policy
 enforcement. Managed execution stays disabled until those checks pass.
 
+### Try simulated findings
+
+In `--demo`, highlight a PR in the inbox or open its diff. Press **A**
+or choose **Ctrl+P → Start agent review**.
+Press `c` to inspect context or Enter to confirm. The demo replays two
+delayed responses against selected patches without starting OpenCode.
+Keep browsing or editing while it runs. Findings appear beneath the affected
+lines. Press **Enter** on a flagged line or click the summary to inspect
+the inline **Findings** tab. Left/Right switches between drafts, notes,
+instructions and findings. Up/Down cycles through items in a tab.
+Esc returns to the same line. In the diff, **O**
+opens the nearest finding in the current file. **Ctrl+P → Review findings**
+also opens the results.
+Up/Down moves between findings, Tab shows coverage, F3 changes size and
+Esc returns to the diff. Press `v` to cycle between live, completion and
+manual reveal. Press `r` to reveal the current run. RedNib remembers the
+reveal preference. Demo results last until the next run or exit.
+
 ### Write a local review
 
 Open a comparison and press `c` on a line or range. The editor opens just below the last selected line, in the corresponding pane of a split diff. Press F3 to expand it or return to the code. This starts a local review. Browsing alone leaves progress untouched. Use **Start local review** to pin the current comparison before writing.
@@ -100,7 +118,7 @@ Open a comparison and press `c` on a line or range. The editor opens just below 
 
 Diff gutters show `+` and `-` by default. Use **Ctrl+P → Hide diff signs** to rely on red and green line numbers in both layouts. RedNib remembers the choice. Monochrome and ASCII modes always show the signs.
 
-A gutter dot (`*` with icons off) marks lines with saved or unfinished annotations. Red indicates a review draft, amber a private note, blue an instruction and the accent color a mix. Select the line to read the summary.
+A gutter dot (`*` with icons off) marks annotated lines. Red indicates a review draft, amber a private note, blue an instruction, magenta a finding and the accent color a mix. A single item shows its first nonblank line in italics beneath the code. Multiple items share one row of counts by type. Click a count to open that tab.
 
 Ctrl+P searches the actions available in the editor or annotation groups. Esc dismisses the palette without changing your text. `:edit N` resumes any unfinished edit of that item. Save or cancel it before converting or relocating the item.
 

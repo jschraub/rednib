@@ -1116,6 +1116,32 @@ fn review(
     let height = usize::from(lines.height.max(1));
     let start = page(center, lines.height).saturating_sub(height);
     let mut visual = vec![];
+    let opened = c.local.groups.as_ref().filter(|g| !g.all);
+    let groups = if c.local.editor.is_none()
+        && c.local.groups.is_none()
+        && view.focus == Pane::Code
+        && !c.local.reading
+        && c.explorer.preview.is_none()
+        && lines.height > 2
+        && view.fold_at(current.aligned).is_none()
+    {
+        c.inline_groups(change, view)
+    } else {
+        None
+    };
+    let work = c.local.active.as_ref().map(|s| &s.work);
+    let empty = Default::default();
+    let saved = work.unwrap_or(&empty);
+    let mut hints = Vec::new();
+    let findings = c
+        .findings
+        .visible(
+            c.storage.as_deref().unwrap_or("default"),
+            change,
+            c.prefs.reveal,
+        )
+        .filter(|_| c.explorer.preview.is_none() && lines.height > 2)
+        .map_or(&[][..], |report| report.findings.as_slice());
     let mut cursor = 0;
     for pair in rows.into_iter().skip(start).take(height * 3) {
         if let Some(i) = pair[0]
@@ -1124,7 +1150,7 @@ fn review(
             if (fold.start..=fold.end).contains(&current.aligned) {
                 cursor = visual.len()
             }
-            visual.push((pair, 0));
+            visual.push((pair, 0, [None; 2]));
             continue;
         }
         if pair.contains(&Some(view.line)) {
@@ -1145,31 +1171,55 @@ fn review(
             1
         };
         for n in 0..height {
-            visual.push((pair, n as u16))
+            visual.push((pair, n as u16, [None; 2]))
+        }
+        if c.local.reading
+            || c.explorer.preview.is_some()
+            || lines.height <= 2
+            || (findings.is_empty() && saved.items.is_empty() && saved.unfinished.is_empty())
+        {
+            continue;
+        }
+        let mut summary = [None; 2];
+        for side in [Before, After] {
+            let col = usize::from(view.split && side == After);
+            let Some(i) = pair[col] else { continue };
+            if file.lines[i].number(side).is_none() {
+                continue;
+            }
+            if i == view.line
+                && side == selected
+                && (groups.is_some() || opened.is_some() || editing.is_some())
+            {
+                continue;
+            }
+            if let Some(anchor) = view.line_anchor(change, i, side)
+                && let Some(g) =
+                    crate::groups::Groups::ending_at(saved, anchor, &file.path, findings)
+            {
+                if summary[col].is_some() {
+                    visual.push(([None; 2], 0, summary));
+                    summary = [None; 2];
+                }
+                summary[col] = Some(hints.len());
+                hints.push((i, side, g));
+            }
+        }
+        if summary != [None; 2] {
+            visual.push(([None; 2], 0, summary));
         }
     }
-    let opened = c.local.groups.as_ref().filter(|g| !g.all);
-    let groups = c
-        .local
-        .active
-        .as_ref()
-        .filter(|_| {
-            c.local.editor.is_none()
-                && c.local.groups.is_none()
-                && view.focus == Pane::Code
-                && !c.local.reading
-                && c.explorer.preview.is_none()
-                && lines.height > 2
-                && view.fold_at(current.aligned).is_none()
-        })
-        .and_then(|s| crate::groups::Groups::collect(&s.work, change, view, false));
     let mut first = page(cursor, lines.height);
-    let work = c.local.active.as_ref().map(|s| &s.work);
     let active_range = opened
-        .zip(work)
-        .map(|(g, w)| g.item(w, g.active()).1.location())
-        .filter(|loc| loc.first > 0 && loc.side == selected)
-        .map(|loc| loc.first..=loc.last)
+        .and_then(|g| g.finding())
+        .map(|f| f.first..=f.last)
+        .or_else(|| {
+            opened
+                .zip(work)
+                .map(|(g, w)| g.item(w, g.active()).1.location())
+                .filter(|loc| loc.first > 0 && loc.side == selected)
+                .map(|loc| loc.first..=loc.last)
+        })
         .or_else(|| {
             view.origin?;
             let anchor = view.anchor(change)?;
@@ -1177,14 +1227,12 @@ fn review(
         });
     let reserved = if editing.is_some() && lines.height >= 4 {
         7
-    } else if let (Some(g), Some(work)) = (opened, work)
+    } else if let Some(g) = opened
         && lines.height >= 5
     {
-        annotations::height(g, work, pane_width)
+        annotations::height(g, saved, pane_width)
     } else {
-        groups
-            .as_ref()
-            .map_or(0, |g| g.ordered().count().min(4) as u16)
+        u16::from(groups.is_some())
     }
     .min(lines.height.saturating_sub(1));
     if reserved > 0
@@ -1193,7 +1241,7 @@ fn review(
         let after = cursor
             + visual[cursor..]
                 .iter()
-                .take_while(|(pair, _)| pair.contains(&Some(view.line)))
+                .take_while(|(pair, _, _)| pair.contains(&Some(view.line)))
                 .count();
         // Reserve matching rows on both sides, but draw only in the annotated pane.
         first = first.max(after.saturating_sub(usize::from(lines.height - reserved)));
@@ -1203,14 +1251,14 @@ fn review(
             pane.width,
             reserved,
         );
-        if let (Some(groups), Some(work)) = (groups, work) {
-            annotations::summaries(frame, slot, hits, &groups, work, c.prefs.theme);
+        if let Some(groups) = groups {
+            annotations::summaries(frame, slot, hits, &groups, saved, c.prefs.theme, None);
         } else {
             *inline = Some(slot);
         }
         visual.splice(
             after..after,
-            std::iter::repeat_n(([None, None], 0), usize::from(reserved)),
+            std::iter::repeat_n(([None, None], 0, [None; 2]), usize::from(reserved)),
         );
     }
     let mut focused = tree;
@@ -1226,12 +1274,26 @@ fn review(
         if view.focus == Pane::Code && side == selected {
             focused = area
         }
-        for (y, (pair, n)) in visual
+        for (y, (pair, n, summary)) in visual
             .iter()
             .skip(first)
             .take(body.height.into())
             .enumerate()
         {
+            if let Some(index) = summary[col] {
+                let (i, source_side, g) = &hints[index];
+                let slot = Rect::new(body.x, body.y + y as u16, body.width, 1);
+                annotations::summaries(
+                    frame,
+                    slot,
+                    hits,
+                    g,
+                    saved,
+                    c.prefs.theme,
+                    Some((*i, *source_side)),
+                );
+                continue;
+            }
             let Some(i) = pair[col] else { continue };
             if let Some(fold) = view.fold_at(file.lines[i].aligned) {
                 let target = Rect::new(body.x, body.y + y as u16, body.width, 1);
@@ -1285,11 +1347,24 @@ fn review(
                 && !highlighted
                 && !rect.is_empty()
                 && c.explorer.preview.is_none()
-                && let Some(work) = work
+                && !c.local.reading
             {
                 let marker = |preferred| {
                     let anchor = view.line_anchor(change, i, preferred)?;
-                    Some((anchor.side, annotations::marker(work, &anchor)?))
+                    let local = annotations::marker(saved, &anchor);
+                    let finding = findings.iter().any(|f| {
+                        f.path == file.path
+                            && f.side == anchor.side
+                            && f.first <= anchor.last
+                            && f.last >= anchor.first
+                    });
+                    let color = match (local, finding) {
+                        (Some(_), true) => ACCENT,
+                        (None, true) => Color::Magenta,
+                        (Some(color), false) => color,
+                        _ => return None,
+                    };
+                    Some((anchor.side, color))
                 };
                 let mut mark = marker(side);
                 if mark.is_none()
@@ -1661,8 +1736,28 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         }
     }
     frame.render_widget(hotkeys(&tag), rect);
+    let selected_change = app.state.index(&app.changes).map(|i| &app.changes[i]);
+    let progress = selected_change
+        .filter(|_| controls.explorer.preview.is_none())
+        .and_then(|change| {
+            controls.findings.summary(
+                controls.storage.as_deref().unwrap_or("default"),
+                change,
+                controls.prefs.reveal,
+            )
+        });
+    let agent_hint = if progress.is_some() {
+        Command::Findings
+    } else {
+        Command::StartAgent
+    };
+    let show_agent = controls.findings.demo && controls.explorer.preview.is_none();
     if header.height > 1 {
-        let notice = safe(&controls.notice);
+        let notice = [safe(&controls.notice), progress.unwrap_or_default()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("  /  ");
         let status = if let Some(refresh) = &controls.refresh_status {
             let mut spans = vec![Span::raw(refresh.as_str()).bold()];
             if !notice.is_empty() {
@@ -1684,14 +1779,26 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                 [Review(Back), Review(Up), Review(Down)]
             } else {
                 match view.focus {
-                    Pane::Files => [Review(Open), Review(Right), Review(Back)],
+                    Pane::Files => [
+                        Review(Open),
+                        if show_agent {
+                            agent_hint
+                        } else {
+                            Review(Right)
+                        },
+                        Review(Back),
+                    ],
                     Pane::Code
                         if app
                             .state
                             .index(&app.changes)
                             .is_some_and(|i| app.changes[i].tree_revision.is_none()) =>
                     {
-                        [Review(Left), Command::Split, Review(Back)]
+                        [
+                            if show_agent { agent_hint } else { Review(Left) },
+                            Command::Split,
+                            Review(Back),
+                        ]
                     }
                     Pane::Code => [Review(Left), Review(Back), Help],
                 }
@@ -1707,7 +1814,9 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             inbox(frame, app, body, hits, controls),
             [
                 Review(Open),
-                if controls.selected_pin.is_some() {
+                if show_agent {
+                    agent_hint
+                } else if controls.selected_pin.is_some() {
                     Command::TogglePin
                 } else {
                     Review(TogglePreview)
@@ -1745,6 +1854,8 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             }
             if let Some(key) = b.keys.first() {
                 let label = match (command, controls.selected_pin) {
+                    (Command::StartAgent, _) => "Agent review",
+                    (Command::Findings, _) => "Findings",
                     (Command::ToggleOwner, _)
                         if app.state.index(&app.changes).is_some_and(|i| {
                             controls.picker.collapsed(&app.changes[i]).is_some()
@@ -1781,17 +1892,20 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             footer,
         );
     }
-    if let Some(g) = &controls.local.groups
-        && let Some(s) = &controls.local.active
-    {
-        if let Some(slot) = inline {
-            annotations::panel(frame, slot, hits, controls, g, &s.work);
+    if let Some(g) = &controls.local.groups {
+        let empty = Default::default();
+        let work = controls.local.active.as_ref().map_or(&empty, |s| &s.work);
+        if let Some(slot) = inline.or_else(|| {
+            (g.count(crate::groups::FINDINGS) > 0).then(|| body.centered(Max(84), Max(14)))
+        }) {
+            clear_overlay(frame, slot);
+            annotations::panel(frame, slot, hits, controls, g, work);
             return;
         }
         let area = body.centered(Max(84), Max(12));
         clear_overlay(frame, area);
         let block = rule(Borders::ALL, theme).title(format!(" {} ", g.summary()));
-        let text = g.text(&s.work);
+        let text = g.text(work);
         frame.render_widget(
             Paragraph::new(description_lines(&text).collect::<Vec<_>>())
                 .block(block)
@@ -1992,7 +2106,9 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         };
         frame.render_widget(Paragraph::new(tips).wrap(Wrap { trim: false }), help);
     }
-    if controls.context.is_some() {
+    if controls.findings.open {
+        findings_panel(frame, app, controls, hits);
+    } else if controls.context.is_some() {
         context_panel(frame, controls, hits);
     } else if controls.setup.is_some() {
         setup_panel(frame, app, controls, hits);
@@ -2047,6 +2163,118 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             true,
         );
     }
+}
+
+fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) {
+    hits.clear();
+    let p = &mut c.findings;
+    let area = if p.full {
+        frame.area()
+    } else {
+        frame.area().centered(Max(86), Max(21))
+    };
+    clear_overlay(frame, area);
+    let title = if p.launch.is_some() {
+        " Start demo review "
+    } else {
+        " Review findings "
+    };
+    let block = rule(Borders::ALL, c.prefs.theme)
+        .padding(Padding::horizontal(1))
+        .title(title);
+    let [body, hints] = Layout::vertical([Fill(1), Length(1)]).areas(block.inner(area));
+    frame.render_widget(block, area);
+    let mut lines = vec![];
+    let keys = if let Some(launch) = &p.launch {
+        lines.extend(launch.iter().map(|s| Line::from(safe(s))));
+        "[Enter] Start  [c] Review context  [Esc] Cancel"
+    } else {
+        let Some(i) = app.state.index(&app.changes) else {
+            return;
+        };
+        let change = &app.changes[i];
+        let workspace = c.storage.as_deref().unwrap_or("default");
+        lines.push(Line::from(
+            p.summary(workspace, change, c.prefs.reveal)
+                .unwrap_or_else(|| "No run for this comparison".into()),
+        ));
+        lines.push(Line::from(vec![
+            Span::raw("[v]").fg(ACCENT),
+            Span::raw(format!(" Reveal: {:?}   ", c.prefs.reveal)),
+            Span::raw("[r]").fg(ACCENT),
+            Span::raw(" Reveal now"),
+        ]));
+        lines.push(Line::default());
+        if let Some(report) = p.visible(workspace, change, c.prefs.reveal) {
+            if p.details {
+                lines.push("Reported coverage".bold().into());
+                lines.extend(report.covered.iter().map(|s| Line::from(safe(s))));
+                let tools = &report.tools;
+                if tools.reads + tools.failed == 0 {
+                    lines.push("Tools: none".dim().into());
+                } else {
+                    lines.push(
+                        format!(
+                            "Pinned reads: {} complete / {} failed",
+                            tools.reads, tools.failed
+                        )
+                        .dim()
+                        .into(),
+                    );
+                }
+                for gap in &report.limitations {
+                    lines.extend(description_lines(gap))
+                }
+                for fragment in &report.fragments {
+                    lines
+                        .push(format!("Attempt {} / {}", fragment.attempt, fragment.reason).into());
+                    lines.extend(description_lines(&fragment.text));
+                }
+            } else if let Some(f) = report.findings.get(p.selected) {
+                lines.push(
+                    format!(
+                        "Finding {}/{}   {}   {:?} {}–{}",
+                        p.selected + 1,
+                        report.findings.len(),
+                        safe(&f.path),
+                        f.side,
+                        f.first,
+                        f.last
+                    )
+                    .into(),
+                );
+                lines.push(
+                    format!(
+                        "{:?} severity / {:?} confidence / {}",
+                        f.severity,
+                        f.confidence,
+                        safe(&f.category)
+                    )
+                    .dim()
+                    .into(),
+                );
+                lines.push(Line::default());
+                lines.extend(description_lines(&f.message));
+                for (label, text) in [("Evidence", &f.evidence), ("Proposed remedy", &f.remedy)] {
+                    lines.push(Line::default());
+                    lines.push(label.bold().into());
+                    lines.extend(description_lines(text));
+                }
+                for limit in &f.limitations {
+                    lines.push(safe(limit).dim().into())
+                }
+            }
+        }
+        "[Up/Down] Finding  [Tab] Coverage  [F3] Size  [Esc] Back"
+    };
+    let content = Paragraph::new(lines).wrap(Wrap { trim: false });
+    p.scroll.last = content
+        .line_count(body.width)
+        .saturating_sub(body.height.into())
+        .min(u16::MAX as usize) as u16;
+    p.scroll.row = p.scroll.row.min(p.scroll.last);
+    frame.render_widget(content.scroll((p.scroll.row, 0)), body);
+    frame.render_widget(hotkeys(keys), hints);
 }
 
 fn context_panel(frame: &mut Frame, c: &mut Controls, hits: &mut Hits) {
@@ -3025,6 +3253,49 @@ mod tests {
         assert!(!screen(&app, 70, 30).contains("verified_bytes"));
         app.changes.clear();
         assert!(screen(&app, 70, 30).contains("No proposed changes"));
+    }
+    #[test]
+    fn inline_hint_italicizes_only_the_single_item_preview() {
+        use rednib_core::{
+            annotation::{Destination, Item, Location},
+            session::{Session, Work},
+        };
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let change = &app.changes[0];
+        let item = Item {
+            original: Location::capture(change, app.state.review.as_ref().unwrap(), "").unwrap(),
+            destination: Destination::Note,
+            text: "\n  Verify fallback\nsecond line".into(),
+            copied_from: None,
+            link: None,
+            replacement: None,
+            placement: None,
+        };
+        let mut c = Controls::default();
+        c.local.active = Some(Session {
+            id: 1,
+            version: 1,
+            source: change.clone(),
+            work: Work {
+                items: vec![item],
+                ..Default::default()
+            },
+        });
+        let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        for line in [0, 1] {
+            app.state.review.as_mut().unwrap().line = line;
+            term.draw(|frame| draw(frame, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let buf = term.backend().buffer();
+            let row = (0..120).map(|x| buf[(x, 4)].symbol()).collect::<String>();
+            let start = row[..row.find("Verify fallback").unwrap()].chars().count() as u16;
+            assert!(row.contains("1 private note") && !row.contains("second line"));
+            assert_eq!(row.contains("[Enter]"), line == 0);
+            assert!(buf[(start, 4)].modifier.contains(Modifier::ITALIC));
+            assert!(!buf[(start - 3, 4)].modifier.contains(Modifier::ITALIC));
+            assert!(!buf[(start, 5)].modifier.contains(Modifier::ITALIC));
+        }
     }
     #[test]
     fn reopening_saved_ranges_highlights_only_the_active_annotation() {

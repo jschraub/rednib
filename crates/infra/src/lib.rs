@@ -10,6 +10,56 @@ pub mod workspaces;
 use rednib_core::{Change, Diff};
 
 pub struct Demo;
+impl Demo {
+    fn patches(project: &str, title: &str, id: u64, excerpt: &str) -> [(String, String); 2] {
+        [
+            (
+                format!("src/{project}.rs"),
+                format!(
+                    "@@ -12,3 +12,4 @@\n     // Prepare the next step\n+    {excerpt}\n     update();\n }}"
+                ),
+            ),
+            (
+                "CHANGELOG.md".into(),
+                format!("@@ -1,3 +1,3 @@\n # Unreleased\n \n-- No changes yet\n+- {title} (#{id})"),
+            ),
+        ]
+    }
+    pub fn pinned(change: &Change) -> Option<Change> {
+        use rednib_core::comparison::{Comparison, Patch, Pins};
+        let mut fixture = Demo.changes().into_iter().find(|c| {
+            c.id == change.id && c.project == change.project && c.files == change.files
+        })?;
+        let pin: rednib_core::comparison::Commit =
+            format!("{:040x}", fixture.id).try_into().ok()?;
+        let files = Self::patches(
+            &fixture.project,
+            &fixture.title,
+            fixture.id,
+            &fixture.excerpt,
+        )
+        .into_iter()
+        .map(|(filename, patch)| Patch {
+            filename,
+            previous_filename: None,
+            status: "modified".into(),
+            additions: None,
+            deletions: None,
+            patch: Some(patch),
+        })
+        .collect();
+        fixture.comparison = Some(Comparison {
+            pins: Pins {
+                base: pin.clone(),
+                target: pin.clone(),
+                head: pin,
+            },
+            files,
+            truncated: false,
+        });
+        Some(fixture)
+    }
+}
 
 impl Inbox for Demo {
     fn changes(&self) -> Vec<Change> {
@@ -69,8 +119,8 @@ impl Inbox for Demo {
                 pinned: false,
                 inbox_row: None,
                 comparison: None,
-                target:"main".into(),
-                number:Some(id),
+                target: "main".into(),
+                number: Some(id),
                 tree_revision: None,
                 id,
                 title: title.into(),
@@ -78,10 +128,10 @@ impl Inbox for Demo {
                 status: status.into(),
                 description: description.into(),
                 excerpt: excerpt.into(),
-                files: vec![
-Diff::parse(format!("src/{project}.rs"),&format!("@@ -12,3 +12,4 @@\n     // Prepare the next step\n+    {excerpt}\n     update();\n }}")),
-Diff::parse("CHANGELOG.md".into(),&format!("@@ -1,3 +1,3 @@\n # Unreleased\n \n-- No changes yet\n+- {title} (#{id})")),
-                ],
+                files: Self::patches(project, title, id, excerpt)
+                    .into_iter()
+                    .map(|(path, text)| Diff::parse(path, &text))
+                    .collect(),
             },
         )
         .collect()

@@ -1,5 +1,5 @@
 use super::*;
-use crate::groups::Groups;
+use crate::groups::{FINDINGS, Groups};
 use rednib_core::discussion::{Link, Thread};
 use rednib_core::session::Work;
 
@@ -19,7 +19,7 @@ fn message(text: &str) -> Paragraph<'static> {
 }
 
 fn ink(group: usize) -> Color {
-    [Color::Red, Color::Yellow, Color::Blue][group]
+    [Color::Red, Color::Yellow, Color::Blue, Color::Magenta][group]
 }
 
 pub(super) fn marker(work: &Work, anchor: &rednib_core::source::Anchor<'_>) -> Option<Color> {
@@ -44,6 +44,9 @@ pub(super) fn height(g: &Groups, work: &Work, width: u16) -> u16 {
     let lines = g
         .ordered()
         .map(|key| {
+            if key.0 == FINDINGS {
+                return 9;
+            }
             let (_, item) = g.item(work, key);
             let lines = Paragraph::new(description_lines(&item.text).take(7).collect::<Vec<_>>())
                 .wrap(Wrap { trim: false })
@@ -72,51 +75,70 @@ pub(super) fn summaries(
     g: &Groups,
     work: &Work,
     theme: Theme,
+    source: Option<(usize, rednib_core::source::Side)>,
 ) {
-    for (i, key @ (group, pos)) in g.ordered().take(area.height.into()).enumerate() {
-        let target = Rect::new(area.x, area.y + i as u16, area.width, 1);
-        let (unfinished, item) = g.item(work, key);
-        let n = g.count(group);
-        let name = if n == 1 {
-            ["1 review draft", "1 private note", "1 instruction"][group]
-        } else {
-            item.destination.label()
-        };
-        let mut spans = vec![Span::raw("  ")];
-        if i == 0 {
-            spans.push(Span::raw("[Enter] ").fg(ACCENT));
-        } else {
-            spans.push(Span::raw("        "));
-        }
-        let number = if n > 1 {
-            format!(" {}", pos + 1)
-        } else {
-            String::new()
-        };
-        spans.push(Span::raw(format!("{name}{number}")).fg(ink(group)).bold());
-        if unfinished {
-            spans.push(Span::raw(" (unfinished)").italic());
-        }
-        let preview = item
-            .text
-            .lines()
-            .find(|s| !s.trim().is_empty())
-            .unwrap_or("");
-        spans.push(Span::raw(format!("  {}", safe(preview.trim()))));
-        clipped(frame, target, Line::from(spans), theme == Theme::Ascii);
-        hits.add(target, Target::Annotation(group, Some(pos)));
+    let target = |group| match source {
+        Some((line, side)) => Target::Hint(line, side, group),
+        None => Target::Annotation(group, None),
+    };
+    hits.add(area, target(g.active().0));
+    let mut line = Line::from("  ");
+    if source.is_none() {
+        line.push_span("[Enter] ".fg(ACCENT));
     }
+    let single = g.ordered().nth(1).is_none();
+    let compact = !single && (area.width < 53 || (g.types().count() > 2 && area.width < 74));
+    let labels = if compact {
+        ["draft", "note", "ask", "finding"]
+    } else {
+        ["review draft", "private note", "instruction", "finding"]
+    };
+    for (i, (group, n)) in g.types().enumerate() {
+        if i > 0 {
+            line.push_span(if theme == Theme::Ascii { " / " } else { " · " }.dim());
+        }
+        let label = format!("{n} {}{}", labels[group], if n == 1 { "" } else { "s" });
+        let rect = Rect::new(
+            area.x.saturating_add(line.width() as u16),
+            area.y,
+            label.len() as u16,
+            1,
+        )
+        .intersection(area);
+        hits.add(rect, target(group));
+        line.push_span(label.fg(ink(group)).bold());
+    }
+    if single {
+        let (unfinished, text) = if g.active().0 == FINDINGS {
+            (false, &g.finding_at(0).message)
+        } else {
+            let (draft, item) = g.item(work, g.active());
+            (draft, &item.text)
+        };
+        if unfinished {
+            line.push_span(" (unfinished)".italic());
+        }
+        let preview = text.lines().find(|s| !s.trim().is_empty()).unwrap_or("");
+        line.push_span(format!("  {}", safe(preview.trim())).italic());
+    }
+    clipped(frame, area, line, theme == Theme::Ascii);
 }
 
 fn tabs(frame: &mut Frame, area: Rect, hits: &mut Hits, g: &Groups) {
     let (active, _) = g.active();
     let mut x = area.x + 1;
-    let compact = area.width < 44;
+    let labels = ["Drafts", "Notes", "Instructions", "Findings"];
+    let compact = g
+        .types()
+        .map(|(i, n)| labels[i].len() + 3 + n.to_string().len())
+        .sum::<usize>()
+        + 2
+        > usize::from(area.width);
     for (group, n) in g.types() {
         let label = if compact {
-            ["Draft", "Note", "AI"][group]
+            ["Draft", "Note", "Ask", "Finding"][group]
         } else {
-            ["Drafts", "Notes", "Instructions"][group]
+            labels[group]
         };
         let text = format!(" {label} {n} ");
         let rect = Rect::new(x, area.y, text.len() as u16, 1).intersection(area);
@@ -150,8 +172,6 @@ pub(super) fn panel(
     }
     let theme = c.prefs.theme;
     let (group, pos) = g.active();
-    let (unfinished, item) = g.item(work, g.active());
-    let loc = item.location();
     let n = g.count(group);
     let extra = u16::from(g.ordered().nth(1).is_some() && area.height >= 7);
     let panel = Rect {
@@ -164,70 +184,122 @@ pub(super) fn panel(
     tabs(frame, panel, hits, g);
     let [heading, body] =
         Layout::vertical([Length(u16::from(inner.height > 1)), Fill(1)]).areas(inner);
-    let linked = thread(work, item);
-    let kind = match item.replacement {
-        _ if linked.is_some_and(|t| t.is_outdated) => "Outdated thread",
-        _ if linked.is_some_and(|t| t.is_resolved) => "Resolved thread",
-        _ if linked.is_some() => "Unresolved thread",
-        Some(true) => "Included suggestion",
-        Some(false) => "Excluded suggestion",
-        None => item.destination.label(),
-    };
-    let state = if unfinished { " (unfinished)" } else { "" };
-    let range = if loc.first == 0 {
-        String::new()
-    } else if loc.first == loc.last {
-        format!("  {:?} {}", loc.side, loc.first)
-    } else {
-        format!("  {:?} {}-{}", loc.side, loc.first, loc.last)
-    };
-    clipped(
-        frame,
-        heading,
-        Line::from(vec![
-            Span::raw(format!("{kind}  {}/{n}{state}", pos + 1))
-                .bold()
-                .fg(ink(group)),
-            Span::raw(range).dim(),
-        ]),
-        theme == Theme::Ascii,
-    );
-    if let Some(t) = linked {
-        let status = if unfinished {
-            "Unfinished reply"
-        } else if g.published(work) {
-            "Published reply / local copy"
+    if let Some(f) = g.finding() {
+        let range = if f.first == f.last {
+            f.first.to_string()
         } else {
-            "Unpublished reply"
+            format!("{}-{}", f.first, f.last)
         };
-        let messages = t
-            .messages
-            .iter()
-            .map(|m| {
-                let author = m.author.as_ref().map_or("deleted", |a| &a.login);
-                let label = format!(
-                    "@{author}  {}  {}",
-                    m.author_association,
-                    m.state.as_deref().unwrap_or("")
-                );
-                (label, Color::Green, message(&m.body))
-            })
-            .chain(std::iter::once((
-                status.to_owned(),
-                ink(group),
-                message(&item.text),
-            )));
-        conversation(frame, body, theme, g.scroll, messages);
-    } else {
-        let text = message(&item.text);
+        clipped(
+            frame,
+            heading,
+            Line::from(format!("Finding {}/{n}  {:?} {range}", pos + 1, f.side))
+                .fg(ink(group))
+                .bold(),
+            theme == Theme::Ascii,
+        );
+        let mut lines = vec![
+            Line::from(safe(&f.message)).bold(),
+            Line::from(format!(
+                "{:?} severity / {:?} confidence / {}",
+                f.severity,
+                f.confidence,
+                safe(&f.category)
+            ))
+            .dim(),
+        ];
+        for (label, text) in [("Evidence", &f.evidence), ("Proposed remedy", &f.remedy)] {
+            lines.push(label.fg(ink(group)).into());
+            lines.extend(description_lines(text));
+        }
+        for limit in &f.limitations {
+            lines.extend(description_lines(limit).map(|line| line.dim()))
+        }
+        let text = Paragraph::new(lines).wrap(Wrap { trim: false });
         let last = text
             .line_count(body.width)
             .saturating_sub(body.height.into())
             .min(u16::MAX.into()) as u16;
         frame.render_widget(text.scroll((g.scroll.min(last), 0)), body);
+        if last > 0 && body.width >= 30 {
+            frame.render_widget(
+                " PgUp/PgDn ".fg(ACCENT),
+                Rect::new(body.right() - 11, body.bottom(), 11, 1),
+            );
+        }
+    } else {
+        let (unfinished, item) = g.item(work, g.active());
+        let loc = item.location();
+        let linked = thread(work, item);
+        let kind = match item.replacement {
+            _ if linked.is_some_and(|t| t.is_outdated) => "Outdated thread",
+            _ if linked.is_some_and(|t| t.is_resolved) => "Resolved thread",
+            _ if linked.is_some() => "Unresolved thread",
+            Some(true) => "Included suggestion",
+            Some(false) => "Excluded suggestion",
+            None => item.destination.label(),
+        };
+        let state = if unfinished { " (unfinished)" } else { "" };
+        let range = if loc.first == 0 {
+            String::new()
+        } else if loc.first == loc.last {
+            format!("  {:?} {}", loc.side, loc.first)
+        } else {
+            format!("  {:?} {}-{}", loc.side, loc.first, loc.last)
+        };
+        clipped(
+            frame,
+            heading,
+            Line::from(vec![
+                Span::raw(format!("{kind}  {}/{n}{state}", pos + 1))
+                    .bold()
+                    .fg(ink(group)),
+                Span::raw(range).dim(),
+            ]),
+            theme == Theme::Ascii,
+        );
+        if let Some(t) = linked {
+            let status = if unfinished {
+                "Unfinished reply"
+            } else if g.published(work) {
+                "Published reply / local copy"
+            } else {
+                "Unpublished reply"
+            };
+            let messages = t
+                .messages
+                .iter()
+                .map(|m| {
+                    let author = m.author.as_ref().map_or("deleted", |a| &a.login);
+                    let label = format!(
+                        "@{author}  {}  {}",
+                        m.author_association,
+                        m.state.as_deref().unwrap_or("")
+                    );
+                    (label, Color::Green, message(&m.body))
+                })
+                .chain(std::iter::once((
+                    status.to_owned(),
+                    ink(group),
+                    message(&item.text),
+                )));
+            conversation(frame, body, theme, g.scroll, messages);
+        } else {
+            let text = message(&item.text);
+            let last = text
+                .line_count(body.width)
+                .saturating_sub(body.height.into())
+                .min(u16::MAX.into()) as u16;
+            frame.render_widget(text.scroll((g.scroll.min(last), 0)), body);
+        }
     }
     let actions = c.modal_actions();
-    modal_hints(frame, bottom(panel), hits, &actions[..2]);
+    modal_hints(
+        frame,
+        bottom(panel),
+        hits,
+        &actions[..if group == FINDINGS { 1 } else { 2 }],
+    );
     if extra > 0 {
         let mut x = area.x + 1;
         use crossterm::event::{KeyCode, KeyEvent};

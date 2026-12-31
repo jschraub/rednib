@@ -449,6 +449,9 @@ impl Approval {
     pub fn pins(&self) -> &Pins {
         &self.pins
     }
+    pub fn patch_paths(&self) -> impl Iterator<Item = &str> {
+        self.patches.keys().map(String::as_str)
+    }
     pub fn patch(&self, path: &str) -> Option<&str> {
         self.patches.get(path).map(String::as_str)
     }

@@ -22,6 +22,7 @@ pub enum Target {
     Preview,
     Source(usize, rednib_core::source::Side),
     Shortcut(Command),
+    Hint(usize, rednib_core::source::Side, usize),
 }
 
 #[derive(Default)]
@@ -230,6 +231,21 @@ impl Pointer {
             Target::Divider(area, vertical) => {
                 if wheel.is_none() {
                     self.drag = Some((area, vertical));
+                }
+            }
+            Target::Hint(line, side, group) => {
+                if wheel.is_none()
+                    && let Some(i) = app.state.index(&app.changes)
+                    && let Some(view) = &mut app.state.review
+                    && let Some(file) = app.changes[i].files.get(view.open)
+                {
+                    view.focus = Pane::Code;
+                    view.side = side;
+                    view.select(file, line, false);
+                    if let Some(mut groups) = c.inline_groups(&app.changes[i], view) {
+                        groups.select(group, None);
+                        c.local.groups = Some(groups);
+                    }
                 }
             }
             Target::Shortcut(command) if wheel.is_none() => return c.invoke(app, command),

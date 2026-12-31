@@ -70,8 +70,43 @@ impl<'a> Stream<'a> {
                     self.invalid("Missing response text", "")
                 }
             }
-            Some("step_start" | "step_finish" | "tool_use" | "reasoning") => (),
+            Some("tool_use") => {
+                let part = &event["part"];
+                // Never retain tool arguments, output or arbitrary tool names.
+                if part["tool"] != "review_read" {
+                    self.invalid("Unexpected tool activity", "");
+                    return;
+                }
+                match part["state"]["status"].as_str() {
+                    Some("completed") => self.report.tools.reads += 1,
+                    Some("error") => {
+                        self.report.tools.failed += 1;
+                        if self.report.tools.failed == 1 {
+                            self.report
+                                .limitations
+                                .push("A pinned read failed. Coverage may be incomplete.".into());
+                        }
+                    }
+                    Some("pending" | "running") => (),
+                    _ => self.invalid("Unknown tool outcome", ""),
+                }
+            }
+            Some("step_start" | "step_finish" | "reasoning") => (),
             _ => self.invalid("Unknown stream event", ""),
+        }
+    }
+    pub fn receive(
+        &mut self,
+        events: impl IntoIterator<Item = std::io::Result<String>>,
+        mut update: impl FnMut(&Report),
+    ) {
+        for event in events {
+            let Ok(line) = event else {
+                self.invalid("Interrupted event stream", "");
+                break;
+            };
+            self.event(&line);
+            update(&self.report);
         }
     }
     fn response(&mut self, text: &str) {
@@ -118,6 +153,59 @@ impl<'a> Stream<'a> {
     }
 }
 
+/// Replay fixture text through the same validator used for OpenCode parts.
+/// No process, network, or access to the user's checkout.
+pub fn simulate(approval: Approval) -> std::sync::mpsc::Receiver<Report> {
+    use serde_json::json;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stream = Stream::new(&approval);
+        let mut count = 0;
+        for path in approval.patch_paths() {
+            let file = rednib_core::Diff::parse(path.into(), approval.patch(path).unwrap());
+            let Some(first) = file
+                .lines
+                .iter()
+                .find(|l| l.marker() == '+')
+                .and_then(|l| l.after)
+            else {
+                continue;
+            };
+            std::thread::sleep(std::time::Duration::from_millis(650));
+            let (message, evidence, remedy) = if path == "CHANGELOG.md" {
+                (
+                    "Release note repeats the PR title",
+                    "The entry names the change without explaining its effect on users.",
+                    "Describe the user-visible effect.",
+                )
+            } else {
+                (
+                    "Missing input case is untested",
+                    "The supplied patch adds a step before update() without a test for missing input.",
+                    "Exercise the missing input case in a test.",
+                )
+            };
+            let part = json!({"findings":[{"path":path,"side":"After","first":first,"last":first,
+                "severity":"medium","confidence":"low","category":"Demo","message":message,
+                "evidence":evidence,"remedy":remedy,"limitations":["Simulated response"]}],"covered":[path]});
+            let event =
+                json!({"type":"text","part":{"id":path,"text":part.to_string()}}).to_string();
+            count += 1;
+            stream.receive([Ok(event)], |report| {
+                let _ = tx.send(report.clone());
+            });
+        }
+        if count == 0 {
+            stream
+                .report
+                .limitations
+                .push("No approved additions to inspect".into());
+        }
+        let _ = tx.send(stream.finish(count > 0));
+    });
+    rx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +247,29 @@ mod tests {
     }
     fn text(id: &str, s: &str) -> String {
         json!({"type":"text","part":{"id":id,"text":s}}).to_string()
+    }
+    #[test]
+    fn interrupted_transport_keeps_evidence_without_storing_tool_payloads() {
+        let approval = approval();
+        let mut stream = Stream::new(&approval);
+        let event = json!({"type":"tool_use","part":{"tool":"review_read","state":{"status":"error","input":"private-input","output":"private-output"}}});
+        let mut updates = vec![];
+        stream.receive(
+            [
+                Ok(text("first", &json!({"findings":[finding()]}).to_string())),
+                Ok(event.to_string()),
+                Err(std::io::Error::other("private-error")),
+            ],
+            |r| updates.push((r.findings.len(), r.tools.failed)),
+        );
+        let r = stream.finish(true);
+        assert_eq!(updates, [(1, 0), (1, 1)]);
+        assert_eq!(r.status, Status::Incomplete);
+        assert_eq!(r.findings.len(), 1);
+        assert_eq!(r.fragments.len(), 1);
+        assert!(r.fragments[0].text.is_empty());
+        assert_eq!(r.limitations.len(), 1);
+        assert!(!r.limitations[0].contains("private"));
     }
     #[test]
     fn partial_results_preserve_valid_findings_and_reject_fabricated_ranges() {

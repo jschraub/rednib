@@ -316,8 +316,17 @@ mod tests {
         )
         .unwrap();
         std::thread::scope(|scope| {
-            let reader =
-                scope.spawn(move || out.lines().map(|line| line.unwrap()).collect::<Vec<_>>());
+            let approved = &approval;
+            let reader = scope.spawn(move || {
+                let mut stream = super::super::results::Stream::new(approved);
+                let mut saw_read = false;
+                stream.receive(out.lines(), |report| {
+                    if report.tools.reads > 0 && report.tools.failed == 0 {
+                        saw_read = true
+                    }
+                });
+                (stream, saw_read)
+            });
             let until = Instant::now() + Duration::from_secs(45);
             let mut count = 0;
             loop {
@@ -342,13 +351,12 @@ mod tests {
                 }
             }
             assert_eq!(count, 2);
-            assert!(
-                reader
-                    .join()
-                    .unwrap()
-                    .iter()
-                    .any(|line| line.contains("findings"))
-            );
+            let (stream, saw_read) = reader.join().unwrap();
+            let report = stream.finish(true);
+            assert!(saw_read);
+            assert_eq!(report.tools.reads, 1);
+            assert_eq!(report.tools.failed, 1);
+            assert_eq!(report.status, rednib_core::findings::Status::Empty);
         });
     }
     #[test]
