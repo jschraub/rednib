@@ -28,6 +28,8 @@ pub enum Command {
     TogglePin,
     SearchRepositories,
     ToggleOwner,
+    Startup,
+    Monitored,
     Refresh,
     Mouse,
     Footer,
@@ -72,7 +74,8 @@ impl Binding {
         match self.command {
             Task(t) => t.category(),
             Modal(_) => "Editing",
-            SearchRepositories
+            Monitored
+            | SearchRepositories
             | ToggleOwner
             | TogglePin
             | Refresh
@@ -94,7 +97,9 @@ impl Binding {
                 | "reading" | "full before" | "full after",
             ) => "Diff",
             Explore(_) | Details => "Review",
-            Review(Action::Quit) | Palette | Help | Reload | Inspect | Queue | Mouse => "General",
+            Startup | Review(Action::Quit) | Palette | Help | Reload | Inspect | Queue | Mouse => {
+                "General"
+            }
             Review(_) | LeftPane => "Navigation",
             Footer | Icons | Zoom | Collapse | Grow | Shrink | Theme | Reset => "Layout",
         }
@@ -103,6 +108,8 @@ impl Binding {
         use Command::*;
         match self.command {
             Task(task) => task.description(),
+            Startup => "Choose what opens when you launch RedNib in this workspace.",
+            Monitored => "Open the combined inbox for monitored repositories and followed changes.",
             Find => "Search the current file.",
             FindChange => "Search across changed files.",
             FindRepo => "Search the cached repository at the pinned revision.",
@@ -191,6 +198,11 @@ impl Binding {
     pub fn disabled(&self, app: &App, controls: &Controls) -> Option<&'static str> {
         use Action::*;
         let pane = app.state.review.as_ref().map(|v| v.focus);
+        if self.command == Command::Monitored
+            && (controls.inbox_label != "Repositories" || !controls.monitored)
+        {
+            return Some("Select a workspace with monitored repositories or followed changes");
+        }
         if controls.inbox_label == "Repositories" {
             let row = app.state.index(&app.changes).map(|i| &app.changes[i]);
             match self.command {
@@ -294,6 +306,18 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
     use Action::*;
     use Command::*;
     let mut entries = vec![
+        (
+            Startup,
+            "Startup preferences",
+            "launch default last repository review",
+            "",
+        ),
+        (
+            Monitored,
+            "Monitored inbox",
+            "combined followed repositories",
+            "",
+        ),
         (
             SearchRepositories,
             "Search repositories",
@@ -605,6 +629,8 @@ impl Reader {
 }
 
 pub struct Controls {
+    pub startup_choice: Option<usize>,
+    pub monitored: bool,
     pub picker: crate::picker::Picker,
     pub board: crate::board::Board,
     pub local: crate::local::Local,
@@ -658,6 +684,8 @@ impl Default for Controls {
             inbox_back: None,
             inbox_label: "Inbox",
             picker: Default::default(),
+            startup_choice: None,
+            monitored: false,
             map: Keymap::resolve(&settings::Keyboard::default()).unwrap(),
             workspace: "Synthetic workspace".into(),
             storage: None,
@@ -687,11 +715,32 @@ impl Default for Controls {
 }
 
 impl Controls {
+    pub fn startup(&self) -> settings::Startup {
+        self.prefs.startup.unwrap_or_else(|| {
+            if self
+                .resolved
+                .as_ref()
+                .is_some_and(|s| s.workspace.restore_review)
+            {
+                settings::Startup::LastReview
+            } else {
+                settings::Startup::Repositories
+            }
+        })
+    }
+    pub fn choose_startup(&mut self, index: usize) {
+        if let Some(&choice) = settings::Startup::CHOICES.get(index) {
+            self.prefs.startup = Some(choice);
+            self.startup_choice = None;
+            self.notice = format!("Startup: {}", choice.label());
+        }
+    }
     pub fn overlay(&self) -> bool {
         self.local.groups.is_some() || self.blocks_review_refresh()
     }
     pub fn blocks_review_refresh(&self) -> bool {
         self.board.visible
+            || self.startup_choice.is_some()
             || self.local.editor.is_some()
             || self.dialog.is_some()
             || self.inspect
@@ -873,6 +922,9 @@ impl Controls {
             .available(app)
             .iter()
             .filter(|b| {
+                if b.command == Command::Monitored && b.disabled(app, self).is_some() {
+                    return false;
+                }
                 if self.inbox_label != "Repositories"
                     && matches!(
                         b.command,
@@ -956,6 +1008,12 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
+            Command::Startup => {
+                self.startup_choice = settings::Startup::CHOICES
+                    .iter()
+                    .position(|v| *v == self.startup())
+            }
+            Command::Monitored => self.submitted = Some("monitored".into()),
             Command::SearchRepositories => self.picker.append(app, ""),
             Command::ToggleOwner => {
                 if let Some(i) = app.state.index(&app.changes) {
@@ -1129,6 +1187,17 @@ impl Controls {
     }
 
     pub fn key(&mut self, app: &mut App, key: KeyEvent) -> ControlFlow<()> {
+        if let Some(i) = self.startup_choice {
+            let n = settings::Startup::CHOICES.len();
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => self.startup_choice = Some((i + n - 1) % n),
+                KeyCode::Down | KeyCode::Char('j') => self.startup_choice = Some((i + 1) % n),
+                KeyCode::Enter => self.choose_startup(i),
+                KeyCode::Esc => self.startup_choice = None,
+                _ => (),
+            }
+            return ControlFlow::Continue(());
+        }
         if let Some(query) = &mut self.prompt {
             match key.code {
                 KeyCode::Tab if let Some(argument) = &mut self.argument => argument.cycle_search(),

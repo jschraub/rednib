@@ -64,7 +64,6 @@ impl Source {
             Some(_) if self.hidden => ("Hidden", Some("hidden")),
             Some(_) if self.section == Section::Mine => ("Mine", Some("inbox")),
             Some(_) if self.section == Section::History => ("History", Some("inbox")),
-            Some("monitored") => ("Inbox", None),
             Some(_) => ("Inbox", Some("repositories")),
         };
     }
@@ -457,10 +456,26 @@ impl Live {
             .map(|s| s.workspace.clone())
             .unwrap_or_default();
         let decisions: Decisions = cache.local("queue").map_err(io::Error::other)?;
-        let monitored = decisions.values().any(|d| d.followed)
+        c.monitored = decisions.values().any(|d| d.followed)
             || !config.repositories.is_empty()
             || !config.organizations.is_empty()
             || config.account_requests;
+        let mut repo = args.get(2).cloned();
+        if repo.is_none() && c.startup() == settings::Startup::LastRepository {
+            repo = cache
+                .local::<Option<String>>("last-repository")
+                .map_err(io::Error::other)?
+                .or_else(|| identity.as_ref().and_then(|v| v.1.clone()))
+                .filter(|r| repository(r));
+        }
+        if target.is_none()
+            && let Some(name) = &repo
+        {
+            c.repository = Some(name.clone());
+            if cache.save("last-repository", name).is_err() {
+                c.notice = "Cannot remember repository".into()
+            }
+        }
         let source = Source {
             reads: Default::default(),
             cancelled: Default::default(),
@@ -475,11 +490,7 @@ impl Live {
             workspace,
             uid: identity.as_ref().map(|v| v.0),
             login: args[1].clone(),
-            repo: args
-                .get(2)
-                .cloned()
-                .or_else(|| monitored.then(|| "monitored".to_string()))
-                .or_else(|| identity.and_then(|v| v.1).filter(|r| repository(r))),
+            repo,
         };
         let snapshot = source
             .repo
@@ -807,7 +818,7 @@ impl Live {
         self.render_repositories(
             app,
             c,
-            Some(Repo {
+            (repo != "monitored").then(|| Repo {
                 id: repo_id,
                 full_name: repo.clone(),
                 pushed_at: None,
@@ -844,6 +855,10 @@ impl Live {
     }
 
     pub fn action(&mut self, action: &str, app: &mut App, c: &mut Controls) {
+        if action == "monitored" && self.source.repo.is_none() && c.monitored {
+            self.open_repository("monitored".into(), app, c);
+            return;
+        }
         if action == "cancel open" {
             self.comparison = None;
             return;
@@ -1134,7 +1149,11 @@ impl Live {
         };
         self.leave_scope();
         c.notice.clear();
-        if self.source.repo.is_none()
+        if repo != "monitored" && self.cache.save("last-repository", &repo).is_err() {
+            c.notice = "Cannot remember repository".into();
+        }
+        if repo != "monitored"
+            && self.source.repo.is_none()
             && let Some(id) = app.state.selected.filter(|id| *id != 0)
         {
             let mut recent = self

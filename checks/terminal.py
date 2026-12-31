@@ -264,6 +264,34 @@ def cached_inbox(binary, home):
     with session(args, home) as (fd, _, data):
         assert data.index(b"Fix2") < data.index(b"Fix1")
         os.write(fd, b"q")
+    with session(args[:3], home) as (fd, _, data):
+        assert b"Repositories" in data and b"Fix2" not in data
+        if b"Cannot list" not in data:
+            data+=receive(fd,b"Cannot list")
+        headers[fd]=bytearray(data)
+        palette_action(fd,b"startup preferences")
+        assert "Last repository" in header(headers[fd],target=17),header(headers[fd],target=17)
+        del headers[fd]
+        step(fd, DOWN)
+        step(fd, b"\x1b")
+        os.write(fd,b"q")
+    with session(args[:3], home) as (fd, _, data):
+        assert b"Repositories" in data and b"Fix2" not in data
+        if b"Cannot list" not in data:
+            receive(fd,b"Cannot list")
+        palette_action(fd,b"startup preferences")
+        step(fd, DOWN)
+        step(fd,b"\r")
+        os.write(fd,b"q")
+    with session(args[:3], home) as (fd, _, data):
+        assert b"Fix2" in data
+        os.write(fd,b"q")
+    with session([binary,"--github","sam","org/other"],home) as (fd,_,data):
+        assert b"Fix2" not in data and b"org/other" in data
+        os.write(fd,b"q")
+    with session(args,home) as (fd,_,data):
+        assert b"Fix2" in data
+        os.write(fd,b"q")
     with session([binary], home) as (fd, _, data):
         assert b"connect" in data
         headers[fd] = bytearray(data)
@@ -796,6 +824,18 @@ def annotations(binary, home):
     assert not run("sessions").stdout
     assert run("database", "restore", str(home / "backup"), "--confirm").returncode == 0
     assert b"qwerty" in run("export", "1").stdout
+    with session([binary,"--demo"], home) as (fd, _, data):
+        palette_action(fd,b"startup preferences")
+        step(fd,UP)
+        step(fd,b"\r")
+        os.write(fd,b"q")
+    with session([binary], home) as (fd, _, data):
+        assert "Local review 1" in header(data)
+        os.write(fd,b"q")
+    with session([binary,"--demo"], home) as (fd, _, data):
+        assert "Local review 1" not in header(data)
+        os.write(fd,b"q")
+    (home/".local/state/rednib/interface.toml").unlink()
     config(home, "[workspace]\nrestore_review=true\n")
     with session([binary], home) as (fd, _, data):
         assert "Local review 1" in header(data) and b"unfinished" in data

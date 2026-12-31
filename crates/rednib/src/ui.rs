@@ -2042,6 +2042,46 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
 
 pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits) {
     surface(frame, app, controls, hits);
+    if let Some(selected) = controls.startup_choice {
+        use rednib_infra::settings::Startup;
+        let area = frame.area().centered(Max(56), Max(9));
+        clear_overlay(frame, area);
+        hits.clear();
+        let block = rule(Borders::ALL, controls.prefs.theme)
+            .padding(Padding::horizontal(1))
+            .title(" Startup preferences ");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let [rows, detail, keys] = Layout::vertical([Length(3), Fill(1), Length(1)]).areas(inner);
+        let first = page(selected, rows.height);
+        for (y, choice) in Startup::CHOICES
+            .iter()
+            .skip(first)
+            .take(rows.height.into())
+            .enumerate()
+        {
+            let label = if controls.startup() == *choice {
+                format!("{}  (current)", choice.label())
+            } else {
+                choice.label().into()
+            };
+            row(frame, rows, y, &label, first + y == selected);
+            hits.add(
+                Rect::new(rows.x, rows.y + y as u16, rows.width, 1),
+                Target::Startup(first + y),
+            );
+        }
+        let description = match Startup::CHOICES[selected] {
+            Startup::Repositories => "Choose from pinned, recent and grouped repositories.",
+            Startup::LastRepository => "Open the last repository inbox for this account.",
+            Startup::LastReview => "Resume the last active local review. Skip paused reviews.",
+        };
+        frame.render_widget(
+            Paragraph::new(description).wrap(Wrap { trim: true }).dim(),
+            detail,
+        );
+        frame.render_widget(hotkeys("[Enter] Save   [Esc] Cancel"), keys);
+    }
     if controls.dialog.is_some() {
         palette(frame, app, controls, hits)
     }
