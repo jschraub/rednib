@@ -19,7 +19,7 @@ pub struct Local {
 pub fn journal(id: &str) -> io::Result<Journal> {
     let root = settings::location("XDG_STATE_HOME", ".local/state")
         .ok_or(Error::other("No state directory"))?;
-    Journal::open(&root.join(id))
+    Journal::shared(&root.join(id))
 }
 impl Controls {
     fn reviewer(&self) -> Option<String> {
@@ -155,14 +155,15 @@ impl Controls {
             if c.tree_revision.is_none() && s.work.view == *v && s.work.context.is_none() {
                 return true;
             }
-            let mut next = s.work.clone();
-            if c.tree_revision.is_none() {
-                next.view = v.clone();
-                next.context = None
-            } else {
-                next.context = Some((c.clone(), v.clone()))
-            }
-            if let Err(e) = self.local.db.as_mut().unwrap().save_work(s, next) {
+            if let Err(e) = self.local.db.as_mut().unwrap().update(s, |next, _, _| {
+                if c.tree_revision.is_none() {
+                    next.view = v.clone();
+                    next.context = None
+                } else {
+                    next.context = Some((c.clone(), v.clone()))
+                }
+                Ok(())
+            }) {
                 self.notice = format!("Position unsaved: {e}");
                 return false;
             }
@@ -618,15 +619,20 @@ impl Controls {
         ) {
             self.local_action(c, v, "start")?;
             let s = self.local.active.as_mut().unwrap();
-            let mut next = s.work.clone();
             let mut view = v.clone();
-            let label = next.progress.mark(c, &mut view, action)?;
-            next.view = view.clone();
-            self.local
+            let label = self
+                .local
                 .db
                 .as_mut()
                 .unwrap()
-                .save_work(s, next)
+                .update(s, |next, base, _| {
+                    if action == "undo mark" && base.progress != next.progress {
+                        return Err("Progress changed / check marks before undo");
+                    }
+                    let label = next.progress.mark(c, &mut view, action)?;
+                    next.view = view.clone();
+                    Ok(label)
+                })
                 .map_err(|e| e.to_string())?;
             *v = view;
             return Ok(label);

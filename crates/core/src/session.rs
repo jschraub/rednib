@@ -13,9 +13,127 @@ pub struct Work {
     pub tab: i64,
     pub context: Option<(Change, Review)>,
     pub unfinished: Vec<(Option<usize>, crate::annotation::Item)>,
+    // Creation versions survive removal of earlier drafts. Legacy slots use negative IDs.
+    pub draft_ids: Vec<i64>,
     pub items: Vec<crate::annotation::Item>,
     pub progress: Progress,
     pub view: Review,
+}
+pub enum Edit<'a> {
+    Keep(&'a crate::annotation::Item),
+    Save(&'a crate::annotation::Item),
+    Cancel,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum Edited {
+    Saved(usize),
+    Kept(usize),
+    Conflict(usize),
+    Cancelled,
+}
+impl Work {
+    fn draft_id(&self, i: usize) -> i64 {
+        self.draft_ids.get(i).copied().unwrap_or(-(i as i64) - 1)
+    }
+    pub fn apply_edit(
+        &mut self,
+        base: &Work,
+        index: Option<usize>,
+        slot: Option<usize>,
+        action: Edit<'_>,
+        version: i64,
+    ) -> Result<Edited, &'static str> {
+        self.draft_ids = (0..self.unfinished.len())
+            .map(|i| self.draft_id(i))
+            .collect();
+        let current = slot.and_then(|i| {
+            self.draft_ids
+                .iter()
+                .position(|id| *id == base.draft_id(i))
+                .filter(|&j| self.unfinished.get(j) == base.unfinished.get(i))
+        });
+        let conflict = slot.is_some() && current.is_none()
+            || index
+                .is_some_and(|i| self.items.get(i) != base.items.get(i) || self.published(i + 1));
+        let draft_id = if let Some(i) = current {
+            self.unfinished.remove(i);
+            self.draft_ids.remove(i)
+        } else {
+            version
+        };
+        if matches!(action, Edit::Cancel) {
+            return Ok(Edited::Cancelled);
+        }
+        if let Edit::Save(item) = action
+            && !conflict
+        {
+            self.selection.acknowledged = false;
+            if let Some(i) = index {
+                self.selection.fallback.remove(&(i + 1));
+                for (id, _) in &mut self.unfinished {
+                    if *id == Some(i) {
+                        *id = None
+                    }
+                }
+                *self.items.get_mut(i).ok_or("Missing review item")? = item.clone();
+                return Ok(Edited::Saved(i));
+            }
+            self.items.push(item.clone());
+            return Ok(Edited::Saved(self.items.len() - 1));
+        }
+        let (Edit::Keep(item) | Edit::Save(item)) = action else {
+            unreachable!()
+        };
+        let i = current.unwrap_or(self.unfinished.len());
+        self.draft_ids.insert(i, draft_id);
+        self.unfinished
+            .insert(i, (if conflict { None } else { index }, item.clone()));
+        Ok(if conflict {
+            Edited::Conflict(i)
+        } else {
+            Edited::Kept(i)
+        })
+    }
+}
+#[test]
+fn concurrent_legacy_drafts_survive_slot_shifts_and_conflicts() {
+    use crate::annotation::{Destination, Item, Location};
+    let c = Change {
+        files: vec![crate::Diff::parse(
+            "src/app.rs".into(),
+            "@@ -1 +1 @@\n-before\n+after",
+        )],
+        ..Default::default()
+    };
+    let item = Item {
+        destination: Destination::Note,
+        original: Location::capture(&c, &Review::default(), "file").unwrap(),
+        text: "same text".into(),
+        link: None,
+        placement: None,
+        replacement: None,
+        copied_from: None,
+    };
+    let base = Work {
+        unfinished: vec![(None, item.clone()); 2],
+        ..Default::default()
+    };
+    let mut w = base.clone();
+    w.apply_edit(&base, None, Some(0), Edit::Cancel, 2).unwrap();
+    let changed = Item {
+        text: "second draft".into(),
+        ..item.clone()
+    };
+    assert_eq!(
+        w.apply_edit(&base, None, Some(1), Edit::Keep(&changed), 3),
+        Ok(Edited::Kept(0))
+    );
+    assert_eq!(
+        w.apply_edit(&base, None, Some(1), Edit::Save(&item), 4),
+        Ok(Edited::Conflict(1))
+    );
+    assert_eq!(w.unfinished, vec![(None, changed), (None, item)]);
+    assert!(w.items.is_empty());
 }
 use std::collections::{BTreeMap, BTreeSet};
 type Marks = BTreeMap<String, BTreeSet<usize>>;

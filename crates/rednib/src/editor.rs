@@ -1,6 +1,7 @@
 use crate::Controls;
 use crossterm::event::{KeyCode as Key, KeyEvent, KeyModifiers as Mod};
 use rednib_core::annotation::Item;
+use rednib_core::session::{Edit, Edited};
 pub struct Editor {
     pub scroll: u16,
     undo: Vec<(String, usize)>,
@@ -157,21 +158,30 @@ impl Controls {
         }
         e.dirty = None;
         let s = self.local.active.as_mut().unwrap();
-        let mut next = s.work.clone();
-        let i = e.slot.unwrap_or(next.unfinished.len());
-        let value = (e.index, e.item.clone());
-        if i == next.unfinished.len() {
-            next.unfinished.push(value)
-        } else {
-            next.unfinished[i] = value
-        }
-        if let Err(err) = self.local.db.as_mut().unwrap().save_work(s, next) {
-            self.notice = format!("Unsaved: {err} / Ctrl+S retry / Ctrl+X rescue");
-            self.local.failed = true;
-        } else {
-            self.notice = "Unfinished text saved locally".into();
-            e.slot = Some(i);
-            self.local.failed = false
+        let result = self
+            .local
+            .db
+            .as_mut()
+            .unwrap()
+            .update(s, |w, base, version| {
+                w.apply_edit(base, e.index, e.slot, Edit::Keep(&e.item), version)
+            });
+        self.local.failed = result.is_err();
+        match result {
+            Err(err) => self.notice = format!("Unsaved: {err} / Ctrl+S retry / Ctrl+X rescue"),
+            Ok(Edited::Kept(i)) => {
+                self.notice = "Unfinished text saved locally".into();
+                e.slot = Some(i);
+            }
+            Ok(Edited::Conflict(i)) => {
+                self.notice = format!(
+                    "Conflict / your text kept as unfinished draft {} / Ctrl+S saves separately",
+                    i + 1
+                );
+                e.index = None;
+                e.slot = Some(i);
+            }
+            _ => unreachable!(),
         }
         true
     }
@@ -254,9 +264,15 @@ impl Controls {
             Key::Char('d') if ctrl && !self.local.failed => {
                 if let Some(index) = e.slot {
                     let s = self.local.active.as_mut().unwrap();
-                    let mut next = s.work.clone();
-                    next.unfinished.remove(index);
-                    if let Err(err) = self.local.db.as_mut().unwrap().save_work(s, next) {
+                    if let Err(err) =
+                        self.local
+                            .db
+                            .as_mut()
+                            .unwrap()
+                            .update(s, |w, base, version| {
+                                w.apply_edit(base, e.index, Some(index), Edit::Cancel, version)
+                            })
+                    {
                         self.notice = format!("Cancel failed / {err}");
                         return;
                     }
@@ -333,34 +349,30 @@ impl Controls {
                     return;
                 }
                 let s = self.local.active.as_mut().unwrap();
-                let mut next = s.work.clone();
-                next.selection.acknowledged = false;
-                if let Some(i) = e.slot {
-                    next.unfinished.remove(i);
-                }
-                if let Some(i) = e.index {
-                    next.selection.fallback.remove(&(i + 1));
-                    // Older databases can contain multiple branches of one edit.
-                    // Keep the siblings as independent drafts, never as overwrites.
-                    for (id, _) in &mut next.unfinished {
-                        if *id == Some(i) {
-                            *id = None
-                        }
+                self.notice = match self
+                    .local
+                    .db
+                    .as_mut()
+                    .unwrap()
+                    .update(s, |w, base, version| {
+                        w.apply_edit(base, e.index, e.slot, Edit::Save(&e.item), version)
+                    }) {
+                    Err(err) => {
+                        self.local.failed = true;
+                        self.notice = format!("Unsaved: {err} / Ctrl+S retry / Ctrl+X rescue");
+                        return;
                     }
-                    next.items[i] = e.item.clone()
-                } else {
-                    next.items.push(e.item.clone())
-                }
-                if let Err(err) = self.local.db.as_mut().unwrap().save_work(s, next) {
-                    self.local.failed = true;
-                    self.notice = format!("Unsaved: {err} / Ctrl+S retry / Ctrl+X rescue");
-                    return;
-                }
-                self.notice = format!(
-                    "{} saved locally / item {}",
-                    e.item.destination.label(),
-                    e.index.map_or(s.work.items.len(), |i| i + 1)
-                );
+                    Ok(Edited::Saved(i)) => format!(
+                        "{} saved locally / item {}",
+                        e.item.destination.label(),
+                        i + 1
+                    ),
+                    Ok(Edited::Conflict(i)) => format!(
+                        "Conflict / other edit saved / your text kept as unfinished draft {}",
+                        i + 1
+                    ),
+                    _ => unreachable!(),
+                };
                 self.local.editor = None;
                 self.local.failed = false;
             }
