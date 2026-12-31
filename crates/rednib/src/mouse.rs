@@ -10,6 +10,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
+    Reveal(usize),
     Divider(Rect, bool),
     List(Option<Pane>, usize),
     Result(usize),
@@ -106,6 +107,13 @@ impl Pointer {
         };
         let invoke = |app: &mut App, c: &mut Controls, a| c.invoke(app, Command::Review(a));
         match target {
+            Target::Reveal(start) => {
+                if wheel.is_none()
+                    && let Some(v) = &mut app.state.review
+                {
+                    v.folds.retain(|f| f.file != v.open || f.start != start)
+                }
+            }
             Target::Source(..) => {
                 if let Some(direction) = wheel {
                     let old = app.state.review.as_ref().map(|v| v.focus);

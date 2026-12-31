@@ -164,6 +164,10 @@ impl Explorer {
         v: &mut Review,
         action: &str,
     ) -> Result<String, String> {
+        if action.starts_with("fold") || action == "reveal all" {
+            v.fold(&c.files[v.open], action)?;
+            return Ok("Z Fold or reveal / :reveal all".into());
+        }
         if matches!(
             action,
             "full" | "full!" | "full before" | "full after" | "context" | "function"

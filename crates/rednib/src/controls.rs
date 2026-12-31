@@ -7,6 +7,7 @@ use std::ops::ControlFlow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    Fold,
     Split,
     Review(Action),
     Palette,
@@ -36,7 +37,9 @@ impl Binding {
         use Action::*;
         let pane = app.state.review.as_ref().map(|v| v.focus);
         match self.command {
-            Command::Split if pane.is_none() || app.showing_details() => Some("Open a diff first"),
+            Command::Split | Command::Fold if pane.is_none() || app.showing_details() => {
+                Some("Open a diff first")
+            }
             Command::Review(Open | Left | Right)
             | Command::Zoom
             | Command::Collapse
@@ -76,6 +79,7 @@ pub fn bindings() -> Vec<Binding> {
     use Command::*;
     [
         (Split, "Split diff", "unified before after", "D"),
+        (Fold, "Fold or reveal", "hunk collapse expand", "Z"),
         (Review(Open), "Open", "change file diff", "Enter"),
         (Review(Left), "Files", "focus left", "e Left Tab"),
         (Review(Right), "Code", "focus right diff", "Right"),
@@ -312,6 +316,7 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
+            Command::Fold => self.submitted = Some("fold".into()),
             Command::Split => self.diff.split = !self.diff.split,
             Command::Queue => self.prompt = Some(String::new()),
             Command::Mouse => self.prefs.mouse = !self.prefs.mouse,

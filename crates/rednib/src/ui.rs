@@ -418,6 +418,12 @@ fn review(
         .saturating_sub(13);
     let mut rows = vec![[None; 2]; file.lines.len()];
     for (i, l) in file.lines.iter().enumerate() {
+        if let Some(fold) = view.fold_at(l.aligned) {
+            if l.aligned == fold.start && l.peer.is_none_or(|peer| peer > i) {
+                rows[if view.split { l.aligned } else { i }] = [Some(i); 2];
+            }
+            continue;
+        }
         if view.options.hidden(file, i) && i != view.line {
             continue;
         }
@@ -436,6 +442,15 @@ fn review(
     let mut cursor = 0;
     for pair in rows {
         if pair == [None, None] {
+            continue;
+        }
+        if let Some(i) = pair[0]
+            && let Some(fold) = view.fold_at(file.lines[i].aligned)
+        {
+            if (fold.start..=fold.end).contains(&current.aligned) {
+                cursor = visual.len()
+            }
+            visual.push((pair, 0));
             continue;
         }
         if pair.contains(&Some(view.line)) {
@@ -480,6 +495,21 @@ fn review(
             .enumerate()
         {
             let Some(i) = pair[col] else { continue };
+            if let Some(fold) = view.fold_at(file.lines[i].aligned) {
+                let target = Rect::new(body.x, body.y + y as u16, body.width, 1);
+                hits.add(target, Target::Reveal(fold.start));
+                row(
+                    frame,
+                    target,
+                    0,
+                    &fold.label,
+                    !c.overlay()
+                        && side == selected
+                        && view.focus == Pane::Code
+                        && (fold.start..=fold.end).contains(&current.aligned),
+                );
+                continue;
+            }
             if *n > 0
                 && usize::from(*n)
                     >= Paragraph::new(source_text(&file.lines[i].text))
