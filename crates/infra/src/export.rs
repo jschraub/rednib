@@ -47,7 +47,7 @@ pub fn render(s: &Session, format: &str, scope: &Selection) -> io::Result<String
         _ => return Err(Error::other("Choose markdown, text, json or diff")),
     }
     for item in &s.work.items {
-        if item.replacement == Some(false)
+        if item.replacement.is_some() && (item.replacement == Some(false) || !item.can_replace())
             || item.destination == Destination::Note && !scope.notes
             || item.destination == Destination::Instruction && !scope.instructions
         {
