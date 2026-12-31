@@ -81,6 +81,21 @@ pub struct Github {
     transport: Transport,
 }
 impl Github {
+    pub fn pull(&self, repo: &str, number: u64) -> Result<Pull, Failure> {
+        if !repository(repo) || number == 0 {
+            return Err(Failure::Invalid);
+        }
+        let p = self
+            .transport
+            .get(&format!("/repos/{repo}/pulls/{number}"))?
+            .json::<Remote>()
+            .map_err(|_| Failure::Invalid)?
+            .convert(&self.account.login)?;
+        if !p.repo.eq_ignore_ascii_case(repo) || p.number != number {
+            return Err(Failure::Mismatch);
+        }
+        Ok(p)
+    }
     pub fn authenticate(login: &str, source: &crate::config::Credential) -> Result<Self, Failure> {
         use crate::config::Credential::*;
         let mut command = match source {
@@ -377,6 +392,16 @@ pub fn repository(value: &str) -> bool {
         .split_once('/')
         .is_some_and(|(a, b)| name(a) && name(b))
 }
+pub fn parse_url(url: &str) -> Option<(String, u64)> {
+    let path = url
+        .strip_prefix("https://github.com/")?
+        .trim_end_matches('/');
+    let (repo, number) = path.split_once("/pull/")?;
+    if !repository(repo) || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((repo.into(), number.parse().ok().filter(|n: &u64| *n > 0)?))
+}
 #[derive(Deserialize, Clone, Debug, serde::Serialize)]
 pub struct Repo {
     pub id: u64,
@@ -484,6 +509,21 @@ mod tests {
         Github::verify(login, gh, &url)
     }
     const WHO: &str = r#"{"id":7,"login":"sam"}"#;
+    #[test]
+    fn validates_origin_and_complete_path() {
+        assert_eq!(
+            parse_url("https://github.com/org/api/pull/9"),
+            Some(("org/api".into(), 9))
+        );
+        for bad in [
+            "https://github.com@else.org/a/b/pull/1",
+            "https://github.com/a/../pull/1",
+            "https://github.com/a/b/pull/0",
+            "https://github.com/a/b/pull/1/files",
+        ] {
+            assert!(parse_url(bad).is_none());
+        }
+    }
     #[test]
     fn combines_sources_and_keeps_failures_separate() {
         let api=fake("sam",vec![WHO,r#"[{"id":1,"full_name":"org/a"},{"id":2,"full_name":"org/skip"},{"id":3,"full_name":"org/b"}]"#,"[]","invalid"]).unwrap();
