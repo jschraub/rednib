@@ -88,6 +88,7 @@ pub mod compose;
 pub mod export;
 pub mod repository;
 pub mod sessions;
+pub mod storage;
 
 pub mod strategy;
 

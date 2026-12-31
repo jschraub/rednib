@@ -44,6 +44,34 @@ impl Options {
         })
     }
     pub fn offline(&self) -> io::Result<bool> {
+        if self.args.first().is_some_and(|s| s == "storage") {
+            let resolved = config::resolve(&self.file, self.workspace.as_deref(), None)
+                .map_err(io::Error::other)?;
+            let root = settings::location("XDG_STATE_HOME", ".local/state")
+                .ok_or(io::Error::other("Missing state directory"))?;
+            let id = rednib_infra::workspaces::storage(&root, &self.file, &resolved)?;
+            let repo = self
+                .args
+                .windows(2)
+                .find(|w| w[0] == "--repo")
+                .map(|w| w[1].as_str());
+            if self.args.last().is_some_and(|s| s == "--repo")
+                || repo.is_some_and(|s| !rednib_infra::github::repository(s))
+            {
+                return Err(io::Error::other("Specify --repo OWNER/REPO"));
+            }
+            let apply = match self.args.get(1).map(String::as_str) {
+                Some("status") => false,
+                Some("clean") => !self.args.iter().any(|s| s == "--dry-run"),
+                _ => return Err(io::Error::other("Use storage status or clean [--dry-run]")),
+            };
+            println!(
+                "{id}: {}",
+                rednib_infra::storage::maintain(&root.join(&id), repo, crate::live::now(), apply)?
+                    .summary()
+            );
+            return Ok(true);
+        }
         if self.args == ["sessions"]
             || self
                 .args
