@@ -7,3 +7,7 @@ publish.workspace = true
 
 [dev-dependencies]
 proptest = "1"
+
+[dependencies]
+serde={version="1",features=["derive"]}
+time={version="0.3",features=["parsing"]}
