@@ -905,6 +905,13 @@ def finding_arrives_while_reading_note(binary, home):
         step(fd, b"\x1b[D")
         assert "Keep reading this note" in row(8)
         step(fd, b"\x1b")
+        note, finding = row(6), row(7)
+        assert (note + finding).count("[Enter]") == 1, (note, finding)
+        assert note.index("1 private note") == finding.index("1 finding"), (note, finding)
+        assert note.index("Keep reading") == finding.index("Missing input"), (note, finding)
+        step(fd, f"\x1b[<0;{finding.index('1 finding')+1};7M".encode())
+        assert "Finding 1/1" in row(7)
+        step(fd, b"\x1b")
         del headers[fd]
         os.write(fd, b"q")
 

@@ -91,6 +91,9 @@ impl Groups {
     pub fn finding(&self) -> Option<&Finding> {
         (self.group == FINDINGS).then(|| &self.findings[self.positions[FINDINGS]])
     }
+    pub fn finding_at(&self, pos: usize) -> &Finding {
+        &self.findings[pos]
+    }
     pub fn select_finding(&mut self, f: &Finding) {
         if let Some(index) = self.findings.iter().position(|item| item == f) {
             self.select(FINDINGS, Some(index));

@@ -76,35 +76,44 @@ pub(super) fn summaries(
     work: &Work,
     theme: Theme,
 ) {
-    for (i, key @ (group, pos)) in g.ordered().take(area.height.into()).enumerate() {
+    let rows = g
+        .ordered()
+        .take(area.height.into())
+        .map(|key @ (group, pos)| {
+            let (unfinished, label, text) = if group == FINDINGS {
+                (false, "Finding", g.finding_at(pos).message.as_str())
+            } else {
+                let (draft, item) = g.item(work, key);
+                (draft, item.destination.label(), item.text.as_str())
+            };
+            let name = if g.count(group) == 1 {
+                [
+                    "1 review draft",
+                    "1 private note",
+                    "1 instruction",
+                    "1 finding",
+                ][group]
+                    .to_owned()
+            } else {
+                format!("{label} {}", pos + 1)
+            };
+            (group, pos, name, unfinished, text)
+        })
+        .collect::<Vec<_>>();
+    let width = rows.iter().map(|r| r.2.len()).max().unwrap_or_default();
+    for (i, (group, pos, name, unfinished, text)) in rows.into_iter().enumerate() {
         let target = Rect::new(area.x, area.y + i as u16, area.width, 1);
-        let (unfinished, item) = g.item(work, key);
-        let n = g.count(group);
-        let name = if n == 1 {
-            ["1 review draft", "1 private note", "1 instruction"][group]
-        } else {
-            item.destination.label()
-        };
         let mut spans = vec![Span::raw("  ")];
         if i == 0 {
             spans.push(Span::raw("[Enter] ").fg(ACCENT));
         } else {
             spans.push(Span::raw("        "));
         }
-        let number = if n > 1 {
-            format!(" {}", pos + 1)
-        } else {
-            String::new()
-        };
-        spans.push(Span::raw(format!("{name}{number}")).fg(ink(group)).bold());
+        spans.push(Span::raw(format!("{name:width$}")).fg(ink(group)).bold());
         if unfinished {
             spans.push(Span::raw(" (unfinished)").italic());
         }
-        let preview = item
-            .text
-            .lines()
-            .find(|s| !s.trim().is_empty())
-            .unwrap_or("");
+        let preview = text.lines().find(|s| !s.trim().is_empty()).unwrap_or("");
         spans.push(Span::raw(format!("  {}", safe(preview.trim()))));
         clipped(frame, target, Line::from(spans), theme == Theme::Ascii);
         hits.add(target, Target::Annotation(group, Some(pos)));

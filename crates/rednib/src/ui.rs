@@ -1116,6 +1116,23 @@ fn review(
     let height = usize::from(lines.height.max(1));
     let start = page(center, lines.height).saturating_sub(height);
     let mut visual = vec![];
+    let opened = c.local.groups.as_ref().filter(|g| !g.all);
+    let groups = if c.local.editor.is_none()
+        && c.local.groups.is_none()
+        && view.focus == Pane::Code
+        && !c.local.reading
+        && c.explorer.preview.is_none()
+        && lines.height > 2
+        && view.fold_at(current.aligned).is_none()
+    {
+        c.inline_groups(change, view)
+    } else {
+        None
+    };
+    let grouped_anchor = opened
+        .or(groups.as_ref())
+        .filter(|g| g.count(crate::groups::FINDINGS) > 0)
+        .and_then(|_| view.anchor(change));
     let findings = c
         .findings
         .visible(
@@ -1164,12 +1181,9 @@ fn review(
             let col = usize::from(view.split && f.side == After);
             if let Some(i) = pair[col]
                 && file.lines[i].number(f.side) == Some(f.last)
-                && !c.local.groups.as_ref().is_some_and(|g| {
-                    g.count(crate::groups::FINDINGS) > 0
-                        && view.anchor(change).is_some_and(|a| {
-                            a.side == f.side && a.first <= f.last && a.last >= f.first
-                        })
-                })
+                && !grouped_anchor
+                    .as_ref()
+                    .is_some_and(|a| a.side == f.side && a.first <= f.last && a.last >= f.first)
             {
                 let mut summary = [None; 2];
                 summary[col] = Some(index);
@@ -1177,21 +1191,6 @@ fn review(
             }
         }
     }
-    let opened = c.local.groups.as_ref().filter(|g| !g.all);
-    let groups = c
-        .local
-        .active
-        .as_ref()
-        .filter(|_| {
-            c.local.editor.is_none()
-                && c.local.groups.is_none()
-                && view.focus == Pane::Code
-                && !c.local.reading
-                && c.explorer.preview.is_none()
-                && lines.height > 2
-                && view.fold_at(current.aligned).is_none()
-        })
-        .and_then(|s| crate::groups::Groups::collect(&s.work, change, view, false));
     let mut first = page(cursor, lines.height);
     let work = c.local.active.as_ref().map(|s| &s.work);
     let active_range = opened
@@ -1238,8 +1237,16 @@ fn review(
             pane.width,
             reserved,
         );
-        if let (Some(groups), Some(work)) = (groups, work) {
-            annotations::summaries(frame, slot, hits, &groups, work, c.prefs.theme);
+        if let Some(groups) = groups {
+            let empty = Default::default();
+            annotations::summaries(
+                frame,
+                slot,
+                hits,
+                &groups,
+                work.unwrap_or(&empty),
+                c.prefs.theme,
+            );
         } else {
             *inline = Some(slot);
         }
@@ -1270,14 +1277,10 @@ fn review(
             if let Some(index) = summary[col] {
                 let finding = &findings[index];
                 let slot = Rect::new(body.x, body.y + y as u16, body.width, 1);
-                let mut spans = vec![Span::raw("  ! ").fg(Color::Magenta)];
-                if view.focus == Pane::Code
-                    && selected == finding.side
-                    && current.number(finding.side) == Some(finding.last)
-                {
-                    spans.push(Span::raw("[Enter] ").fg(ACCENT));
-                }
-                spans.push(Span::raw(safe(&finding.message)));
+                let spans = vec![
+                    Span::raw("  Finding  ").fg(Color::Magenta).bold(),
+                    Span::raw(safe(&finding.message)),
+                ];
                 frame.render_widget(Line::from(spans), slot);
                 hits.add(slot, Target::Finding(index));
                 continue;
