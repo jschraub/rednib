@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Work {
+    pub records: Vec<crate::publication::Record>,
     pub selection: crate::publication::Selection,
     pub discussion: Option<crate::discussion::Discussion>,
     pub previous: Option<i64>,

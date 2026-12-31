@@ -126,6 +126,10 @@ impl Editor {
 }
 impl Controls {
     pub fn shutdown(&mut self, app: &rednib_app::App) -> std::io::Result<()> {
+        if self.sending() {
+            self.board_key(Key::Esc);
+            return Ok(());
+        }
         self.flush_editor(true);
         if self.local.failed
             && let Some(e) = &self.local.editor

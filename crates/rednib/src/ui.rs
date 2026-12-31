@@ -1048,7 +1048,12 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     if controls.board.visible {
         hits.clear();
         clear_overlay(frame, body);
-        let block = rule(Borders::ALL, theme).title(" GitHub / Esc Back / : Command ");
+        let block =
+            rule(Borders::ALL, theme).title(if controls.board.preview && controls.board.fresh {
+                " Esc Back / F8 Submit review / : Help "
+            } else {
+                " GitHub / Esc Back / : Command "
+            });
         let inner = block.inner(body);
         frame.render_widget(block, body);
         let text = controls.board_text();

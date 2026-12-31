@@ -4,6 +4,9 @@ use rednib_core::{Change, Review, discussion::Discussion};
 use std::sync::mpsc::{self, Receiver};
 #[derive(Default)]
 pub struct Board {
+    sending: Option<Sending>,
+    pub fresh: bool,
+    receipts: bool,
     pub visible: bool,
     pub preview: bool,
     pub scroll: u16,
@@ -18,6 +21,13 @@ impl Controls {
         v: &mut Review,
         action: &str,
     ) -> Option<Result<String, String>> {
+        if action == "receipts" {
+            self.board.visible = true;
+            self.board.preview = false;
+            self.board.receipts = true;
+            self.board.scroll = 0;
+            return Some(Ok("Local publication history".into()));
+        }
         if let Some(n) = action.strip_prefix("reply ") {
             return Some(self.reply(c, v, n));
         }
@@ -231,6 +241,8 @@ impl Controls {
         self.board.preview = false;
         self.board.scroll = 0;
         self.board.unresolved = unresolved;
+        self.board.fresh = false;
+        self.board.receipts = false;
         if let Some(a) = self.explorer.access.clone()
             && a.archive.is_none()
         {
@@ -262,6 +274,9 @@ impl Controls {
         Ok("Offline / cached discussions".into())
     }
     pub fn board_poll(&mut self) -> bool {
+        if self.sending() {
+            return self.poll_send();
+        }
         let Some(rx) = &self.board.load else {
             return false;
         };
@@ -273,6 +288,7 @@ impl Controls {
         self.board.load = None;
         match result {
             Ok(data) => {
+                self.board.fresh = true;
                 self.notice = "GitHub discussions / :unresolved / :threads refresh".into();
                 if let Some(s) = &mut self.local.active
                     && let Some(db) = &mut self.local.db
@@ -291,6 +307,25 @@ impl Controls {
         true
     }
     pub fn board_text(&self) -> String {
+        if self.sending() {
+            return "Submitting / Esc stops subsequent operations. Published feedback stays public."
+                .into();
+        }
+        if self.board.receipts {
+            let mut out = String::from("Publication receipts / Esc Back\n");
+            if let Some(s) = &self.local.active {
+                for (i, r) in s.work.records.iter().enumerate() {
+                    out += &format!(
+                        "\n{} / {:?} / {}\n{}",
+                        i + 1,
+                        r.outcome,
+                        r.head,
+                        r.action.describe()
+                    )
+                }
+            }
+            return out;
+        }
         if self.board.preview
             && let (Some(s), Some(d)) = (&self.local.active, &self.board.data)
         {
@@ -314,7 +349,15 @@ impl Controls {
     }
     pub fn board_key(&mut self, key: KeyCode) {
         use KeyCode::*;
+        if let Some(job) = &self.board.sending {
+            if key == Esc {
+                job.stop.store(true, Ordering::Relaxed);
+                self.notice = "Stopping after the current request".into()
+            }
+            return;
+        }
         match key {
+            F(8) if self.board.preview => self.notice = self.confirm().unwrap_or_else(|e| e),
             Esc => {
                 self.board.visible = false;
                 self.board.load = None
@@ -336,5 +379,74 @@ impl Controls {
             End => self.board.scroll = u16::MAX,
             _ => (),
         }
+    }
+}
+use rednib_core::{publication::Preview, session::Session};
+use rednib_infra::sessions::Journal;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+struct Sending {
+    stop: Arc<AtomicBool>,
+    rx: Receiver<(Journal, Session, Result<(), String>)>,
+}
+impl Controls {
+    fn confirm(&mut self) -> Result<String, String> {
+        if !self.board.preview || !self.board.fresh || self.board.load.is_some() {
+            return Err("Open a fresh connected preview first".into());
+        }
+        let access = self
+            .explorer
+            .access
+            .clone()
+            .filter(|a| a.archive.is_none())
+            .ok_or("Connect first")?;
+        let data = self
+            .board
+            .data
+            .clone()
+            .ok_or("Read GitHub discussions first")?;
+        let session = self.local.active.clone().ok_or("No review")?;
+        let plan = Preview::build(&session, &data);
+        plan.confirm(&session, &data)?;
+        let mut db = self.local.db.take().ok_or("No review writer")?;
+        let stop = Arc::<AtomicBool>::default();
+        let flag = stop.clone();
+        let (tx, rx) = mpsc::channel();
+        self.board.fresh = false;
+        self.board.sending = Some(Sending { stop, rx });
+        std::thread::spawn(move || {
+            let mut s = session;
+            let result = access
+                .connect(Default::default())
+                .and_then(|api| db.submit(&mut s, &data, &plan, &api, &flag));
+            let _ = tx.send((db, s, result));
+        });
+        Ok("Submitting / Esc stops future writes only".into())
+    }
+    pub fn sending(&self) -> bool {
+        self.board.sending.is_some()
+    }
+    fn poll_send(&mut self) -> bool {
+        let Some(job) = &self.board.sending else {
+            return false;
+        };
+        match job.rx.try_recv() {
+            Ok((db, s, result)) => {
+                self.local.db = Some(db);
+                self.local.active = Some(s);
+                self.notice = result
+                    .err()
+                    .unwrap_or_else(|| "Published / inspect receipts".into());
+            }
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(_) => self.notice = "Interrupted / reconnect to verify".into(),
+        }
+        self.board.sending = None;
+        self.board.preview = false;
+        self.board.scroll = 0;
+        self.board.receipts = true;
+        true
     }
 }

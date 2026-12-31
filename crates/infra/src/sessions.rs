@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 pub struct Journal {
+    dir: std::path::PathBuf,
     db: Connection,
     _usage: crate::storage::Guard,
     owner: String,
@@ -104,9 +105,59 @@ impl Journal {
         Ok(Self {
             db,
             _usage: usage,
+            dir: dir.into(),
             owner: crate::repository::nonce(),
             lease: None,
         })
+    }
+    fn submission_lock(&self, id: i64) -> io::Result<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .write(true)
+            .open(self.dir.join(format!("submit-{id}.lock")))?;
+        file.try_lock()
+            .map_err(|_| Error::other("Submission in progress"))?;
+        Ok(file)
+    }
+    pub(crate) fn reserve(
+        &mut self,
+        s: &mut Session,
+        uid: u64,
+        next: Work,
+    ) -> io::Result<std::fs::File> {
+        let lock = self.submission_lock(s.id)?;
+        let (_, g) = self
+            .lease
+            .filter(|(id, _)| *id == s.id)
+            .ok_or(Error::other("Read-only review"))?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(Error::other)?;
+        crate::backup::compatible(&tx)?;
+        if tx.execute("UPDATE writers SET submitting=1 WHERE id=? AND owner=? AND generation=? AND expires>unixepoch() AND submitting=0",params![s.id,self.owner,g]).map_err(Error::other)?!=1 ||tx.execute("UPDATE reviews SET work=?,version=version+1 WHERE id=? AND version=? AND reviewer=? AND state='open'",params![encode(&next)?,s.id,s.version,format!("github:{uid}")]).map_err(Error::other)?!=1{return Err(Error::other("Account or review changed"))}
+        tx.commit().map_err(Error::other)?;
+        s.work = next;
+        s.version += 1;
+        Ok(lock)
+    }
+    pub(crate) fn checkpoint(&mut self, s: &mut Session, next: Work) -> io::Result<()> {
+        if self.db.execute("UPDATE reviews SET work=?,version=version+1,updated=unixepoch() WHERE id=? AND version=? AND EXISTS(SELECT 1 FROM writers WHERE id=reviews.id AND submitting=1 AND owner=?)",params![encode(&next)?,s.id,s.version,self.owner]).map_err(Error::other)?!=1{return Err(Error::other("Receipt save failed / verify before retry"))}
+        s.work = next;
+        s.version += 1;
+        Ok(())
+    }
+    pub(crate) fn release_submission(&mut self, id: i64) -> io::Result<()> {
+        self.db
+            .execute(
+                "UPDATE writers SET submitting=0,expires=unixepoch()+12 WHERE id=? AND owner=?",
+                params![id, self.owner],
+            )
+            .map_err(Error::other)?;
+        Ok(())
     }
     pub fn writable(&self, id: i64) -> bool {
         self.lease.is_some_and(|(i, _)| id == i)
@@ -329,4 +380,23 @@ mod tests {
         );
         assert_eq!(db.list().unwrap().len(), 2);
     }
+}
+#[test]
+fn submission_is_exclusive_and_exact() {
+    let home = tempfile::tempdir().unwrap();
+    let mut a = Journal::open(home.path()).unwrap();
+    let mut b = Journal::open(home.path()).unwrap();
+    let row = Change {
+        number: Some(2),
+        files: vec![rednib_core::Diff::parse("a".into(), "")],
+        ..Default::default()
+    };
+    let mut s = a.start("github:7", &row, &Review::default()).unwrap();
+    let w = s.work.clone();
+    assert!(a.reserve(&mut s, 8, w.clone()).is_err());
+    let _guard = a.reserve(&mut s, 7, w).unwrap();
+    b.claim(s.id, true).unwrap();
+    assert!(!b.writable(s.id));
+    assert!(a.save(&mut s).is_err());
+    a.release_submission(s.id).unwrap();
 }
