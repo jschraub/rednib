@@ -1476,7 +1476,8 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             });
         let inner = block.inner(body);
         frame.render_widget(block, body);
-        let text = controls.board_text();
+        let bar = if theme == Theme::Ascii { "-" } else { "─" };
+        let text = controls.board_text(&bar.repeat(inner.width.into()));
         let mut fenced = false;
         let paragraph = Paragraph::new(
             description_lines(&text)
@@ -1650,6 +1651,107 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect()
+    }
+
+    #[test]
+    fn linked_reply_separates_thread_messages_from_the_local_draft() {
+        use rednib_core::{discussion::*, session::Work};
+        let thread = Thread {
+            id: "t".into(),
+            viewer_can_reply: true,
+            messages: ["Question", "Response"]
+                .map(|body| Message {
+                    body: body.into(),
+                    author: Some(Person {
+                        login: body.to_lowercase(),
+                    }),
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        let mut reply = thread.reply("head").unwrap();
+        reply.text = "My local reply".into();
+        let work = Work {
+            items: vec![reply],
+            discussion: Some(Discussion {
+                threads: vec![thread],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let mut c = Controls::default();
+        c.local.groups = crate::groups::Groups::collect(
+            &work,
+            &app.changes[0],
+            app.state.review.as_ref().unwrap(),
+            false,
+        );
+        let g = c.local.groups.as_ref().unwrap();
+        let height = annotations::height(g, &work, 64);
+        let mut term = Terminal::new(TestBackend::new(64, height)).unwrap();
+        term.draw(|f| annotations::panel(f, f.area(), &mut Hits::default(), &c, g, &work))
+            .unwrap();
+        let rows: Vec<String> = term
+            .backend()
+            .buffer()
+            .content
+            .chunks(64)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        assert!(rows.iter().any(|s| s.contains("@question")), "{rows:?}");
+        for label in ["@response", "Unpublished reply"] {
+            let row = rows.iter().find(|s| s.contains(label)).unwrap();
+            assert!(row.starts_with('├') && row.ends_with('┤'), "{row}");
+        }
+        assert!(rows[height as usize - 4].contains("My local reply"));
+        let mut short = Terminal::new(TestBackend::new(64, 8)).unwrap();
+        c.prefs.theme = Theme::Ascii;
+        for (scroll, expected) in [(0, " PgDn "), (5, " PgUp ")] {
+            c.local.groups.as_mut().unwrap().scroll = scroll;
+            short
+                .draw(|f| {
+                    annotations::panel(
+                        f,
+                        f.area(),
+                        &mut Hits::default(),
+                        &c,
+                        c.local.groups.as_ref().unwrap(),
+                        &work,
+                    )
+                })
+                .unwrap();
+            let screen: String = short
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(
+                screen.contains(expected) && screen.contains("+- @response"),
+                "{screen}"
+            );
+            assert_eq!(screen.contains("My local reply"), scroll > 0);
+        }
+        c.local.groups = None;
+        c.prefs.theme = Theme::Terminal;
+        c.board.data = work.discussion.clone();
+        c.board.visible = true;
+        let mut term = Terminal::new(TestBackend::new(80, 30)).unwrap();
+        term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+            .unwrap();
+        let screen: String = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        let (_, after) = screen.split_once("Question").unwrap();
+        assert!(after.split_once("@response").unwrap().0.contains("────"));
     }
 
     #[test]

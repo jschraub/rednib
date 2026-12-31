@@ -72,6 +72,14 @@ impl Discussion {
         self.with_replies(unresolved, None)
     }
     pub fn with_replies(&self, unresolved: bool, work: Option<&crate::session::Work>) -> String {
+        self.with_dividers(unresolved, work, "")
+    }
+    pub fn with_dividers(
+        &self,
+        unresolved: bool,
+        work: Option<&crate::session::Work>,
+        divider: &str,
+    ) -> String {
         let mut replies = std::collections::BTreeMap::<&str, String>::new();
         if let Some(w) = work {
             for (i, item) in w.items.iter().enumerate() {
@@ -81,7 +89,7 @@ impl Discussion {
                     && item.placement.is_none()
                 {
                     replies.entry(id).or_default().push_str(&format!(
-                        "\nUnpublished reply / item {}\n{}\n",
+                        "{divider}\nUnpublished reply / item {}\n{}\n",
                         i + 1,
                         item.text
                     ));
@@ -121,12 +129,19 @@ impl Discussion {
                 out += "\n"
             }
             for (j, m) in t.messages.iter().enumerate() {
+                if j > 0 && !divider.is_empty() {
+                    out += divider;
+                    out += "\n";
+                }
                 out += &m.text(&format!("{}.{}", i + 1, j + 1))
             }
             out += &drafts;
         }
         for text in replies.values() {
             out += "\nThread unavailable";
+            if !divider.is_empty() {
+                out += "\n";
+            }
             out += text;
         }
         if !self.pending.is_empty() {

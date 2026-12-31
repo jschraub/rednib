@@ -488,7 +488,7 @@ impl Controls {
         }
         true
     }
-    pub fn board_text(&mut self) -> String {
+    pub fn board_text(&mut self, divider: &str) -> String {
         self.board.rendered = None;
         if self.sending() {
             return "Submitting / Esc stops subsequent operations. Published feedback stays public."
@@ -528,9 +528,10 @@ impl Controls {
         self.board.data.as_ref().map_or_else(
             || "No cached discussions".into(),
             |d| {
-                d.with_replies(
+                d.with_dividers(
                     self.board.unresolved,
                     self.local.active.as_ref().map(|s| &s.work),
+                    divider,
                 ) + "\nChoose Reply to thread in Commands to draft a reply."
             },
         )
