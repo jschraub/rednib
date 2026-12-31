@@ -675,10 +675,50 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
         .get(dialog.selected)
         .and_then(|b| b.disabled(app, controls))
         .unwrap_or(" [Up/Down] Select  [Enter] Run  [Esc] Cancel");
-    frame.render_widget(hint, hints);
+    frame.render_widget(
+        if hint.len() > hints.width as usize && hint.starts_with(" [Up") {
+            " [Esc] Cancel  [Enter] Run"
+        } else {
+            hint
+        },
+        hints,
+    );
 }
 
-pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits) {
+fn modal_hints(
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut Hits,
+    actions: &[crate::controls::Binding],
+) {
+    let mut x = area.x;
+    let mut shown = 0;
+    for action in actions {
+        if shown == 3 {
+            break;
+        }
+        let text = format!(" [{}] {} ", action.keys[0], action.label);
+        let width = text.len() as u16;
+        if x.saturating_add(width) > area.right() || area.is_empty() {
+            continue;
+        }
+        let rect = Rect::new(x, area.y, width, 1);
+        frame.render_widget(text, rect);
+        hits.add(rect, Target::Shortcut(action.command));
+        x += width;
+        shown += 1;
+    }
+}
+fn bottom(area: Rect) -> Rect {
+    Rect::new(
+        area.x.saturating_add(1),
+        area.bottom().saturating_sub(1),
+        area.width.saturating_sub(2),
+        area.height.min(1),
+    )
+}
+
+fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits) {
     use Action::*;
     use Command::{Help, Palette, Review};
     let show = controls.prefs.footer && frame.area().height >= 7;
@@ -699,19 +739,77 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         Theme::Enhanced => " {✒} RedNib \u{e0b0} ",
         _ => " {✒} RedNib ",
     };
-    let commands = format!(
-        " [{}] Commands",
-        controls.binding(app, Palette).keys.join(", ")
+    let keys = controls.palette_keys(app);
+    let modal = controls.local.editor.is_some() || controls.local.groups.is_some();
+    let current = app
+        .state
+        .review
+        .as_ref()
+        .and_then(|_| app.state.index(&app.changes))
+        .map(|i| &app.changes[i]);
+    let identity = current.map_or_else(
+        || controls.inbox_label.to_owned(),
+        |row| {
+            row.number
+                .map_or_else(|| safe(&row.project), |n| format!("#{n}"))
+        },
     );
-    hits.add(
-        Rect::new(
-            header.x + Span::raw(logo).width() as u16,
-            header.y,
-            commands.len() as u16,
-            1,
-        ),
-        Target::Shortcut(Palette),
-    );
+    let tag = controls
+        .local
+        .active
+        .as_ref()
+        .filter(|_| current.is_some())
+        .map(|s| {
+            let access = if controls
+                .local
+                .db
+                .as_ref()
+                .is_some_and(|db| db.writable(s.id))
+            {
+                "Local"
+            } else {
+                "Read-only"
+            };
+            let dirty = if s.work.items.is_empty() && s.work.unfinished.is_empty() {
+                ""
+            } else {
+                "*"
+            };
+            let label = format!(" {access} {}{dirty} ", s.id);
+            if header.width >= 92 && !modal {
+                format!("[<]{label}[>]  ")
+            } else {
+                label
+            }
+        })
+        .unwrap_or_default();
+    let width = (tag.len() as u16).min(header.width);
+    let left = header.width - width;
+    let logo = if left >= 47 || current.is_none() {
+        logo
+    } else {
+        ""
+    };
+    let logo_width = Span::raw(logo).width() as u16;
+    let mut commands = format!(" [{}] Commands", keys.join(", "));
+    let room = left
+        .saturating_sub(logo_width)
+        .saturating_sub(Span::raw(&identity).width() as u16 + 2);
+    if commands.len() > room as usize {
+        commands = format!(" [{}]", keys[0])
+    }
+    if commands.len() > room as usize {
+        commands.clear()
+    }
+    let command_rect = Rect::new(header.x + logo_width, header.y, commands.len() as u16, 1);
+    hits.add(command_rect, Target::Shortcut(Palette));
+    let full = format!("  {}  /  {}", safe(&controls.workspace), identity);
+    let title = if Span::raw(&full).width() + commands.len() + logo_width as usize <= left as usize
+    {
+        full
+    } else {
+        format!("  {identity}")
+    };
     frame.render_widget(
         Line::from(vec![
             Span::raw(logo)
@@ -719,69 +817,28 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
                 .fg(if mono { Color::Reset } else { Color::Red }),
             Span::raw(commands).fg(if mono {
                 Color::Reset
-            } else if theme == Theme::Dark || theme == Theme::Enhanced {
+            } else if matches!(theme, Theme::Dark | Theme::Enhanced) {
                 Color::Rgb(255, 145, 200)
             } else {
                 Color::Magenta
             }),
-            format!(
-                "  {}  /  {}",
-                safe(&controls.workspace),
-                if app.state.review.is_some()
-                    && let Some(i) = app.state.index(&app.changes)
-                    && app.changes[i].files.is_empty()
-                {
-                    safe(&app.changes[i].project)
-                } else if app.state.review.is_some() {
-                    format!(
-                        "#{}",
-                        app.state
-                            .index(&app.changes)
-                            .and_then(|i| app.changes[i].number)
-                            .unwrap_or_default()
-                    )
-                } else {
-                    controls.inbox_label.into()
-                }
-            )
-            .into(),
+            title.into(),
         ]),
-        header,
+        Rect {
+            width: left,
+            ..header
+        },
     );
-    if app.state.review.is_some()
-        && let Some(s) = &controls.local.active
-        && header.width >= 92
-    {
-        let access = if controls
-            .local
-            .db
-            .as_ref()
-            .is_some_and(|db| db.writable(s.id))
-        {
-            "Local"
-        } else {
-            "Read-only"
-        };
-        let tag = format!(
-            " {access} {}{} ",
-            s.id,
-            if s.work.items.is_empty() && s.work.unfinished.is_empty() {
-                ""
-            } else {
-                "*"
-            }
-        );
-        let width = tag.len() as u16 + 8;
-        let rect = Rect::new(header.right() - width, header.y, width, 1);
-        frame.render_widget(ratatui::widgets::Clear, rect);
-        frame.render_widget(format!("[<]{tag}[>]  "), rect);
+    let rect = Rect::new(header.x + left, header.y, width, 1);
+    if tag.starts_with("[<]") {
         for (x, action) in [(rect.x, "tab previous"), (rect.right() - 5, "tab next")] {
             hits.add(
                 Rect::new(x, rect.y, 3, 1),
                 Target::Shortcut(Command::Explore(action)),
-            );
+            )
         }
     }
+    frame.render_widget(tag, rect);
     if header.height > 1 {
         frame.render_widget(
             safe(&controls.notice),
@@ -835,8 +892,8 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
     };
     if controls.overlay() {
         hits.clear();
-        if controls.dialog.is_some() {
-            palette(frame, app, controls, hits);
+        if modal {
+            hits.add(command_rect, Target::Shortcut(Palette))
         }
     } else {
         let footer = Rect {
@@ -845,6 +902,12 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
             ..footer
         };
         let mut text = String::from("\n");
+        let mut hints = hints;
+        if footer.width < 66
+            && let Some(i) = hints.iter().position(|cmd| *cmd == Review(Back))
+        {
+            hints[..=i].rotate_right(1)
+        }
         for command in hints {
             let b = controls.binding(app, command);
             if b.disabled(app, controls).is_some() {
@@ -853,7 +916,7 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
             if let Some(key) = b.keys.first() {
                 let hint = format!(" [{key}] {}  ", b.label);
                 if text.len() - 1 + hint.trim_end().len() > usize::from(footer.width) {
-                    break;
+                    continue;
                 }
                 if footer.height == 2 {
                     hits.add(
@@ -875,12 +938,9 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
     if let Some(g) = &controls.local.groups
         && let Some(s) = &controls.local.active
     {
-        hits.clear();
         let area = body.centered(Max(84), Max(12));
         clear_overlay(frame, area);
-        let block = rule(Borders::ALL, theme)
-            .title(g.summary())
-            .title_bottom(" Left/Right Type  Up/Down Item  Enter Edit  Esc Back ");
+        let block = rule(Borders::ALL, theme).title(format!(" {} ", g.summary()));
         let text = g.text(&s.work);
         frame.render_widget(
             Paragraph::new(description_lines(&text).collect::<Vec<_>>())
@@ -889,42 +949,46 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
                 .scroll((g.scroll, 0)),
             area,
         );
+        let actions = controls.modal_actions();
+        modal_hints(frame, bottom(area), hits, &actions[..3]);
+        if show {
+            modal_hints(frame, bottom(footer), hits, &actions[3..])
+        }
         return;
     }
     if let Some(e) = &controls.local.editor {
-        hits.clear();
         let area = editor_area;
         clear_overlay(frame, area);
         let a = e.item.location();
-        let block = rule(Borders::ALL, theme)
-            .title(format!(
-                " {} / {:?} {}:{}-{} ",
-                e.item.destination.label(),
-                a.side,
-                safe(&a.path),
-                a.first,
-                a.last
-            ))
-            .title_bottom(
-                if e.preview && e.item.replacement.is_some() && !e.item.can_replace() {
-                    " Relocate first / F2 Return "
-                } else if e.preview && e.item.replacement.is_some() {
-                    if e.item.replacement == Some(true) {
-                        " Included / a Exclude / F2 Return "
-                    } else {
-                        " Excluded / a Include / F2 Return "
-                    }
-                } else if e.preview {
-                    " Preview / F2 Return "
-                } else if e.normal {
-                    " Normal / i Insert / Esc Leave "
-                } else {
-                    " Ctrl+S Save   Tab Destination   Esc Keep unfinished "
-                },
-            );
+        let label = match e.item.replacement {
+            Some(true) => "Included replacement",
+            Some(false) => "Excluded replacement",
+            None => e.item.destination.label(),
+        };
+        let full = format!(
+            " {label} / {:?} {}:{}-{} ",
+            a.side,
+            safe(&a.path),
+            a.first,
+            a.last
+        );
+        let title = if Span::raw(&full).width() > area.width.saturating_sub(2) as usize {
+            format!(" {label} / {:?} {}-{} ", a.side, a.first, a.last)
+        } else {
+            full
+        };
+        let block = rule(Borders::ALL, theme).title(title);
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let text = e.display();
+        let actions = controls.modal_actions();
+        let count = if e.preview || e.normal || e.item.replacement.is_some() {
+            2
+        } else {
+            3
+        };
+        let (primary, extra) = actions.split_at(count.min(actions.len()));
+        modal_hints(frame, bottom(area), hits, primary);
+        let text = e.display(theme == Theme::Ascii);
         let prefix = format!("{}▏", &e.item.text[..e.cursor]);
         let scroll = if e.preview {
             usize::from(e.scroll)
@@ -961,7 +1025,9 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
                 if raw.starts_with("> ") {
                     return line.italic();
                 }
-                if let Some(bullet) = raw.strip_prefix("- ") {
+                if theme != Theme::Ascii
+                    && let Some(bullet) = raw.strip_prefix("- ")
+                {
                     return Line::from(format!("• {bullet}"));
                 }
                 line
@@ -975,14 +1041,7 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         );
         if show {
             frame.render_widget(ratatui::widgets::Clear, footer);
-            frame.render_widget(
-                Paragraph::new(if controls.local.failed {
-                    "\n Ctrl+S Retry   Ctrl+X Rescue text"
-                } else {
-                    "\n F2 Preview   F3 Expand   Ctrl+E External editor"
-                }),
-                footer,
-            );
+            modal_hints(frame, bottom(footer), hits, extra);
         }
         return;
     }
@@ -1053,7 +1112,21 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
             true,
         );
     }
-    if !mono && theme != Theme::Terminal {
+}
+
+pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits) {
+    surface(frame, app, controls, hits);
+    if controls.dialog.is_some() {
+        palette(frame, app, controls, hits)
+    }
+    let theme = controls.prefs.theme;
+    let mono = controls.plain || matches!(theme, Theme::Mono | Theme::Ascii);
+    if mono {
+        for cell in &mut frame.buffer_mut().content {
+            cell.fg = Color::Reset;
+            cell.bg = Color::Reset;
+        }
+    } else if theme != Theme::Terminal {
         for cell in &mut frame.buffer_mut().content {
             if cell.modifier.contains(Modifier::REVERSED) {
                 cell.modifier.remove(Modifier::REVERSED);
@@ -1366,5 +1439,137 @@ mod tests {
         assert!(!screen(&app, 70, 30).contains("verified_bytes"));
         app.changes.clear();
         assert!(screen(&app, 70, 30).contains("No proposed changes"));
+    }
+    #[test]
+    fn editor_palette_and_groups_preserve_theme_and_identity() {
+        use rednib_core::{
+            annotation::{Destination, Item, Location},
+            session::{Session, Work},
+        };
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let row = app.changes[0].clone();
+        let view = app.state.review.as_ref().unwrap();
+        let item = Item {
+            original: Location::capture(&row, view, "").unwrap(),
+            text: "- 日本語".into(),
+            destination: Destination::Comment,
+            placement: None,
+            replacement: None,
+            copied_from: None,
+        };
+        for (theme, plain, background) in [
+            (Theme::Dark, false, Color::Rgb(25, 25, 25)),
+            (Theme::Light, false, Color::White),
+            (Theme::Enhanced, false, Color::Rgb(25, 25, 25)),
+            (Theme::Terminal, false, Color::Reset),
+            (Theme::Ascii, false, Color::Reset),
+            (Theme::Mono, false, Color::Reset),
+            (Theme::Dark, true, Color::Reset),
+        ] {
+            let mut c = Controls::default();
+            c.plain = plain;
+            c.prefs.theme = theme;
+            let work = Work {
+                items: vec![item.clone()],
+                ..Default::default()
+            };
+            c.local.active = Some(Session {
+                id: 7,
+                version: 1,
+                source: row.clone(),
+                work: work.clone(),
+            });
+            for width in [40, 60, 79, 80, 91, 92, 103, 104, 120] {
+                let mut term = Terminal::new(TestBackend::new(width, 20)).unwrap();
+                c.local.groups = None;
+                c.local.editor = Some(crate::editor::Editor::new(item.clone(), None));
+                for mode in 0..4 {
+                    match mode {
+                        1 => c.local.editor.as_mut().unwrap().preview = true,
+                        2 => {
+                            let _ = c.invoke(&mut app, Command::Palette);
+                        }
+                        3 => {
+                            c.dialog = None;
+                            c.local.editor = None;
+                            c.local.groups = crate::groups::Groups::collect(
+                                &work,
+                                &row,
+                                app.state.review.as_ref().unwrap(),
+                                true,
+                            )
+                        }
+                        _ => (),
+                    }
+                    term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                        .unwrap();
+                    let buf = term.backend().buffer();
+                    let text: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+                    assert!(
+                        text.contains("#418") && text.contains("Read-only"),
+                        "{text}"
+                    );
+                    assert_eq!(buf[(0, 0)].bg, background);
+                    if mode != 2 {
+                        assert!(text.contains('日'))
+                    }
+                    if theme == Theme::Ascii {
+                        assert!(!text.contains(['▏', '⟦', '⟧', '•', '│', '┌']))
+                    }
+                    if plain || matches!(theme, Theme::Mono | Theme::Ascii) {
+                        assert!(
+                            buf.content
+                                .iter()
+                                .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn details_explain_incomplete_hosted_coverage() {
+        use rednib_core::comparison::{Commit, Comparison, Patch, Pins};
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let head: Commit = "a".repeat(40).try_into().unwrap();
+        let pins = Pins {
+            head: head.clone(),
+            base: head.clone(),
+            target: head,
+        };
+        let mut c = Controls::default();
+        c.review_info = true;
+        c.inspect = true;
+        for (truncated, label) in [
+            (true, "Truncated file list"),
+            (false, "Partial: missing patches"),
+        ] {
+            app.changes[0].comparison = Some(Comparison {
+                pins: pins.clone(),
+                truncated,
+                files: vec![Patch {
+                    filename: "file".into(),
+                    previous_filename: None,
+                    status: "modified".into(),
+                    patch: None,
+                    additions: None,
+                    deletions: None,
+                }],
+            });
+            let mut term = Terminal::new(TestBackend::new(120, 36)).unwrap();
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let text: String = term
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(text.contains(label));
+        }
     }
 }

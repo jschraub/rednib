@@ -178,7 +178,7 @@ fn run(
         let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
         let mut pointer = mouse::Pointer::default();
         let mut captured = false;
-        loop {
+        'frames: loop {
             controls.heartbeat();
             if controls
                 .submitted
@@ -324,139 +324,164 @@ fn run(
             if controls.local.active.is_some() {
                 controls.local.changed = Some(std::time::Instant::now())
             }
-            match event::read()? {
-                Event::Key(key)
-                    if controls.local.groups.is_some() && key.kind != KeyEventKind::Release =>
-                {
-                    controls.group_key(key.code)
-                }
-                Event::Paste(text) if controls.local.editor.is_some() => {
-                    controls.local.editor.as_mut().unwrap().paste(&text)
-                }
-                Event::Key(key)
-                    if controls.local.editor.is_some() && key.kind != KeyEventKind::Release =>
-                {
-                    if matches!(key.code, event::KeyCode::Char('n' | 'b'))
-                        && key.modifiers.contains(event::KeyModifiers::CONTROL)
+            let mut event = event::read()?;
+            loop {
+                match event {
+                    Event::Key(key)
+                        if controls.dialog.is_some() && key.kind != KeyEventKind::Release =>
                     {
-                        controls.flush_editor(true);
-                        if !controls.local.failed {
-                            controls.submitted = Some(
-                                if key.code == event::KeyCode::Char('n') {
-                                    "tab next"
-                                } else {
-                                    "tab previous"
-                                }
-                                .into(),
-                            )
-                        }
-                    } else if key.code == event::KeyCode::Char('e')
-                        && key.modifiers.contains(event::KeyModifiers::CONTROL)
-                    {
-                        controls.flush_editor(true);
-                        if controls.local.failed {
-                            continue;
-                        }
-                        let mut argv = controls
-                            .resolved
-                            .as_ref()
-                            .map(|s| s.workspace.draft_editor.clone())
-                            .unwrap_or_default();
-                        if argv.is_empty() {
-                            argv = std::env::var("VISUAL")
-                                .or_else(|_| std::env::var("EDITOR"))
-                                .unwrap_or_default()
-                                .split_whitespace()
-                                .map(str::to_owned)
-                                .collect()
-                        }
-                        let original = controls.local.editor.as_ref().unwrap().item.text.clone();
-                        execute!(
-                            io::stdout(),
-                            event::DisableMouseCapture,
-                            event::DisableBracketedPaste,
-                            LeaveAlternateScreen,
-                            Show
-                        )?;
-                        terminal::disable_raw_mode()?;
-                        let result = rednib_infra::compose::while_editing(&argv, &original, || {
-                            controls.heartbeat()
-                        });
-                        terminal::enable_raw_mode()?;
-                        execute!(
-                            io::stdout(),
-                            EnterAlternateScreen,
-                            event::EnableBracketedPaste
-                        )?;
-                        captured = false;
-                        // A fresh full-screen buffer avoids a terminal cursor query over SSH.
-                        term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-                        let e = controls.local.editor.as_mut().unwrap();
-                        match result {
-                            Ok(text) if text != e.item.text => e.replace(&text),
-                            Ok(_) => (),
-                            Err(_) => controls.notice = "Editor failed / original retained".into(),
-                        }
-                    } else {
-                        controls.edit_key(key)
-                    }
-                }
-                Event::Mouse(event) if captured => {
-                    if term.size()? != term.get_frame().area().as_size() {
-                        pointer = mouse::Pointer::default();
-                        continue;
-                    }
-                    if pointer
-                        .handle(event, &hits, &mut controls, &mut app)
-                        .is_break()
-                    {
-                        return Ok(());
-                    }
-                }
-                Event::Key(key) if key.kind != KeyEventKind::Release => {
-                    if controls.prompt.is_some() || controls.inspect {
                         let _ = controls.key(&mut app, key);
-                        continue;
                     }
-                    if controls.dialog.is_none()
-                        && !controls.inspect
-                        && options.args != ["--demo"]
-                        && !offline
-                        && key.code == event::KeyCode::Char('w')
-                        && let Some(s) = &controls.resolved
-                        && s.settings.workspaces.len() > 1
+                    Event::Paste(_) if controls.dialog.is_some() => (),
+                    Event::Key(key)
+                        if (controls.local.groups.is_some() || controls.local.editor.is_some())
+                            && key.kind != KeyEventKind::Release
+                            && controls.modal_palette(&app, key) =>
                     {
-                        let names: Vec<_> = s.settings.workspaces.keys().cloned().collect();
-                        let current = names.iter().position(|k| *k == s.label).unwrap_or(0);
-                        if !controls.save_position(&app) {
-                            continue;
+                        let _ = controls.invoke(&mut app, controls::Command::Palette);
+                    }
+                    Event::Key(key)
+                        if controls.local.groups.is_some() && key.kind != KeyEventKind::Release =>
+                    {
+                        controls.group_key(key.code)
+                    }
+                    Event::Paste(text) if controls.local.editor.is_some() => {
+                        controls.local.editor.as_mut().unwrap().paste(&text)
+                    }
+                    Event::Key(key)
+                        if controls.local.editor.is_some() && key.kind != KeyEventKind::Release =>
+                    {
+                        if matches!(key.code, event::KeyCode::Char('n' | 'b'))
+                            && key.modifiers.contains(event::KeyModifiers::CONTROL)
+                        {
+                            controls.flush_editor(true);
+                            if !controls.local.failed {
+                                controls.submitted = Some(
+                                    if key.code == event::KeyCode::Char('n') {
+                                        "tab next"
+                                    } else {
+                                        "tab previous"
+                                    }
+                                    .into(),
+                                )
+                            }
+                        } else if !controls.local.editor.as_ref().unwrap().preview
+                            && key.code == event::KeyCode::Char('e')
+                            && key.modifiers.contains(event::KeyModifiers::CONTROL)
+                        {
+                            controls.flush_editor(true);
+                            if controls.local.failed {
+                                continue 'frames;
+                            }
+                            let mut argv = controls
+                                .resolved
+                                .as_ref()
+                                .map(|s| s.workspace.draft_editor.clone())
+                                .unwrap_or_default();
+                            if argv.is_empty() {
+                                argv = std::env::var("VISUAL")
+                                    .or_else(|_| std::env::var("EDITOR"))
+                                    .unwrap_or_default()
+                                    .split_whitespace()
+                                    .map(str::to_owned)
+                                    .collect()
+                            }
+                            let original =
+                                controls.local.editor.as_ref().unwrap().item.text.clone();
+                            execute!(
+                                io::stdout(),
+                                event::DisableMouseCapture,
+                                event::DisableBracketedPaste,
+                                LeaveAlternateScreen,
+                                Show
+                            )?;
+                            terminal::disable_raw_mode()?;
+                            let result =
+                                rednib_infra::compose::while_editing(&argv, &original, || {
+                                    controls.heartbeat()
+                                });
+                            terminal::enable_raw_mode()?;
+                            execute!(
+                                io::stdout(),
+                                EnterAlternateScreen,
+                                event::EnableBracketedPaste
+                            )?;
+                            captured = false;
+                            // A fresh full-screen buffer avoids a terminal cursor query over SSH.
+                            term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+                            let e = controls.local.editor.as_mut().unwrap();
+                            match result {
+                                Ok(text) if text != e.item.text => e.replace(&text),
+                                Ok(_) => (),
+                                Err(_) => {
+                                    controls.notice = "Editor failed / original retained".into()
+                                }
+                            }
+                        } else {
+                            controls.edit_key(key)
                         }
-                        options.workspace = Some(names[(current + 1) % names.len()].clone());
-                        options.args.clear();
-                        continue 'workspace;
                     }
-                    if controls.dialog.is_none()
-                        && let Some(l) = &mut live
-                        && key.code == event::KeyCode::Esc
-                        && app.state.review.is_none()
-                        && controls.inbox_back.is_none()
-                    {
-                        l.cancel(&mut controls);
+                    Event::Mouse(event) if captured => {
+                        if term.size()? != term.get_frame().area().as_size() {
+                            pointer = mouse::Pointer::default();
+                            continue 'frames;
+                        }
+                        if pointer
+                            .handle(event, &hits, &mut controls, &mut app)
+                            .is_break()
+                        {
+                            return Ok(());
+                        }
                     }
-                    if controls.dialog.is_none()
-                        && let Some(l) = &mut live
-                        && key.code == event::KeyCode::Char('r')
-                    {
-                        l.retry(&mut controls);
-                        continue;
+                    Event::Key(key) if key.kind != KeyEventKind::Release => {
+                        if controls.prompt.is_some() || controls.inspect {
+                            let _ = controls.key(&mut app, key);
+                            continue 'frames;
+                        }
+                        if controls.dialog.is_none()
+                            && !controls.inspect
+                            && options.args != ["--demo"]
+                            && !offline
+                            && key.code == event::KeyCode::Char('w')
+                            && let Some(s) = &controls.resolved
+                            && s.settings.workspaces.len() > 1
+                        {
+                            let names: Vec<_> = s.settings.workspaces.keys().cloned().collect();
+                            let current = names.iter().position(|k| *k == s.label).unwrap_or(0);
+                            if !controls.save_position(&app) {
+                                continue 'frames;
+                            }
+                            options.workspace = Some(names[(current + 1) % names.len()].clone());
+                            options.args.clear();
+                            continue 'workspace;
+                        }
+                        if controls.dialog.is_none()
+                            && let Some(l) = &mut live
+                            && key.code == event::KeyCode::Esc
+                            && app.state.review.is_none()
+                            && controls.inbox_back.is_none()
+                        {
+                            l.cancel(&mut controls);
+                        }
+                        if controls.dialog.is_none()
+                            && let Some(l) = &mut live
+                            && key.code == event::KeyCode::Char('r')
+                        {
+                            l.retry(&mut controls);
+                            continue 'frames;
+                        }
+                        pointer = mouse::Pointer::default();
+                        if controls.key(&mut app, key).is_break() {
+                            return Ok(());
+                        }
                     }
-                    pointer = mouse::Pointer::default();
-                    if controls.key(&mut app, key).is_break() {
-                        return Ok(());
-                    }
+                    Event::Resize(..) => pointer = mouse::Pointer::default(),
+                    _ => (),
                 }
-                Event::Resize(..) => pointer = mouse::Pointer::default(),
-                _ => (),
+                let Some(key) = controls.modal_key.take() else {
+                    break;
+                };
+                event = Event::Key(key);
             }
         }
     }

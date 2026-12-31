@@ -7,6 +7,7 @@ use std::ops::ControlFlow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    Modal(KeyEvent),
     Explore(&'static str),
     Details,
     LeftPane,
@@ -344,6 +345,7 @@ pub fn key_name(key: KeyEvent) -> Option<String> {
 
 #[derive(Default)]
 pub struct Dialog {
+    actions: Vec<Binding>,
     pub help: bool,
     pub query: String,
     pub selected: usize,
@@ -397,6 +399,7 @@ pub struct Controls {
     sequence: String,
     count: usize,
     pub dialog: Option<Dialog>,
+    pub modal_key: Option<KeyEvent>,
 }
 
 impl Default for Controls {
@@ -429,6 +432,7 @@ impl Default for Controls {
             sequence: String::new(),
             count: 0,
             dialog: None,
+            modal_key: None,
         }
     }
 }
@@ -473,9 +477,114 @@ impl Controls {
         self.count = 0;
         Ok(())
     }
+    fn available(&self, app: &App) -> &[Binding] {
+        if let Some(dialog) = &self.dialog
+            && !dialog.actions.is_empty()
+        {
+            return &dialog.actions;
+        }
+        self.map.for_view(app)
+    }
+    pub fn modal_palette(&self, app: &App, key: KeyEvent) -> bool {
+        key_name(key).is_some_and(|name| self.palette_keys(app).contains(&name))
+    }
+    pub fn palette_keys(&self, app: &App) -> Vec<String> {
+        let keys = &self.binding(app, Command::Palette).keys;
+        if self.local.groups.is_none() && self.local.editor.is_none() {
+            return keys.clone();
+        }
+        // Text entry must never consume an ordinary character as a command.
+        let mut shortcuts = vec!["Ctrl+P".to_owned()];
+        for key in keys {
+            if (key.starts_with("Ctrl+") || key == "F5")
+                && !key.contains(' ')
+                && !shortcuts.contains(key)
+                && !matches!(
+                    key.as_str(),
+                    "Ctrl+A"
+                        | "Ctrl+B"
+                        | "Ctrl+D"
+                        | "Ctrl+E"
+                        | "Ctrl+F"
+                        | "Ctrl+G"
+                        | "Ctrl+N"
+                        | "Ctrl+S"
+                        | "Ctrl+T"
+                        | "Ctrl+X"
+                        | "Ctrl+Y"
+                        | "Ctrl+Z"
+                )
+            {
+                shortcuts.push(key.clone())
+            }
+        }
+        shortcuts
+    }
+    pub fn modal_actions(&self) -> Vec<Binding> {
+        use KeyCode::*;
+        let mut actions = vec![];
+        let mut add = |code, caption: &'static str, label| {
+            let modifiers = if caption.starts_with("Ctrl+") {
+                KeyModifiers::CONTROL
+            } else {
+                KeyModifiers::NONE
+            };
+            actions.push(Binding {
+                command: Command::Modal(KeyEvent::new(code, modifiers)),
+                label,
+                aliases: "",
+                keys: vec![caption.into()],
+            });
+        };
+        if let Some(e) = &self.local.editor {
+            if e.preview {
+                add(F(2), "F2", "Return");
+                if let Some(included) = e.item.replacement
+                    && e.item.can_replace()
+                {
+                    add(Char('a'), "a", if included { "Exclude" } else { "Include" })
+                }
+            } else if e.normal {
+                add(Char('i'), "i", "Insert");
+                add(Esc, "Esc", "Leave");
+            } else {
+                add(
+                    Char('s'),
+                    "Ctrl+S",
+                    if self.local.failed { "Retry" } else { "Save" },
+                );
+                add(Esc, "Esc", if self.map.vim { "Normal" } else { "Keep" });
+                if e.item.replacement.is_none() {
+                    add(Tab, "Tab", "Destination")
+                }
+            }
+            if self.local.failed && !e.preview {
+                add(Char('x'), "Ctrl+X", "Rescue")
+            }
+            if !e.preview {
+                add(F(2), "F2", "Preview")
+            }
+            add(F(3), "F3", if e.expanded { "Shrink" } else { "Expand" });
+            if !e.preview {
+                if !self.local.failed {
+                    add(Char('e'), "Ctrl+E", "External editor")
+                }
+                add(Char('z'), "Ctrl+Z", "Undo");
+                add(Char('y'), "Ctrl+Y", "Redo");
+            }
+        } else if self.local.groups.is_some() {
+            add(Esc, "Esc", "Back");
+            add(Enter, "Enter", "Edit");
+            add(Down, "Down", "Next");
+            add(Up, "Up", "Previous");
+            add(Right, "Right", "Next type");
+            add(Left, "Left", "Previous type");
+        }
+        actions
+    }
     pub fn binding(&self, app: &App, command: Command) -> &Binding {
-        self.map
-            .for_view(app)
+        let bindings = self.map.for_view(app);
+        bindings
             .iter()
             .find(|b| b.command == command)
             .expect("registered command")
@@ -486,8 +595,7 @@ impl Controls {
             return vec![];
         };
         let mut matches: Vec<_> = self
-            .map
-            .for_view(app)
+            .available(app)
             .iter()
             .filter(|b| {
                 fuzzy(
@@ -509,6 +617,11 @@ impl Controls {
     }
 
     pub fn invoke(&mut self, app: &mut App, command: Command) -> ControlFlow<()> {
+        if let Command::Modal(key) = command {
+            self.dialog = None;
+            self.modal_key = Some(key);
+            return ControlFlow::Continue(());
+        }
         if self.binding(app, command).disabled(app, self).is_some() {
             return ControlFlow::Continue(());
         }
@@ -516,6 +629,7 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
+            Command::Modal(_) => unreachable!(),
             Command::Explore(action) => self.submitted = Some(action.into()),
             Command::Details => {
                 self.inspect = true;
@@ -623,9 +737,28 @@ impl Controls {
                     return app.dispatch(action);
                 }
             }
+            Command::Review(Action::Open)
+                if let Some(s) = &self.local.active
+                    && app.state.selected == Some(s.source.id) =>
+            {
+                let (row, view) = s
+                    .work
+                    .context
+                    .as_ref()
+                    .map_or((&s.source, &s.work.view), |(c, v)| (c, v));
+                if let Some(i) = app.state.index(&app.changes) {
+                    app.changes[i] = row.clone();
+                    app.state.review = Some(view.clone());
+                    self.diff = view.options;
+                    if s.work.context.is_some() {
+                        self.explorer.origin(s.source.clone(), s.work.view.clone())
+                    }
+                }
+            }
             Command::Review(action) => return app.dispatch(action),
             Command::Palette | Command::Help => {
                 self.dialog = Some(Dialog {
+                    actions: self.modal_actions(),
                     help: command == Command::Help,
                     ..Dialog::default()
                 })

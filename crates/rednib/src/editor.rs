@@ -107,7 +107,7 @@ impl Editor {
             self.dirty = Some(std::time::Instant::now());
         }
     }
-    pub fn display(&self) -> String {
+    pub fn display(&self, ascii: bool) -> String {
         let mut text = self.item.text.clone();
         if self.preview {
             if self.item.replacement.is_some() {
@@ -116,11 +116,11 @@ impl Editor {
             return text;
         }
         if let Some(a) = self.selection {
-            text.insert(a.max(self.cursor), '⟧');
-            text.insert(a.min(self.cursor), '⟦');
+            text.insert(a.max(self.cursor), if ascii { ']' } else { '⟧' });
+            text.insert(a.min(self.cursor), if ascii { '[' } else { '⟦' });
             return text;
         }
-        text.insert(self.cursor, '▏');
+        text.insert(self.cursor, if ascii { '|' } else { '▏' });
         text
     }
 }
