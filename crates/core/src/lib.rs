@@ -1,5 +1,6 @@
 pub mod annotation;
 pub mod comparison;
+pub mod criteria;
 pub mod fold;
 pub mod presentation;
 pub mod reconcile;

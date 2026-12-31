@@ -11,6 +11,7 @@ pub enum Command {
     Modal(KeyEvent),
     Explore(&'static str),
     Details,
+    Setup,
     LeftPane,
     Find,
     FindChange,
@@ -98,7 +99,7 @@ impl Binding {
                 "context" | "function" | "expand all" | "reveal all" | "wrap" | "inspect" | "link"
                 | "reading" | "full before" | "full after",
             ) => "Diff",
-            Explore(_) | Details => "Review",
+            Explore(_) | Details | Setup => "Review",
             Startup | Review(Action::Quit) | Palette | Help | Reload | Inspect | Queue | Mouse => {
                 "General"
             }
@@ -121,6 +122,7 @@ impl Binding {
             Fold => "Hide or reveal the current hunk.",
             LeftPane => "Move focus to the pane on the left.",
             Details => "Inspect the change description, revisions and diff coverage.",
+            Setup => "Preview criteria and edit the private brief without starting an agent.",
             Review(Action::Open) => "Open the selected item.",
             Review(Action::TogglePreview) => "Show or hide details for the selected pull request.",
             Review(Action::Back) => "Return to the previous view.",
@@ -244,7 +246,16 @@ impl Binding {
             Command::Explore(_) if pane.is_none() || app.showing_details() => {
                 Some("Open a diff first")
             }
-            Command::Details if pane.is_none() => Some("Open a change first"),
+            Command::Details | Command::Setup if pane.is_none() => Some("Open a change first"),
+            Command::Setup
+                if controls.explorer.preview.is_some()
+                    || app
+                        .state
+                        .index(&app.changes)
+                        .is_some_and(|i| app.changes[i].tree_revision.is_some()) =>
+            {
+                Some("Return to the pinned comparison")
+            }
             Command::LeftPane if pane != Some(Pane::Code) || app.showing_details() => {
                 Some("No pane to the left")
             }
@@ -517,6 +528,12 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
             "pins metadata description status",
             "i",
         ),
+        (
+            Setup,
+            "Review setup",
+            "agent profile criteria depth focus scope reporting private brief",
+            "",
+        ),
         (LeftPane, "Previous pane", "before files", "Left"),
         (Review(Left), "Files", "focus left", "e Tab"),
         (Review(Right), "Code", "focus right diff", "Right"),
@@ -646,6 +663,7 @@ pub struct Controls {
     pub startup_choice: Option<usize>,
     pub monitored: bool,
     pub picker: crate::picker::Picker,
+    pub setup: Option<crate::setup::Panel>,
     pub board: crate::board::Board,
     pub local: crate::local::Local,
     pub review_info: bool,
@@ -690,6 +708,7 @@ impl Default for Controls {
             explorer: Default::default(),
             local: Default::default(),
             review_info: false,
+            setup: None,
             diff: Default::default(),
             preview_id: None,
             preview_offset: 0,
@@ -1047,6 +1066,7 @@ impl Controls {
             Command::Task(task) => task.start(self),
             Command::Modal(_) => unreachable!(),
             Command::Explore(action) => self.submitted = Some(action.into()),
+            Command::Setup => self.open_setup(app),
             Command::Details => {
                 self.inspect = true;
                 self.review_info = true;
@@ -1211,6 +1231,10 @@ impl Controls {
                 KeyCode::Esc => self.startup_choice = None,
                 _ => (),
             }
+            return ControlFlow::Continue(());
+        }
+        if self.setup.is_some() {
+            self.setup_key(app, key);
             return ControlFlow::Continue(());
         }
         if let Some(query) = &mut self.prompt {

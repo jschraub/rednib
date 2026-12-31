@@ -55,6 +55,15 @@ RedNib keeps up to 32 complete GitHub comparisons in memory per verified connect
 
 `:find line:42`, `:change symbol:parse` and `:change path:src/` search loaded lines. `:search TEXT` searches the cached head or retained offline head files. Results are partial and capped at 10,000 lines. Open `:full` from a result to see its surroundings.
 
+### Preview review criteria
+
+Open a diff and choose **Ctrl+P → Review setup**. Move with Up/Down and use
+Left/Right to change a [profile](docs/findings.md#named-review-profiles) or
+individual setting. Enter toggles a focus area or opens the private brief.
+Ctrl+S applies the brief to the preview. Ctrl+S in setup saves the choices
+to this local review. Esc cancels the current edit. Opening setup starts
+neither a session nor an agent. Managed execution remains disabled.
+
 ### Write a local review
 
 Open a comparison and press `c` on a line or range. The editor opens just below the last selected line, in the corresponding pane of a split diff. Press F3 to expand it or return to the code. This starts a local review. Browsing alone leaves progress untouched. Use **Start local review** to pin the current comparison before writing.

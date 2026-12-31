@@ -45,14 +45,7 @@ pub struct Appearance {
     pub icons: Option<bool>,
     pub mouse: Option<bool>,
 }
-#[derive(Clone, Default, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-pub struct Review {
-    pub agent: Option<String>,
-    pub skills: Option<Vec<String>>,
-    pub criteria: Option<Vec<String>>,
-    pub max_retries: Option<u16>,
-}
+pub use rednib_core::criteria::Review;
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Writing {
@@ -139,10 +132,35 @@ pub enum Credential {
     Keyring(String),
 }
 pub struct Resolved {
+    global_review: Review,
     pub settings: Settings,
     pub workspace: Workspace,
     pub label: String,
     pub explanation: String,
+}
+impl Resolved {
+    pub fn criteria(
+        &self,
+        repo: &str,
+        setup: &rednib_core::criteria::Setup,
+    ) -> Result<rednib_core::criteria::Effective, String> {
+        let empty = Review::default();
+        let exact = self
+            .workspace
+            .overrides
+            .get(repo)
+            .map_or(&empty, |o| &o.review);
+        rednib_core::criteria::resolve(
+            &self.settings.profiles,
+            &[
+                ("global", &self.global_review),
+                ("workspace", &self.workspace.review),
+                ("repository", exact),
+                ("review", &setup.review),
+            ],
+            setup.reset_builtin,
+        )
+    }
 }
 
 fn merge(base: &mut Value, patch: Value) {
@@ -267,6 +285,12 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         )
     };
     validate(&workspace)?;
+    for (key, profile) in &settings.profiles {
+        if !name(key) || profile.profile.is_some() {
+            return Err("Use a valid profile name without profile inheritance".into());
+        }
+    }
+    let global_review = settings.review.clone();
     let exact = repo
         .or_else(|| workspace.repositories.first().map(String::as_str))
         .and_then(|r| workspace.overrides.get(r))
@@ -274,11 +298,12 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         .unwrap_or_default();
     let mut explanation = format!("Workspace {label}; files in order: {}", sources.join(", "));
     let mut accent = None;
+    let mut layers = Vec::new();
     for (scope, appearance, review, writing) in [
         (
             "global",
             &settings.appearance,
-            &settings.review.clone(),
+            &global_review,
             &settings.writing.clone(),
         ),
         (
@@ -300,19 +325,12 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         settings.icons = appearance.icons.or(settings.icons);
         settings.theme = appearance.preset.or(settings.theme);
         settings.mouse = appearance.mouse.or(settings.mouse);
-        if review.skills.is_some() {
-            settings.review.skills.clone_from(&review.skills);
-        }
-        if review.criteria.is_some() {
-            settings.review.criteria.clone_from(&review.criteria);
-        }
-        if review.agent.is_some() {
-            settings.review.agent.clone_from(&review.agent);
-        }
         if writing.style.is_some() {
             settings.writing.style.clone_from(&writing.style);
         }
-        settings.review.max_retries = review.max_retries.or(settings.review.max_retries);
+        layers.push((scope, review));
+        settings.review =
+            rednib_core::criteria::resolve(&settings.profiles, &layers, false)?.review;
         explanation.push_str(&format!(
             "\n{scope}: footer={} mouse={} theme={:?} icons={} accent=#{r:02X}{g:02X}{b:02X} retries={} skills={} criteria={}",
             settings.footer.unwrap_or(true),
@@ -325,7 +343,17 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         ));
     }
     settings.appearance.accent = accent;
+    explanation.push_str(&format!(
+        "\nProfile {}: {:?}, {:?}, {:?}, {:?}, positive={}",
+        settings.review.profile.as_deref().unwrap_or_default(),
+        settings.review.depth.unwrap(),
+        settings.review.focus.as_deref().unwrap_or_default(),
+        settings.review.scope.unwrap(),
+        settings.review.reporting.unwrap(),
+        settings.review.positive.unwrap()
+    ));
     Ok(Resolved {
+        global_review,
         settings,
         workspace,
         label,
@@ -463,6 +491,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn selected_profile_replaces_earlier_profile_without_leaking_fields() {
+        use rednib_core::criteria::*;
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("config.toml");
+        let text = "[review]\nprofile='backend'\nskills=['review']\n[profiles.backend]\npositive=true\ndepth='thorough'\n[profiles.quick]\nfocus=['security']\n[workspace.review]\nreporting='exhaustive'\n[workspace.overrides.'org/api'.review]\nprofile='quick'\nskills=[]\ndepth='standard'";
+        fs::write(&f, text).unwrap();
+        let config = super::resolve(&f, None, Some("org/api")).unwrap();
+        let r = &config.settings.review;
+        assert_eq!(r.positive, Some(false));
+        assert_eq!(r.depth, Some(Depth::Standard));
+        assert_eq!(r.focus, Some(vec![Focus::Security]));
+        assert_eq!(r.skills, Some(vec![]));
+        assert_eq!(r.reporting, Some(Reporting::Significant));
+        let mut setup = Setup {
+            reset_builtin: true,
+            ..Default::default()
+        };
+        let reset = config.criteria("org/api", &setup).unwrap();
+        assert_eq!(
+            reset.review.focus,
+            Some(vec![Focus::Correctness, Focus::ErrorHandling])
+        );
+        assert_eq!(reset.sources["depth"], "repository");
+        setup.review.profile = Some("backend".into());
+        setup.review.focus = Some(vec![]);
+        let switched = config.criteria("org/other", &setup).unwrap();
+        assert_eq!(switched.review.reporting, Some(Reporting::Exhaustive));
+        assert_eq!(switched.review.focus, Some(vec![]));
+        assert_eq!(switched.review.positive, Some(true));
+        assert_eq!(fs::read_to_string(&f).unwrap(), text);
+        for invalid in [
+            "[profiles.x]\nprofile='quick'",
+            "[review]\nprofile='missing'",
+            "[review]\ndepth='unsafe'",
+        ] {
+            fs::write(&f, invalid).unwrap();
+            assert!(super::resolve(&f, None, None).is_err());
+        }
+    }
     #[test]
     fn included_paths_and_replacements() {
         let d = tempfile::tempdir().unwrap();
