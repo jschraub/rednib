@@ -33,6 +33,8 @@ Press Enter on a GitHub pull request. Press `i` for the description, coverage an
 | Adjust display | `[` and `]` scroll horizontally. `:wrap`, `:continuous`, `:words`, `:renames`, `:whitespace`, `:trailing` and `:blank` toggle options. `:remember` saves them. |
 | Search | Ctrl+F starts in the file. Tab cycles file, change and repository scopes. Enter runs the search. F3 moves to the next match, Shift+F3 to the previous one. Esc returns. |
 
+RedNib keeps up to 32 complete GitHub comparisons in memory per verified connection, with a 16 MiB patch budget. Reopening the same repository, target commit and head commit displays the cached diff while RedNib checks the pull request. A push or retarget leaves the open review pinned. Use **Check new revisions** to inspect changes. If verification fails, RedNib labels the cached view unverified.
+
 `:find line:42`, `:change symbol:parse` and `:change path:src/` search loaded lines. `:search TEXT` searches the cached head or retained offline head files. Results are partial and capped at 10,000 lines. Open `:full` from a result to see its surroundings.
 
 ### Write a local review

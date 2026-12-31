@@ -258,6 +258,7 @@ impl Source {
     }
 }
 pub struct Live {
+    validation: Option<Validation>,
     comparison: Option<Opening>,
     selections: std::collections::BTreeMap<ViewPosition, u64>,
     repositories: Vec<Repo>,
@@ -284,7 +285,15 @@ impl Drop for Live {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
-type Loaded = (rednib_core::comparison::Comparison, Vec<rednib_core::Diff>);
+enum Validation {
+    Checking(Receiver<Result<Pull, Failure>>),
+    Notice(&'static str),
+}
+struct Loaded {
+    diff: rednib_core::comparison::Comparison,
+    files: Vec<rednib_core::Diff>,
+    validation: Option<Validation>,
+}
 struct Opening {
     pull: Pull,
     view: rednib_core::Review,
@@ -315,7 +324,7 @@ impl ComparisonRequest {
                     return Err(Failure::Mismatch);
                 }
                 api.cancel_when(flag);
-                let comparison = api.comparison(&pull)?;
+                let (comparison, cached) = api.open_comparison(&pull)?;
                 let files = comparison
                     .files
                     .iter()
@@ -330,7 +339,19 @@ impl ComparisonRequest {
                         }
                     })
                     .collect();
-                Ok((comparison, files))
+                let validation = cached.then(|| {
+                    let (send, receive) = mpsc::channel();
+                    api.cancel_when(Default::default());
+                    thread::spawn(move || {
+                        let _ = send.send(api.check_cached_pull(&pull));
+                    });
+                    Validation::Checking(receive)
+                });
+                Ok(Loaded {
+                    diff: comparison,
+                    files,
+                    validation,
+                })
             });
             let _ = tx.send(response);
         });
@@ -483,6 +504,7 @@ impl Live {
         source.navigation(c);
         let mut live = Self {
             comparison: None,
+            validation: None,
             selections: Default::default(),
             repositories: vec![],
             repository_pins: Default::default(),
@@ -533,6 +555,12 @@ impl Live {
         Some(self.decisions.get(&id).is_some_and(|d| d.pinned))
     }
     pub fn refresh_status(&self) -> Option<String> {
+        if self.opened.is_some() {
+            return self.validation.as_ref().map(|status| match status {
+                Validation::Checking(_) => "Cached diff / Checking revisions".into(),
+                Validation::Notice(text) => (*text).into(),
+            });
+        }
         if let Some(opening) = &self.comparison {
             return Some(format!(
                 "Loading pinned diff #{} / Esc Cancel",
@@ -693,19 +721,21 @@ impl Live {
                 .map(|a| &a.pull)
                 .or_else(|| self.pulls.iter().find(|p| p.id == id));
             if let Some(old) = pinned {
-                match pulls.iter().find(|p| p.id == id) {
-                    None => c.workspace = "Absent from inbox / Check new revisions".into(),
-                    Some(p) if p.outcome.is_some() => {
-                        c.workspace = "Proposal closed / Check new revisions".into()
-                    }
+                let warning = match pulls.iter().find(|p| p.id == id) {
+                    None => Some("Absent from inbox / Check new revisions"),
+                    Some(p) if p.outcome.is_some() => Some("Proposal closed / Check new revisions"),
                     Some(p)
                         if p.revision != old.revision
                             || p.target_revision != old.target_revision
                             || p.target != old.target =>
                     {
-                        c.workspace = "Review changes / Check new revisions".into()
+                        Some("Review changes / Check new revisions")
                     }
-                    _ => (),
+                    _ => None,
+                };
+                if let Some(text) = warning {
+                    self.validation = None;
+                    c.workspace = text.into();
                 }
             }
         }
@@ -726,6 +756,7 @@ impl Live {
         }
     }
     fn leave_scope(&mut self) {
+        self.validation = None;
         self.comparison = None;
         self.selections.clear();
         self.source
@@ -980,6 +1011,7 @@ impl Live {
             });
         }
         if c.board.after != After::Stay {
+            self.validation = None;
             self.opened = None;
             self.comparison = None;
             app.state.review = None;
@@ -1010,6 +1042,7 @@ impl Live {
         }
         if app.state.review.is_none() {
             if self.opened.take().is_some() {
+                self.validation = None;
                 self.comparison = None;
                 c.notice.clear();
                 self.render(app);
@@ -1105,7 +1138,60 @@ impl Live {
             c.workspace = "Cancelled [r] Retry".into();
         }
     }
+    fn check_cached(&mut self, app: &App) -> bool {
+        let Some(Validation::Checking(rx)) = &self.validation else {
+            return false;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(_) => Err(Failure::Offline),
+        };
+        self.validation = None;
+        let Some(p) = self
+            .pulls
+            .iter_mut()
+            .find(|p| Some(p.id) == self.opened && Some(p.id) == app.state.selected)
+        else {
+            return true;
+        };
+        let fresh = match result {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                self.validation = Some(Validation::Notice(match error {
+                    Failure::Denied | Failure::Mismatch => {
+                        "Cached diff / access unverified / Check repository access"
+                    }
+                    Failure::Rejected => "Cached diff / sign-in rejected / Renew sign-in",
+                    _ => "Cached diff / revisions unverified / Check new revisions",
+                }));
+                return true;
+            }
+        };
+        let moved = p.revision != fresh.revision
+            || p.target_revision != fresh.target_revision
+            || p.target != fresh.target;
+        if moved || fresh.outcome.is_some() {
+            self.validation = Some(Validation::Notice(if fresh.outcome.is_some() {
+                "Proposal closed / Check new revisions"
+            } else if p.target != fresh.target {
+                "Retargeted / Check new revisions"
+            } else {
+                "Revision changed / Check new revisions"
+            }));
+            // Update the inbox only. The open view and draft anchors stay pinned.
+            p.revision = fresh.revision;
+            p.target_revision = fresh.target_revision;
+            p.target = fresh.target;
+            p.outcome = fresh.outcome;
+            p.updated = fresh.updated;
+        }
+        true
+    }
     pub fn poll(&mut self, app: &mut App, c: &mut Controls) -> bool {
+        if self.check_cached(app) {
+            return true;
+        }
         if !c.overlay()
             && let Some(opening) = &self.comparison
         {
@@ -1128,7 +1214,12 @@ impl Live {
             app.state.review = Some(opening.view);
             self.enter(opening.pull, c);
             match result {
-                Ok((diff, files)) => {
+                Ok(Loaded {
+                    diff,
+                    files,
+                    validation,
+                }) => {
+                    self.validation = validation;
                     let row = &mut app.changes[index];
                     c.notice = format!("{} / {}", diff.coverage(), diff.pins.label());
                     row.files = files;
@@ -1438,6 +1529,7 @@ fn refresh_during_composition_keeps_the_pinned_view() {
     };
     let mut live = Live {
         comparison: None,
+        validation: None,
         selections: Default::default(),
         repositories: vec![],
         repository_pins: Default::default(),
