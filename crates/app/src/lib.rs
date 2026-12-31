@@ -1,0 +1,30 @@
+use rednib_core::{Action, Change, Command, State};
+use std::ops::ControlFlow;
+
+pub trait Inbox {
+    fn changes(&self) -> Vec<Change>;
+}
+
+pub struct App {
+    pub changes: Vec<Change>,
+    pub state: State,
+}
+
+impl App {
+    pub fn load(source: &impl Inbox) -> Self {
+        let changes = source.changes();
+        Self {
+            state: State::initial(&changes),
+            changes,
+        }
+    }
+
+    pub fn dispatch(&mut self, action: Action) -> ControlFlow<()> {
+        let (state, command) = self.state.update(action);
+        self.state = state;
+        match command {
+            Some(Command::Exit) => ControlFlow::Break(()),
+            None => ControlFlow::Continue(()),
+        }
+    }
+}

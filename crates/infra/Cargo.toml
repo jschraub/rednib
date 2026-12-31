@@ -1,0 +1,10 @@
+[package]
+name = "rednib-infra"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rednib-app.workspace = true
+rednib-core.workspace = true

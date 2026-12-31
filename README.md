@@ -8,7 +8,11 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
-RedNib is in design. Follow the [Wayfinder map](https://github.com/jschraub/rednib/issues/1) for open decisions.
+RedNib is in early development. Follow the [V1 roadmap](https://github.com/jschraub/rednib/issues/24) and [Wayfinder map](https://github.com/jschraub/rednib/issues/1).
+
+Run `cargo run --locked` from the checkout in a Linux or macOS terminal with current stable Rust. The inbox uses synthetic changes only. It needs no account, agent or Git access. Press `q` to quit.
+
+Run `cargo test --locked --workspace` for Rust tests. After `cargo build --locked`, run `python3 checks/terminal.py target/debug/rednib` to check terminal restoration with a disposable home.
 
 - [Reviewer experience and command palette](docs/experience.md)
 - [Visual design and terminal interaction](docs/interaction.md)
