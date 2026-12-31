@@ -1,4 +1,5 @@
 use rednib_app::Inbox;
+pub mod cache;
 pub mod github;
 pub mod settings;
 use rednib_core::{Change, Diff};

@@ -2,6 +2,7 @@ use crate::Controls;
 use rednib_app::App;
 use rednib_core::{Change, State, inbox::Pull};
 use rednib_infra::github::{Failure, Github, Repo, name, repository};
+use rednib_infra::{cache::Cache, settings};
 use std::{
     io,
     sync::mpsc::{self, Receiver},
@@ -17,23 +18,29 @@ pub fn now() -> i64 {
 }
 enum Page {
     Repositories(Vec<Repo>),
-    Pulls(Vec<Pull>),
+    Pulls(u64, Vec<Pull>),
 }
 #[derive(Clone)]
 struct Source {
+    uid: Option<u64>,
     login: String,
     repo: Option<String>,
 }
 impl Source {
     fn read(&self) -> Result<Page, Failure> {
         let api = Github::connect(&self.login)?;
+        if self.uid.is_some_and(|id| id != api.account.id) {
+            return Err(Failure::Mismatch);
+        }
         match &self.repo {
-            Some(repo) => api.pulls(repo).map(Page::Pulls),
+            Some(repo) => api.pulls(repo).map(|p| Page::Pulls(api.account.id, p)),
             None => api.repositories().map(Page::Repositories),
         }
     }
 }
 pub struct Live {
+    cache: Cache,
+    updated: Option<i64>,
     source: Source,
     pending: Option<Receiver<Result<Page, Failure>>>,
     pulls: Vec<Pull>,
@@ -53,14 +60,33 @@ impl Live {
         }
         app.changes.clear();
         app.state = Default::default();
+        let dir = settings::location("XDG_STATE_HOME", ".local/state")
+            .ok_or(io::Error::other("Missing state directory"))?
+            .join("default");
+        let cache = Cache::open(&dir, &args[1])?;
+        let identity = cache.identity().map_err(io::Error::other)?;
         let source = Source {
+            uid: identity.as_ref().map(|v| v.0),
             login: args[1].clone(),
-            repo: args.get(2).cloned(),
+            repo: args.get(2).cloned().or_else(|| identity.and_then(|v| v.1)),
         };
+        let snapshot = source
+            .repo
+            .as_deref()
+            .map(|r| cache.load(r))
+            .transpose()
+            .map_err(io::Error::other)?
+            .flatten();
+        let updated = snapshot.as_ref().map(|s| s.updated);
+        let pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
+        app.changes = pulls.iter().map(|p| p.row(now())).collect();
+        app.state = State::initial(&app.changes);
         let mut live = Self {
+            cache,
+            updated,
             source,
             pending: None,
-            pulls: vec![],
+            pulls,
         };
         live.refresh(c);
         Ok(Some(live))
@@ -71,6 +97,13 @@ impl Live {
         }
         let source = self.source.clone();
         c.workspace = format!("default / loading @{} [Esc] Cancel", source.login);
+        if let Some(t) = self.updated {
+            c.workspace = format!(
+                "default / @{} / stale {}s / refreshing",
+                source.login,
+                now() - t
+            );
+        }
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         thread::spawn(move || {
@@ -122,12 +155,27 @@ impl Live {
                     })
                     .collect()
             }
-            Ok(Page::Pulls(pulls)) => {
+            Ok(Page::Pulls(uid, pulls)) => {
+                let t = now();
+                if self.cache.commit(uid, label, &pulls, t).is_err() {
+                    c.workspace = "Save failed. Previous cache retained. [r] Retry".into();
+                    return true;
+                }
+                self.updated = Some(t);
+                self.source.uid = Some(uid);
                 self.pulls = pulls;
                 app.changes = self.pulls.iter().map(|p| p.row(now())).collect();
             }
             Err(e) => {
-                c.workspace = format!("Incomplete: {} [r] Retry", e.advice());
+                c.workspace = format!(
+                    "{}: {} [r] Retry",
+                    if self.updated.is_some() {
+                        "Stale"
+                    } else {
+                        "No cache"
+                    },
+                    e.advice()
+                );
                 return true;
             }
         }
