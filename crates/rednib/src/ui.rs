@@ -357,12 +357,18 @@ fn review(
         );
         hits.add(tree, Target::List(Some(Pane::Files), first));
         for (pos, &i) in rows.iter().enumerate().skip(first).take(tree.height.into()) {
-            let progress = c
-                .local
-                .active
-                .as_ref()
-                .filter(|_| change.tree_revision.is_none())
-                .map_or("", |s| s.work.progress.label(&change.files[i]));
+            let progress = if c.explorer.preview.is_some() {
+                c.explorer
+                    .prior_progress
+                    .as_ref()
+                    .map_or("", |p| p.label(&change.files[i]))
+            } else {
+                c.local
+                    .active
+                    .as_ref()
+                    .filter(|_| change.tree_revision.is_none())
+                    .map_or("", |s| s.work.progress.label(&change.files[i]))
+            };
             row(
                 frame,
                 tree,

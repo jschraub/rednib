@@ -406,6 +406,14 @@ def annotations(binary, home):
     assert not run("sessions").stdout
     assert run("database", "restore", str(home / "backup"), "--confirm").returncode == 0
     assert b"qwerty" in run("export", "1").stdout
+    config(home, "[workspace]\nrestore_review=true\n")
+    with session([binary], home) as (fd, _, data):
+        assert "Local review 1" in header(data) and b"unfinished" in data
+        command(fd, b"pause")
+        os.write(fd, b"q")
+    with session([binary], home) as (fd, _, data):
+        assert "Local review 1" not in header(data)
+        os.write(fd, b"q")
 
 
 def measure(binary, home):

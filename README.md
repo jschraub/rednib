@@ -47,9 +47,11 @@ The editor saves unfinished text after about half a second of inactivity. If a s
 
 In a connected review, `:revisions` checks GitHub. Inspect `:delta`, `:since start`, `:commit SHA` or `:compare BASE HEAD` with full commit IDs. GitHub comparisons use the merge base. Esc returns to the pinned review. Use `:impact` before `:update`. A changed target requires `:update --retarget`. Inspect unresolved items with `:items`, then use `:relocate N` on a selection, `:general N`, `:addressed N` or `:discard-item N`.
 
+`:latest` previews the full comparison fetched by `:revisions`. After an update, `:prior` shows the previous comparison with its earlier progress. `:prior 1` shows the first retained comparison.
+
 ### Recover and export offline
 
-Use `rednib sessions` to find an ID. Add `--workspace NAME` for a named workspace.
+Use `rednib sessions` to find an ID. Add `--workspace NAME` for a named workspace. Set `restore_review = true` in a workspace to open the most recently saved active review locally on startup. Paused reviews stay out of automatic restoration.
 
 ```sh
 rednib resume 1

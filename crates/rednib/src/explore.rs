@@ -98,6 +98,7 @@ impl Drop for Job {
 }
 #[derive(Default)]
 pub struct Explorer {
+    pub prior_progress: Option<rednib_core::session::Progress>,
     pub pending: Option<Change>,
     pub preview: Option<(Change, Review)>,
     pub original_head: Option<Commit>,
@@ -133,6 +134,19 @@ fn full(path: String, side: Side, bytes: Vec<u8>) -> Result<Diff, String> {
     })
 }
 impl Explorer {
+    pub fn preview_revision(
+        &mut self,
+        c: &mut Change,
+        v: &mut Review,
+        next: Change,
+        progress: Option<rednib_core::session::Progress>,
+    ) {
+        self.matches = None;
+        self.job = None;
+        self.forward.clear();
+        self.prior_progress = progress;
+        self.preview = Some((std::mem::replace(c, next), std::mem::take(v)));
+    }
     pub fn pinned(&self, c: &Change) -> Option<(Change, Review)> {
         let original = self.back.first().filter(|s| s.revision.is_none())?;
         let mut source = c.clone();
@@ -193,6 +207,7 @@ impl Explorer {
             return true;
         }
         if let Some((source, view)) = self.preview.take() {
+            self.prior_progress = None;
             app.changes[i] = source;
             app.state.review = Some(view);
             self.forward.clear();
@@ -642,9 +657,7 @@ impl Explorer {
                     if row.files.is_empty() {
                         return Some("No changes in this comparison".into());
                     }
-                    self.matches = None;
-                    self.forward.clear();
-                    self.preview = Some((std::mem::replace(c, *row), std::mem::take(v)));
+                    self.preview_revision(c, v, *row, None);
                 } else {
                     self.pending = Some(*row)
                 }

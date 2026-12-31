@@ -123,6 +123,18 @@ fn run(
         }
         controls.plain = std::env::var_os("NO_COLOR").is_some();
         controls.reload();
+        if options.args.is_empty()
+            && controls
+                .resolved
+                .as_ref()
+                .is_some_and(|s| s.workspace.restore_review)
+            && let Some(id) = controls.storage.as_deref()
+            && let Some(root) = settings::location("XDG_STATE_HOME", ".local/state")
+            && root.join(id).join("reviews.sqlite").is_file()
+            && let Some(review) = local::journal(id)?.latest_open()?
+        {
+            options.args = vec!["resume".into(), review.to_string()];
+        }
         let resume = options.args.first().is_some_and(|a| a == "resume");
         let offline = resume || options.args.first().is_some_and(|a| a == "offline");
         let mut live = if resume {

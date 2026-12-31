@@ -35,7 +35,14 @@ impl Plan {
         )
     }
 }
-pub fn guard(dir: &Path, exclusive: bool) -> io::Result<File> {
+pub struct Guard(File);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        // A concurrent Git child may still hold a duplicate until exec.
+        let _ = self.0.unlock();
+    }
+}
+pub fn guard(dir: &Path, exclusive: bool) -> io::Result<Guard> {
     if dir.is_symlink() {
         return Err(Error::other("Symlink workspace refused"));
     }
@@ -46,7 +53,7 @@ pub fn guard(dir: &Path, exclusive: bool) -> io::Result<File> {
         file.try_lock_shared()
     }
     .map_err(|_| Error::other("Workspace in use"))?;
-    Ok(file)
+    Ok(Guard(file))
 }
 fn children(path: &Path) -> io::Result<Vec<PathBuf>> {
     if path.is_symlink() {
@@ -363,7 +370,7 @@ pub fn purge(
                     let f = File::open(p)?;
                     f.try_lock()
                         .map_err(|_| Error::other("Repository active"))?;
-                    guards.push(f)
+                    guards.push(Guard(f))
                 }
             }
         }

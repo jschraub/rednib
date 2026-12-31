@@ -94,12 +94,16 @@ impl Controls {
             "tab next" => Ok(Some(tabs[(at + 1) % tabs.len()].0)),
             "tab previous" => Ok(Some(tabs[(at + tabs.len() - 1) % tabs.len()].0)),
             "tab first" | "tab last" | "pause" => {
+                let old = (s.work.paused, s.work.tab);
                 if action == "pause" {
                     s.work.paused = true
                 } else {
                     s.work.tab = crate::live::now() * if action == "tab first" { -1 } else { 1 }
                 }
-                db.save(s).map_err(|e| e.to_string())?;
+                if let Err(e) = db.save(s) {
+                    (s.work.paused, s.work.tab) = old;
+                    return Err(e.to_string());
+                }
                 self.notice = "Saved locally".into();
                 Ok(None)
             }
@@ -129,7 +133,11 @@ impl Controls {
                 .as_deref()
                 .ok_or(Error::other("Select a workspace"))?,
         )?;
-        let s = db.claim(id, false)?;
+        let mut s = db.claim(id, false)?;
+        if s.work.paused && db.writable(id) {
+            s.work.paused = false;
+            db.save(&mut s)?
+        }
         app.changes = vec![s.work.context.as_ref().map_or(&s.source, |p| &p.0).clone()];
         app.state = rednib_core::State::initial(&app.changes);
         app.state.review = Some(
@@ -205,6 +213,48 @@ impl Controls {
             ));
         }
         use rednib_core::reconcile::Placement;
+        if matches!(name, "prior" | "latest")
+            && self.explorer.preview.is_none()
+            && c.tree_revision.is_none()
+        {
+            let (next, progress) = if name == "latest" {
+                (
+                    self.explorer
+                        .pending
+                        .clone()
+                        .ok_or("Check :revisions first")?,
+                    None,
+                )
+            } else {
+                let history = &self
+                    .local
+                    .active
+                    .as_ref()
+                    .ok_or("Open a review")?
+                    .work
+                    .history;
+                let index = if scope.is_empty() {
+                    history.len()
+                } else {
+                    scope.parse().map_err(|_| "Use prior N")?
+                };
+                let (old, marks) = index
+                    .checked_sub(1)
+                    .and_then(|i| history.get(i))
+                    .ok_or("No such earlier revision")?;
+                (old.clone(), Some(marks.clone()))
+            };
+            if next.files.is_empty() {
+                return Err("No changes to show".into());
+            }
+            let label = next
+                .comparison
+                .as_ref()
+                .map(|d| d.pins.label())
+                .unwrap_or_default();
+            self.explorer.preview_revision(c, v, next, progress);
+            return Ok(format!("Read-only / Esc Return / {label}"));
+        }
         if matches!(name, "impact" | "update")
             && self.explorer.preview.is_none()
             && c.tree_revision.is_none()

@@ -18,6 +18,16 @@ fn encode<T: serde::Serialize>(v: &T) -> io::Result<String> {
     Ok(serde_json::to_string(v)?)
 }
 impl Journal {
+    pub fn latest_open(&self) -> io::Result<Option<i64>> {
+        self.db
+            .query_row(
+                "SELECT id FROM reviews WHERE state='open' ORDER BY updated DESC,id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(Error::other)
+    }
     pub fn finish(&mut self, s: &mut Session, discard: bool) -> io::Result<()> {
         crate::backup::compatible(&self.db)?;
         let (_, g) = self
@@ -114,7 +124,8 @@ impl Journal {
         let Some((id, g)) = self.lease else {
             return Ok(());
         };
-        if self.db.execute("UPDATE writers SET expires=unixepoch()+12 WHERE id=? AND owner=? AND generation=? AND submitting=0",params![id,self.owner,g]).map_err(Error::other)?==0{
+        crate::backup::compatible(&self.db)?;
+        if self.db.execute("UPDATE writers SET expires=unixepoch()+12 WHERE id=? AND owner=? AND generation=? AND submitting=0 AND expires>unixepoch()",params![id,self.owner,g]).map_err(Error::other)?==0{
             self.lease=None;return Err(Error::other("Ownership transferred / read-only"))
         }
         Ok(())
@@ -218,6 +229,20 @@ mod tests {
             )],
             ..Default::default()
         }
+    }
+    #[test]
+    fn expired_writer_cannot_renew_after_suspension() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Journal::open(home.path()).unwrap();
+        let mut s = db.start("sam", &fixture(), &Review::default()).unwrap();
+        assert_eq!(db.latest_open().unwrap(), Some(s.id));
+        db.db.execute("UPDATE writers SET expires=0", []).unwrap();
+        assert!(db.renew().is_err());
+        assert!(db.save(&mut s).is_err());
+        let mut s = db.claim(s.id, false).unwrap();
+        s.work.paused = true;
+        db.save(&mut s).unwrap();
+        assert_eq!(db.latest_open().unwrap(), None);
     }
     #[test]
     fn takeover_fences_even_an_unmodified_version() {
