@@ -1045,6 +1045,23 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         }
         return;
     }
+    if controls.board.visible {
+        hits.clear();
+        clear_overlay(frame, body);
+        let block = rule(Borders::ALL, theme).title(" GitHub / Esc Back / : Command ");
+        let inner = block.inner(body);
+        frame.render_widget(block, body);
+        let text = controls.board_text();
+        let paragraph =
+            Paragraph::new(description_lines(&text).collect::<Vec<_>>()).wrap(Wrap { trim: false });
+        controls.board.scroll = controls.board.scroll.min(
+            paragraph
+                .line_count(inner.width)
+                .saturating_sub(inner.height as usize)
+                .min(65535) as u16,
+        );
+        frame.render_widget(paragraph.scroll((controls.board.scroll, 0)), inner);
+    }
     if let Some(input) = &controls.prompt {
         hits.clear();
         let area = frame.area().centered(Max(76), Max(6));

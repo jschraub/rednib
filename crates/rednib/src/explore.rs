@@ -58,7 +58,7 @@ impl Access {
         api.blob(&self.repo, entry, limit)
             .map_err(|e| e.advice().into())
     }
-    fn connect(&self, stop: Arc<AtomicBool>) -> Result<Github, String> {
+    pub(crate) fn connect(&self, stop: Arc<AtomicBool>) -> Result<Github, String> {
         if self.archive.is_some() {
             return Err("Offline review".into());
         }
@@ -322,7 +322,7 @@ impl Explorer {
                 .collect::<Vec<_>>();
             if parts.is_empty() {
                 return Ok(format!(
-                    "{} patch bytes / :offline save [changed before after history --confirm] / source size unknown",
+                    "{} patch bytes / :offline save [changed before after history threads --confirm] / source size unknown",
                     diff.files
                         .iter()
                         .filter_map(|p| p.patch.as_ref())
@@ -334,11 +334,13 @@ impl Explorer {
                 || parts.iter().skip(1).any(|s| {
                     !matches!(
                         s.as_str(),
-                        "changed" | "before" | "after" | "history" | "--confirm"
+                        "changed" | "before" | "after" | "history" | "threads" | "--confirm"
                     )
                 })
             {
-                return Err("Use offline save [changed before after history --confirm]".into());
+                return Err(
+                    "Use offline save [changed before after history threads --confirm]".into(),
+                );
             }
             self.start(v, move |stop| {
                 access.prepare(diff, parts, stop).map(Response::Note)
@@ -821,6 +823,13 @@ impl Access {
         let has = |name: &str| parts.iter().any(|s| s == name);
         let mut archive = Archive::new(self.pull.clone(), diff);
         archive.reviewer_id = self.uid;
+        if has("threads") {
+            archive.discussion = Some(
+                self.connect(stop.clone())?
+                    .discussion(&self.repo, self.pull.number, self.pull.id)
+                    .map_err(|e| e.advice())?,
+            )
+        }
         let pins = archive.diff.pins.clone();
         if has("history") {
             archive.history = Some(

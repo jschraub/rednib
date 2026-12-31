@@ -890,3 +890,4 @@ mod tests {
         assert!(!error.advice().contains("synthetic-secret"));
     }
 }
+mod discussions;

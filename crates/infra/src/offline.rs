@@ -16,6 +16,8 @@ use std::{
 #[derive(Serialize, Deserialize)]
 pub struct Archive {
     #[serde(default)]
+    pub discussion: Option<rednib_core::discussion::Discussion>,
+    #[serde(default)]
     pub reviewer_id: u64,
     pub pull: Pull,
     pub diff: Comparison,
@@ -73,6 +75,7 @@ impl Archive {
     pub fn new(pull: Pull, diff: Comparison) -> Self {
         Self {
             reviewer_id: 0,
+            discussion: None,
             pull,
             diff,
             trees: Default::default(),
@@ -125,7 +128,8 @@ impl Archive {
             }
             if file.exists() {
                 let old = Self::load(&file)?;
-                if old.diff != self.diff
+                if old.discussion.is_some() && self.discussion.is_none()
+                    || old.diff != self.diff
                     || old.reviewer_id != self.reviewer_id
                     || old.pull.id != self.pull.id
                     || old.pull.repo != self.pull.repo

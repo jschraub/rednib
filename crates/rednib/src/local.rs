@@ -344,6 +344,9 @@ impl Controls {
         {
             return Err("Read-only comparison / Esc Return".into());
         }
+        if let Some(result) = self.board_action(c, v, action) {
+            return result;
+        }
         if action == "takeover" {
             let id = self.local.active.as_ref().ok_or("Open a review")?.id;
             let db = self.local.db.as_mut().ok_or("Missing review database")?;

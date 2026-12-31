@@ -1,0 +1,122 @@
+use crate::Controls;
+use crossterm::event::KeyCode;
+use rednib_core::{Change, Review, discussion::Discussion};
+use std::sync::mpsc::{self, Receiver};
+#[derive(Default)]
+pub struct Board {
+    pub visible: bool,
+    pub scroll: u16,
+    pub data: Option<Discussion>,
+    pub unresolved: bool,
+    load: Option<Receiver<Result<Discussion, String>>>,
+}
+impl Controls {
+    pub fn board_action(
+        &mut self,
+        c: &mut Change,
+        _v: &mut Review,
+        action: &str,
+    ) -> Option<Result<String, String>> {
+        match action {
+            "threads" | "unresolved" => Some(self.threads(c, action == "unresolved")),
+            _ => None,
+        }
+    }
+    fn threads(&mut self, c: &Change, unresolved: bool) -> Result<String, String> {
+        if c.comparison.is_none() {
+            return Err("Open a GitHub comparison first".into());
+        }
+        self.board.visible = true;
+        self.board.scroll = 0;
+        self.board.unresolved = unresolved;
+        if let Some(a) = self.explorer.access.clone()
+            && a.archive.is_none()
+        {
+            let (tx, rx) = mpsc::channel();
+            self.board.load = Some(rx);
+            std::thread::spawn(move || {
+                let result = a.connect(Default::default()).and_then(|api| {
+                    api.discussion(&a.repo, a.pull.number, a.pull.id)
+                        .map_err(|e| e.advice().into())
+                });
+                let _ = tx.send(result);
+            });
+            return Ok("Reading GitHub discussions / Esc Back".into());
+        }
+        self.board.data = self
+            .local
+            .active
+            .as_ref()
+            .and_then(|s| s.work.discussion.clone())
+            .or_else(|| {
+                self.explorer
+                    .access
+                    .as_ref()?
+                    .archive
+                    .as_ref()?
+                    .discussion
+                    .clone()
+            });
+        Ok("Offline / cached discussions".into())
+    }
+    pub fn board_poll(&mut self) -> bool {
+        let Some(rx) = &self.board.load else {
+            return false;
+        };
+        let result = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(_) => Err("Read interrupted".into()),
+            Ok(r) => r,
+        };
+        self.board.load = None;
+        match result {
+            Ok(data) => {
+                self.notice = "GitHub discussions / :unresolved / :threads refresh".into();
+                if let Some(s) = &mut self.local.active
+                    && let Some(db) = &mut self.local.db
+                    && db.writable(s.id)
+                {
+                    let mut next = s.work.clone();
+                    next.discussion = Some(data.clone());
+                    if db.save_work(s, next).is_err() {
+                        self.notice = "Discussions loaded / cache save failed".into()
+                    }
+                }
+                self.board.data = Some(data)
+            }
+            Err(e) => self.notice = format!("Refresh failed / {e}"),
+        }
+        true
+    }
+    pub fn board_text(&self) -> String {
+        self.board.data.as_ref().map_or_else(
+            || "No cached discussions".into(),
+            |d| d.text(self.board.unresolved),
+        )
+    }
+    pub fn board_key(&mut self, key: KeyCode) {
+        use KeyCode::*;
+        match key {
+            Esc => {
+                self.board.visible = false;
+                self.board.load = None
+            }
+            Char(':') => self.prompt = Some(String::new()),
+            Down | PageDown => {
+                self.board.scroll =
+                    self.board
+                        .scroll
+                        .saturating_add(if key == Down { 1 } else { 8 })
+            }
+            Up | PageUp => {
+                self.board.scroll = self
+                    .board
+                    .scroll
+                    .saturating_sub(if key == Up { 1 } else { 8 })
+            }
+            Home => self.board.scroll = 0,
+            End => self.board.scroll = u16::MAX,
+            _ => (),
+        }
+    }
+}

@@ -1,0 +1,148 @@
+use serde::{Deserialize, Serialize};
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: String,
+    pub body: String,
+    pub url: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub author: Option<Person>,
+    pub author_association: String,
+    pub viewer_did_author: bool,
+    pub viewer_can_update: bool,
+    pub viewer_can_delete: bool,
+    pub state: Option<String>,
+    pub diff_hunk: Option<String>,
+    pub original_commit: Option<Revision>,
+    pub pull_request_review: Option<Association>,
+    pub commit: Option<Revision>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    pub login: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revision {
+    pub oid: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Association {
+    pub id: String,
+}
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Thread {
+    pub id: String,
+    pub path: String,
+    pub diff_side: String,
+    pub line: Option<usize>,
+    pub start_line: Option<usize>,
+    pub original_line: Option<usize>,
+    pub original_start_line: Option<usize>,
+    pub is_outdated: bool,
+    pub is_resolved: bool,
+    pub viewer_can_reply: bool,
+    pub viewer_can_resolve: bool,
+    pub viewer_can_unresolve: bool,
+    #[serde(default)]
+    pub messages: Vec<Message>,
+}
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Discussion {
+    pub reviewer: u64,
+    pub login: String,
+    pub proposal: u64,
+    pub node: String,
+    pub head: String,
+    pub base: String,
+    pub target: String,
+    pub author: String,
+    pub permission: String,
+    pub open: bool,
+    pub locked: bool,
+    pub threads: Vec<Thread>,
+    pub general: Vec<Message>,
+    pub reviews: Vec<Message>,
+}
+impl Discussion {
+    pub fn text(&self, unresolved: bool) -> String {
+        let mut out = format!(
+            "github.com / @{} / {} threads\n",
+            self.login,
+            self.threads.len()
+        );
+        for (i, t) in self.threads.iter().enumerate() {
+            if unresolved && t.is_resolved {
+                continue;
+            }
+            out += &format!(
+                "\nThread {} / {} {} {:?}-{:?} / {}{}\n",
+                i + 1,
+                t.path,
+                t.diff_side,
+                t.start_line
+                    .or(t.original_start_line)
+                    .or(t.line)
+                    .or(t.original_line)
+                    .unwrap_or_default(),
+                t.line.or(t.original_line).unwrap_or_default(),
+                if t.is_resolved {
+                    "Resolved"
+                } else {
+                    "Unresolved"
+                },
+                if t.is_outdated { " / Outdated" } else { "" }
+            );
+            if let Some(m) = t.messages.first() {
+                out += m.diff_hunk.as_deref().unwrap_or_default();
+                out += "\n"
+            }
+            for (j, m) in t.messages.iter().enumerate() {
+                out += &m.text(&format!("{}.{}", i + 1, j + 1))
+            }
+        }
+        if !unresolved {
+            for (kind, list) in [("General", &self.general), ("Review", &self.reviews)] {
+                for (i, m) in list.iter().enumerate() {
+                    out += &m.text(&format!("{kind} {}", i + 1))
+                }
+            }
+        }
+        out
+    }
+}
+impl Message {
+    pub fn text(&self, label: &str) -> String {
+        format!(
+            "{label} @{} / {} {} / {}\n{}\n{}\n",
+            self.author.as_ref().map_or("deleted", |a| &a.login),
+            self.author_association,
+            self.state.as_deref().unwrap_or(""),
+            self.created_at,
+            self.body,
+            self.url
+        )
+    }
+}
+#[test]
+fn outdated_threads_keep_their_distinct_origins() {
+    let mut d = Discussion::default();
+    for id in ["a", "b"] {
+        d.threads.push(Thread {
+            id: id.into(),
+            path: "old.rs".into(),
+            original_line: Some(9),
+            is_outdated: true,
+            is_resolved: id == "b",
+            messages: vec![Message {
+                body: format!("reply {id}"),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    }
+    assert!(d.text(false).contains("Thread 2"));
+    assert!(d.text(true).contains("Outdated"));
+    assert!(!d.text(true).contains("reply b"));
+}
