@@ -256,15 +256,16 @@ impl Binding {
             Command::Explore(_) if pane.is_none() || app.showing_details() => {
                 Some("Open a diff first")
             }
-            Command::Details
-            | Command::Setup
-            | Command::Context
-            | Command::Readiness
-            | Command::StartAgent
-            | Command::Findings
+            Command::Details | Command::Setup | Command::Context | Command::Readiness
                 if pane.is_none() =>
             {
                 Some("Open a change first")
+            }
+            Command::StartAgent | Command::Findings
+                if controls.inbox_label == "Repositories"
+                    || app.state.index(&app.changes).is_none() =>
+            {
+                Some("Select a change first")
             }
             Command::StartAgent if !controls.findings.demo => {
                 Some("Managed assistance disabled / Check OpenCode readiness")
@@ -575,13 +576,13 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
             StartAgent,
             "Start agent review",
             "managed run simulated demo",
-            "",
+            "A",
         ),
         (
             Findings,
             "Review findings",
             "agent progress results coverage reveal",
-            "",
+            "O",
         ),
         (LeftPane, "Previous pane", "before files", "Left"),
         (Review(Left), "Files", "focus left", "e Tab"),
@@ -1138,7 +1139,7 @@ impl Controls {
             Command::Explore(action) => self.submitted = Some(action.into()),
             Command::Setup => self.open_setup(app),
             Command::StartAgent => self.prepare_agent(app),
-            Command::Findings => self.findings.show(),
+            Command::Findings => self.show_findings(app),
             Command::Readiness => {
                 if let (Some(path), Some(i)) = (self.config.clone(), app.state.index(&app.changes))
                 {

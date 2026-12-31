@@ -90,6 +90,32 @@ impl Panel {
     }
 }
 impl Controls {
+    pub fn show_findings(&mut self, app: &App) {
+        if let Some(view) = &app.state.review
+            && let Some(i) = app.state.index(&app.changes)
+            && let Some(file) = app.changes[i].files.get(view.open)
+            && let Some(report) = self.findings.visible(
+                self.storage.as_deref().unwrap_or("default"),
+                &app.changes[i],
+                self.prefs.reveal,
+            )
+            && let Some((index, _)) = report
+                .findings
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.path == file.path)
+                .min_by_key(|(_, f)| {
+                    file.lines
+                        .get(view.line)
+                        .and_then(|l| l.number(f.side))
+                        .map_or(usize::MAX, |line| line.abs_diff(f.last))
+                })
+        {
+            self.findings.selected = index;
+        }
+        self.findings.details = false;
+        self.findings.show();
+    }
     pub fn prepare_agent(&mut self, app: &App) {
         if !self.findings.demo || self.findings.running() {
             return;
@@ -123,6 +149,7 @@ impl Controls {
             return;
         };
         let mut lines = vec![
+            format!("{} #{} / {}", change.project, change.id, change.title),
             "Simulated responses only. No provider connection.".into(),
             "Included context".into(),
         ];

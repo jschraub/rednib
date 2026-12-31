@@ -174,14 +174,14 @@ pub fn simulate(approval: Approval) -> std::sync::mpsc::Receiver<Report> {
             std::thread::sleep(std::time::Duration::from_millis(650));
             let (message, evidence, remedy) = if path == "CHANGELOG.md" {
                 (
-                    "Check the release note",
-                    "The new entry repeats the change title.",
+                    "Release note repeats the PR title",
+                    "The entry names the change without explaining its effect on users.",
                     "Describe the user-visible effect.",
                 )
             } else {
                 (
-                    "Check the fallback path",
-                    "The added line precedes update().",
+                    "Missing input case is untested",
+                    "The supplied patch adds a step before update() without a test for missing input.",
                     "Exercise the missing input case in a test.",
                 )
             };

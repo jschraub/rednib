@@ -767,6 +767,49 @@ draft_editor = ["/bin/sh", "-c", 'echo external > "$1"', "editor"]
     assert b"external" in subprocess.check_output([binary, "export", "1"], env={"HOME": str(home)})
 
 
+def inbox_agent_review(binary, home):
+    def row(y):
+        return header(headers[fd], target=y)
+    with session([binary, "--demo"], home) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        assert "[A] Agent review" in row(36)
+        step(fd, DOWN)
+        palette_action(fd, b"start agent review")
+        assert "sync #407" in row(10)
+        step(fd, b"\x1b")
+        assert "Running" not in row(2)
+        step(fd, b"A")
+        step(fd, b"c")
+        step(fd, b"\x13")
+        assert "sync #407" in row(10)
+        step(fd, b"\r")
+        assert "Running" in row(2) and "[Enter] Open" in row(36)
+        while "Finished" not in row(2):
+            receive(fd, FRAME)
+        assert "[O] Findings" in row(36)
+        step(fd, b"O")
+        assert "Finding 1/2" in row(13)
+        step(fd, b"\x1b")
+        step(fd, b"\r")
+        assert "src/sync.rs" in row(3) and "verified_bytes" in row(5)
+        assert "Missing input case is untested" in row(6)
+        step(fd, b"O")
+        assert "Finding 2/2" in row(13) and "src/sync.rs" in row(13)
+        step(fd, b"\x1b")
+        step(fd, b"e")
+        step(fd, DOWN)
+        step(fd, b"\r")
+        step(fd, b"D")
+        assert "Retry interrupted" in row(6)
+        assert row(7).find("Release note repeats") > row(7).rfind("│") > 0, row(7)
+        step(fd, b"\x1b[<0;81;7M")
+        assert "Finding 1/2" in row(13) and "CHANGELOG.md" in row(13)
+        step(fd, b"\x1b")
+        del headers[fd]
+        os.write(fd, b"q")
+    assert not (home / ".local/state/rednib/default/reviews.sqlite").exists()
+
+
 def live_findings(binary, home):
     spy = home / "opencode"
     spy.write_text('#!/bin/sh\n: > "$HOME/invoked"\n')
@@ -797,11 +840,12 @@ def live_findings(binary, home):
         assert "manual edit in progress" in screen() and "Findings hidden" in screen()
         step(fd, b"\x13")
         palette_action(fd, b"review findings")
-        assert "Findings hidden" in screen() and "Check the release note" not in screen()
+        assert "Findings hidden" in screen() and "Release note repeats" not in screen()
+        assert "Missing input case is untested" not in screen()
         step(fd, b"r")
-        assert "Finding 1/2" in screen() and "Check the release note" in screen()
+        assert "Finding 1/2" in screen() and "Release note repeats" in screen()
         step(fd, DOWN)
-        assert "Finding 2/2" in screen() and "Check the fallback path" in screen()
+        assert "Finding 2/2" in screen() and "Missing input case is untested" in screen()
         step(fd, b"\t")
         assert "Reported coverage" in screen() and "Tools: none" in screen()
         step(fd, b"\x1bOR")
@@ -811,7 +855,7 @@ def live_findings(binary, home):
         step(fd, DOWN)
         step(fd, b"\r")
         palette_action(fd, b"review findings")
-        assert "No run" in screen() and "Check the fallback path" not in screen()
+        assert "No run" in screen() and "Missing input case is untested" not in screen()
         step(fd, b"\x1b")
         del headers[fd]
         os.write(fd, b"q")
@@ -988,7 +1032,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [live_findings, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
+    for test_case in [inbox_agent_review, live_findings, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:

@@ -80,10 +80,14 @@ enforcement. Managed execution stays disabled until those checks pass.
 
 ### Try simulated findings
 
-In `--demo`, open a change and choose **Ctrl+P → Start agent review**.
+In `--demo`, highlight a PR in the inbox or open its diff. Press **A**
+or choose **Ctrl+P → Start agent review**.
 Press `c` to inspect context or Enter to confirm. The demo replays two
 delayed responses against selected patches without starting OpenCode.
-Keep editing while it runs. **Ctrl+P → Review findings** opens the results.
+Keep browsing or editing while it runs. Findings appear beneath the affected
+lines. Click a summary or press **O** to inspect evidence. In the diff, **O**
+opens the nearest finding in the current file. **Ctrl+P → Review findings**
+also opens the results.
 Up/Down moves between findings, Tab shows coverage, F3 changes size and
 Esc returns to the diff. Press `v` to cycle between live, completion and
 manual reveal. Press `r` to reveal the current run. RedNib remembers the

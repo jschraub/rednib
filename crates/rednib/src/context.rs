@@ -199,6 +199,9 @@ impl Controls {
                         self.context = None;
                         self.inspect = false;
                         self.notice = "Context approved for one run / No agent started".into();
+                        if app.state.review.is_none() {
+                            self.prepare_agent(app);
+                        }
                     }
                     Err(e) => p.status = e.into(),
                 }

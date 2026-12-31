@@ -22,6 +22,7 @@ pub enum Target {
     Preview,
     Source(usize, rednib_core::source::Side),
     Shortcut(Command),
+    Finding(usize),
 }
 
 #[derive(Default)]
@@ -230,6 +231,13 @@ impl Pointer {
             Target::Divider(area, vertical) => {
                 if wheel.is_none() {
                     self.drag = Some((area, vertical));
+                }
+            }
+            Target::Finding(index) => {
+                if wheel.is_none() {
+                    c.findings.selected = index;
+                    c.findings.details = false;
+                    c.findings.show();
                 }
             }
             Target::Shortcut(command) if wheel.is_none() => return c.invoke(app, command),
