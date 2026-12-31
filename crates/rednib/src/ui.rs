@@ -1757,10 +1757,12 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     let selecting = app.state.review.is_none() && !controls.findings.marks.is_empty();
     let indicator = if selecting {
         format!(" {} selected ", controls.findings.marks.len())
-    } else {
+    } else if current.is_some() {
         progress
             .as_ref()
             .map_or_else(String::new, |s| format!(" {} ", s.indicator()))
+    } else {
+        String::new()
     };
     let keys = controls.palette_keys(app);
     let badge_width = Span::raw(&indicator).width() as u16;
@@ -1793,7 +1795,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     };
     let nav_width =
         prev.len() + next.len() + usize::from(!prev.is_empty()) + usize::from(!next.is_empty());
-    let logo = if left >= 47 || (current.is_none() && progress.is_none() && left >= 29) {
+    let logo = if left >= 47 || (current.is_none() && left >= 29) {
         logo
     } else {
         ""

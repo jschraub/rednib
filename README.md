@@ -92,7 +92,7 @@ selection. Esc in the inbox clears it. Up to three simulated reviews run at
 once. Each row shows its own queue status, progress or result. Press **O**
 on a PR to read its results while the others continue.
 
-Keep browsing or editing while it runs. Click the header’s review indicator
+Keep browsing or editing while it runs. In an open PR, click the header’s review indicator
 or choose **Ctrl+P → Review overview** to see patch coverage, omissions and
 unassessed findings. Enter opens findings, and Esc returns to the overview.
 Manual reveal keeps counts hidden until you reveal the results.
