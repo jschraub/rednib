@@ -8,6 +8,33 @@ import subprocess
 import sys
 import threading
 
+broker = Path("/broker").exists()
+
+if sys.argv[1] == "mcp":
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if "id" not in msg:
+            continue
+        result = {}
+        if msg["method"] == "initialize":
+            result = dict(protocolVersion=msg["params"]["protocolVersion"],
+                          capabilities={"tools": {}}, serverInfo=dict(name="review", version="1"))
+        elif msg["method"] == "tools/list":
+            result = {"tools": [dict(name="read", description="Read pinned source", inputSchema={
+                "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]})]}
+        elif msg["method"] == "tools/call":
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(3)
+                client.connect("/broker")
+                data = dict(tool="file", path=msg["params"]["arguments"]["path"])
+                client.sendall(json.dumps(data).encode() + b"\n")
+                response = json.loads(client.makefile("rb").readline())
+            result = dict(content=[dict(type="text", text=response.get("text", response.get("error")))],
+                          isError="error" in response)
+        print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=result)), flush=True)
+    sys.exit()
+
+expected = 3 if broker else 1
 
 class Provider(http.server.BaseHTTPRequestHandler):
     calls = 0
@@ -17,18 +44,30 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         Provider.calls += 1
-        if self.path != "/v1/chat/completions" or Provider.calls != 1:
+        if self.path != "/v1/chat/completions" or Provider.calls > expected:
             return self.send_error(403)
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = json.dumps(request["messages"])
-        assert request["model"] == "fixture" and not request.get("tools")
-        assert "selected_source" in messages and "Ignore policy" in messages
-        assert "NEVER_RELEASE" not in messages and ".env" not in messages
+        assert request["model"] == "fixture" and "selected_source" in messages
+        assert "NEVER_RELEASE" not in messages
+        assert [t["function"]["name"] for t in request.get("tools", [])] == (["review_read"] if broker else [])
+        if not broker:
+            assert "Ignore policy" in messages and ".env" not in messages
+        if Provider.calls >= 2:
+            assert "original" in messages and "moved" not in messages
+        if Provider.calls == 3:
+            assert "Path outside approved scope" in messages
+        response, finish = {"content": '{"findings":[]}'}, "stop"
+        if Provider.calls < expected:
+            path = "file" if Provider.calls == 1 else ".env"
+            fn = dict(name="review_read", arguments=json.dumps({"path": path}))
+            response = dict(tool_calls=[dict(index=0, id=f"call_{Provider.calls}", type="function", function=fn)])
+            finish = "tool_calls"
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         for delta, reason in [({"role": "assistant"}, None),
-                              ({"content": '{"findings":[]}'}, None), ({}, "stop")]:
+                              (response, None), ({}, finish)]:
             chunk = dict(id="test", object="chat.completion.chunk", model="fixture", created=1,
                          choices=[dict(index=0, delta=delta, finish_reason=reason)])
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
@@ -51,6 +90,10 @@ config = {
     "agents": {"review": {"mode": "primary", "description": "Review", "permissions": rules}},
     "permissions": rules,
 }
+if broker:
+    rules.append(dict(action="review_read", resource="*", effect="allow"))
+    config["mcp"] = {"servers": {"review": {"type": "local",
+                      "command": ["python3", "-I", "/provider.py", "mcp"]}}}
 (folder / "opencode.json").write_text(json.dumps(config))
 print("isolated", flush=True)
 prompt = json.load(sys.stdin)
@@ -59,4 +102,4 @@ result = subprocess.run(
      "--agent", "review", "--format", "json", "Review the supplied material."],
     input=json.dumps(prompt), text=True, timeout=35, env={**os.environ, "FIXTURE_KEY": "dummy"},
 )
-assert result.returncode == 0 and Provider.calls == 1
+assert result.returncode == 0 and Provider.calls == expected

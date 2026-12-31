@@ -53,7 +53,14 @@ impl Controls {
         let target = change.comparison.as_ref().map(|d| d.pins.target.clone());
         let workspace = self.storage.as_deref().unwrap_or("default");
         for other in &app.changes {
-            if other.id != change.id && config.workspace.repositories.contains(&other.project) {
+            if other.id != change.id
+                && config.workspace.repositories.contains(&other.project)
+                && !config
+                    .workspace
+                    .exclude
+                    .iter()
+                    .any(|repo| repo.eq_ignore_ascii_case(&other.project))
+            {
                 let _ = preview.related(workspace, other);
             }
         }

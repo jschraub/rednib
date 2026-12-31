@@ -2,6 +2,7 @@ use rednib_core::{
     criteria::Review,
     managed::{Evidence, SignIn},
 };
+pub mod broker;
 #[cfg(target_os = "linux")]
 pub mod sandbox;
 use std::{

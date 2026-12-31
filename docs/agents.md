@@ -60,6 +60,19 @@ One live synthetic review reused the installed OpenAI sign-in through a temporar
 
 ## Required validation before enabling an integration
 
+In **Review context**, approving a diff grants only that patch. Select
+**Read pinned file** separately for each whole file. The broker searches and
+lists only those paths, reads at the approved head and never fetches missing
+blobs. **History** additionally permits the latest 50 matching commit IDs
+and timestamps. Commit messages and unrelated paths stay private. Missing
+objects, binary content, results over 256 KiB and unsupported operations return
+explicit errors. External lookups are unavailable.
+
+Run `cargo test --locked -p rednib-infra standalone_read_broker -- --ignored`
+to exercise an isolated OpenCode client with a private broker socket and
+simulated provider. The fixture advertises only `review_read`, asks for a
+pinned file and then attempts to read `.env`. The provider checks both results.
+
 The Linux supplied-context integration test runs with `cargo test --locked
 -p rednib-infra standalone_supplied_context -- --ignored`. It requires
 Bubblewrap, user namespaces, Python and OpenCode v2 under `/usr/bin`. The

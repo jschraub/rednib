@@ -499,9 +499,9 @@ fn refs(pins: &Pins) -> [(&'static str, &Commit); 3] {
     ]
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    fn fixture() -> (tempfile::TempDir, PathBuf, Store, Pins) {
+    pub(crate) fn fixture() -> (tempfile::TempDir, PathBuf, Store, Pins) {
         let root = tempfile::tempdir().unwrap();
         let dev = root.path().join("dev");
         fs::create_dir(&dev).unwrap();

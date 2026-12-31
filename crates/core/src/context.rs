@@ -53,6 +53,9 @@ pub struct Material {
 }
 
 pub struct Choice {
+    patch: Option<String>,
+    source: Option<String>,
+    history: bool,
     pub material: Material,
     selected: bool,
     inspected: bool,
@@ -170,6 +173,9 @@ fn recording_runtime_receives_only_approved_material_on_the_original_pins() {
 
 #[derive(PartialEq, Eq)]
 pub struct Approval {
+    sources: Vec<String>,
+    patches: std::collections::BTreeMap<String, String>,
+    history: bool,
     workspace: String,
     project: String,
     id: u64,
@@ -217,6 +223,13 @@ impl Preview {
         );
         p.add(Reviewer, "Private brief", &work.setup.brief, true);
         if let Some(diff) = &c.comparison {
+            p.add(
+                Contributor,
+                "History",
+                "Allow up to 50 commit IDs and timestamps per approved source file",
+                false,
+            );
+            p.choices.last_mut().unwrap().history = true;
             if diff.truncated {
                 p.excluded.push("Partial file list".into())
             }
@@ -231,7 +244,15 @@ impl Preview {
                 } else if let Some(patch) = &f.patch
                     && !f.withheld(&[])
                 {
-                    p.add(Contributor, &format!("Diff / {}", f.filename), patch, true);
+                    if !patch.is_empty() {
+                        p.add(Contributor, &format!("Diff / {}", f.filename), patch, true);
+                        p.choices.last_mut().unwrap().patch = Some(f.filename.clone());
+                        if f.status != "removed" {
+                            p.add(Reviewer,&format!("Read pinned file / {}",f.filename),
+                                "Allow read and search of this entire file at the pinned head, including unchanged lines.",false);
+                            p.choices.last_mut().unwrap().source = Some(f.filename.clone());
+                        }
+                    }
                 } else {
                     p.excluded
                         .push(format!("Patch unavailable or too large: {}", f.filename))
@@ -357,6 +378,9 @@ impl Preview {
             return;
         }
         self.choices.push(Choice {
+            patch: None,
+            source: None,
+            history: false,
             material: Material {
                 kind,
                 label: label.into(),
@@ -399,11 +423,36 @@ impl Preview {
             return Err("Select context first");
         }
         Ok(Approval {
+            patches: self
+                .choices
+                .iter()
+                .filter(|v| v.selected)
+                .filter_map(|v| Some((v.patch.clone()?, v.material.text.clone())))
+                .collect(),
+            sources: self
+                .choices
+                .iter()
+                .filter(|v| v.selected)
+                .filter_map(|v| v.source.clone())
+                .collect(),
+            history: self.choices.iter().any(|v| v.history && v.selected),
             workspace: self.workspace.clone(),
             project: self.project.clone(),
             id: self.id,
             pins,
             material,
         })
+    }
+}
+
+impl Approval {
+    pub fn patch(&self, path: &str) -> Option<&str> {
+        self.patches.get(path).map(String::as_str)
+    }
+    pub fn files(&self) -> &[String] {
+        &self.sources
+    }
+    pub fn allows_history(&self) -> bool {
+        self.history
     }
 }
