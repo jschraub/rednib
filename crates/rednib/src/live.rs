@@ -21,7 +21,18 @@ pub fn now() -> i64 {
 }
 enum Page {
     Repositories(u64, Vec<Repo>),
-    Pulls(u64, Discovery),
+    Pulls(u64, Discovery, Option<VerifiedInbox>),
+}
+
+// One read-only handoff within this live connection. Publication authenticates independently.
+struct VerifiedInbox {
+    api: rednib_infra::github::Github,
+    verified: std::time::Instant,
+}
+impl VerifiedInbox {
+    fn fresh(&self) -> bool {
+        self.verified.elapsed() < std::time::Duration::from_secs(60)
+    }
 }
 #[derive(Clone)]
 struct Source {
@@ -170,6 +181,7 @@ impl Source {
         if self.uid.is_some_and(|id| id != api.account.id) {
             return Err(Failure::Mismatch);
         }
+        let verified = std::time::Instant::now();
         if let (Some(number), Some(repo)) = (self.target, &self.repo) {
             return Ok(Page::Pulls(
                 api.account.id,
@@ -177,6 +189,7 @@ impl Source {
                     pulls: vec![api.pull(repo, number)?],
                     ..Default::default()
                 },
+                Some(VerifiedInbox { api, verified }),
             ));
         }
         let mut page = match &self.repo {
@@ -200,7 +213,7 @@ impl Source {
                         Err(e) => batch.failures.push((repo.clone(), e)),
                     }
                 }
-                Ok(Page::Pulls(api.account.id, batch))
+                Ok(Page::Pulls(api.account.id, batch, None))
             }
             Some(repo) => api.pulls(repo).map(|pulls| {
                 Page::Pulls(
@@ -209,13 +222,14 @@ impl Source {
                         pulls,
                         ..Default::default()
                     },
+                    None,
                 )
             }),
             None => api
                 .repositories()
                 .map(|r| Page::Repositories(api.account.id, r)),
         }?;
-        if let Page::Pulls(_, batch) = &mut page {
+        if let Page::Pulls(_, batch, connection) = &mut page {
             let ids: std::collections::HashSet<_> = batch.pulls.iter().map(|p| p.id).collect();
             for old in previous {
                 if ids.contains(&old.id) {
@@ -252,11 +266,15 @@ impl Source {
                     Err(e) => batch.failures.push((old.repo, e)),
                 }
             }
+            if batch.failures.is_empty() {
+                *connection = Some(VerifiedInbox { api, verified });
+            }
         }
         Ok(page)
     }
 }
 pub struct Live {
+    verified: Option<VerifiedInbox>,
     comparison: Option<Opening>,
     selections: std::collections::BTreeMap<ViewPosition, u64>,
     repositories: Vec<Repo>,
@@ -299,7 +317,7 @@ impl Drop for ComparisonRequest {
     }
 }
 impl ComparisonRequest {
-    fn start(source: &Source, pull: Pull) -> Self {
+    fn start(source: &Source, pull: Pull, verified: Option<VerifiedInbox>) -> Self {
         let (tx, result) = mpsc::channel();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = stop.clone();
@@ -307,7 +325,11 @@ impl ComparisonRequest {
         let (login, credential, uid) =
             (source.login.clone(), source.credential.clone(), source.uid);
         thread::spawn(move || {
-            let response = crate::authenticate(&login, &credential).and_then(|mut api| {
+            let connection = match verified {
+                Some(inbox) if inbox.fresh() => Ok(inbox.api),
+                _ => crate::authenticate(&login, &credential),
+            };
+            let response = connection.and_then(|mut api| {
                 if uid != Some(api.account.id) {
                     return Err(Failure::Mismatch);
                 }
@@ -478,6 +500,7 @@ impl Live {
         app.state = State::initial(&app.changes);
         source.navigation(c);
         let mut live = Self {
+            verified: None,
             comparison: None,
             selections: Default::default(),
             repositories: vec![],
@@ -573,6 +596,7 @@ impl Live {
             return;
         }
         self.source.cancelled = Default::default();
+        self.verified = None;
         let mut source = self.source.clone();
         source.follows = self
             .decisions
@@ -722,6 +746,7 @@ impl Live {
         }
     }
     fn leave_scope(&mut self) {
+        self.verified = None;
         self.comparison = None;
         self.selections.clear();
         self.source
@@ -1019,7 +1044,11 @@ impl Live {
                 self.comparison = Some(Opening {
                     pull: p.clone(),
                     view,
-                    request: ComparisonRequest::start(&self.source, p.clone()),
+                    request: ComparisonRequest::start(
+                        &self.source,
+                        p.clone(),
+                        self.verified.take(),
+                    ),
                 });
                 c.notice.clear();
                 c.inbox_back = Some("cancel open");
@@ -1101,6 +1130,9 @@ impl Live {
         }
     }
     pub fn poll(&mut self, app: &mut App, c: &mut Controls) -> bool {
+        if self.verified.as_ref().is_some_and(|v| !v.fresh()) {
+            self.verified = None;
+        }
         if !c.overlay()
             && let Some(opening) = &self.comparison
         {
@@ -1275,7 +1307,9 @@ impl Live {
                     mut pulls,
                     failures,
                 },
+                verified,
             )) => {
+                self.verified = verified;
                 let t = now();
                 if self.source.target.is_some() {
                     self.source.uid = Some(uid);
@@ -1431,6 +1465,7 @@ fn refresh_during_composition_keeps_the_pinned_view() {
         repo: Some(old.repo.clone()),
     };
     let mut live = Live {
+        verified: None,
         comparison: None,
         selections: Default::default(),
         repositories: vec![],
@@ -1466,6 +1501,7 @@ fn refresh_during_composition_keeps_the_pinned_view() {
                 pulls: vec![fresh.clone()],
                 ..Default::default()
             },
+            None,
         )))
         .unwrap();
         assert!(live.poll(&mut app, &mut c));
