@@ -1,4 +1,5 @@
 use crate::controls::{Command, Controls};
+use crate::mouse::{Hits, Target};
 use ratatui::{
     Frame,
     layout::{Constraint::*, Layout, Rect},
@@ -37,7 +38,7 @@ fn page(index: usize, height: u16) -> usize {
     index / count * count
 }
 
-fn inbox(frame: &mut Frame, app: &App, area: Rect) {
+fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let Some(index) = app.state.index(&app.changes) else {
         frame.render_widget("No proposed changes", area);
         return;
@@ -69,6 +70,7 @@ fn inbox(frame: &mut Frame, app: &App, area: Rect) {
         list
     };
     let first = page(index, list.height);
+    hits.add(list, Target::List(None, first));
     for (y, c) in app
         .changes
         .iter()
@@ -86,7 +88,7 @@ fn inbox(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-fn review(frame: &mut Frame, app: &App, area: Rect, view: &Review) {
+fn review(frame: &mut Frame, app: &App, area: Rect, view: &Review, hits: &mut Hits) {
     let Some(change) = app.state.index(&app.changes).map(|i| &app.changes[i]) else {
         return;
     };
@@ -101,6 +103,7 @@ fn review(frame: &mut Frame, app: &App, area: Rect, view: &Review) {
     };
     if !tree.is_empty() {
         let first = page(view.highlighted, tree.height);
+        hits.add(tree, Target::List(Some(Pane::Files), first));
         for (i, file) in files
             .iter()
             .enumerate()
@@ -129,6 +132,7 @@ fn review(frame: &mut Frame, app: &App, area: Rect, view: &Review) {
         frame.render_widget("Diff unavailable", lines);
     }
     let first = page(view.line, lines.height);
+    hits.add(lines, Target::List(Some(Pane::Code), first));
     for (i, text) in file
         .lines
         .iter()
@@ -146,7 +150,7 @@ fn review(frame: &mut Frame, app: &App, area: Rect, view: &Review) {
     }
 }
 
-fn palette(frame: &mut Frame, app: &App, controls: &Controls) {
+fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
     use ratatui::widgets::Clear;
     let Some(dialog) = &controls.dialog else {
         return;
@@ -163,6 +167,8 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls) {
     let [query, rows, hints] = Layout::vertical([Length(1), Fill(1), Length(1)]).areas(inner);
     frame.render_widget(format!(" / {}", safe(&dialog.query)), query);
     let first = page(dialog.selected, rows.height);
+    hits.clear();
+    hits.add(rows, Target::Result(first));
     let results = controls.results(app);
     if results.is_empty() {
         frame.render_widget(" No matching commands", rows);
@@ -184,7 +190,7 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls) {
     frame.render_widget(" [Up/Down] Select  [Enter] Run  [Esc] Cancel", hints);
 }
 
-pub fn draw(frame: &mut Frame, app: &App, controls: &Controls) {
+pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
     use Action::*;
     use Command::*;
     let [header, body, footer] =
@@ -216,23 +222,36 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls) {
         );
     }
     let hints = if let Some(view) = &app.state.review {
-        review(frame, app, body, view);
+        review(frame, app, body, view, hits);
         match view.focus {
             Pane::Files => [Review(Open), Review(Right), Review(Back)],
             Pane::Code => [Review(Left), Review(Back), Help],
         }
     } else {
-        inbox(frame, app, body);
+        inbox(frame, app, body, hits);
         [Review(Open), Review(TogglePreview), Review(Quit)]
     };
     if controls.dialog.is_some() {
-        palette(frame, app, controls);
+        palette(frame, app, controls, hits);
     } else {
         let mut text = String::from("\n");
         for command in hints {
             let b = controls.binding(app, command);
             if let Some(key) = b.keys.first() {
-                text.push_str(&format!(" [{key}] {}  ", b.label));
+                let hint = format!(" [{key}] {}  ", b.label);
+                if footer.height == 2 {
+                    hits.add(
+                        Rect::new(
+                            footer.x + (text.len() - 1) as u16,
+                            footer.y + 1,
+                            hint.len() as u16,
+                            1,
+                        )
+                        .intersection(footer),
+                        Target::Shortcut(command),
+                    );
+                }
+                text.push_str(&hint);
             }
         }
         frame.render_widget(Paragraph::new(text), footer);
@@ -249,7 +268,7 @@ mod tests {
     fn screen(app: &App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|f| draw(f, app, &Controls::default()))
+            .draw(|f| draw(f, app, &Controls::default(), &mut Hits::default()))
             .unwrap();
         terminal
             .backend()

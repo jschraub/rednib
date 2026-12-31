@@ -28,6 +28,7 @@ pub enum Preset {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub mouse: Option<bool>,
     pub keyboard: Keyboard,
 }
 

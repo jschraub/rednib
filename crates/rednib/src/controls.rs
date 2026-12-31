@@ -11,6 +11,7 @@ pub enum Command {
     Palette,
     Help,
     Reload,
+    Mouse,
 }
 
 pub struct Binding {
@@ -57,6 +58,7 @@ pub fn bindings() -> Vec<Binding> {
         (Palette, "Commands", "palette search", "Ctrl+P"),
         (Help, "Help", "shortcuts bindings", "?"),
         (Reload, "Reload", "settings bindings", "F5"),
+        (Mouse, "Toggle mouse", "capture selection", "m"),
         (Review(Quit), "Quit", "exit", "q Ctrl+C"),
     ]
     .into_iter()
@@ -108,6 +110,7 @@ fn fuzzy(query: &str, text: &str) -> bool {
 }
 
 pub struct Controls {
+    pub mouse: bool,
     map: Keymap,
     pub notice: String,
     sequence: String,
@@ -119,6 +122,7 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             map: Keymap::resolve(&settings::Keyboard::default()).unwrap(),
+            mouse: true,
             notice: String::new(),
             sequence: String::new(),
             count: 0,
@@ -138,6 +142,7 @@ impl Controls {
     }
     fn configure(&mut self, s: &settings::Settings) -> Result<(), String> {
         self.map = Keymap::resolve(&s.keyboard)?;
+        self.mouse = s.mouse.unwrap_or(true);
         self.sequence.clear();
         self.count = 0;
         Ok(())
@@ -181,7 +186,10 @@ impl Controls {
             return ControlFlow::Continue(());
         }
         self.dialog = None;
+        self.sequence.clear();
+        self.count = 0;
         match command {
+            Command::Mouse => self.mouse = !self.mouse,
             Command::Reload => self.reload(),
             Command::Review(action) => return app.dispatch(action),
             Command::Palette | Command::Help => {
