@@ -5,6 +5,7 @@ use rednib_infra::settings::{Keyboard, Overrides, Preset};
 
 pub struct Keymap {
     inbox: Vec<Binding>,
+    repositories: Vec<Binding>,
     files: Vec<Binding>,
     code: Vec<Binding>,
     pub vim: bool,
@@ -13,15 +14,17 @@ pub struct Keymap {
 impl Keymap {
     pub fn resolve(settings: &Keyboard) -> Result<Self, String> {
         Ok(Self {
-            inbox: resolve(settings, &settings.inbox, true)?,
-            files: resolve(settings, &settings.files, false)?,
-            code: resolve(settings, &settings.code, false)?,
+            inbox: resolve(settings, &settings.inbox, true, false)?,
+            repositories: resolve(settings, &settings.inbox, true, true)?,
+            files: resolve(settings, &settings.files, false, false)?,
+            code: resolve(settings, &settings.code, false, false)?,
             vim: settings.preset == Preset::Vim,
         })
     }
 
-    pub fn for_view(&self, app: &App) -> &[Binding] {
+    pub fn for_view(&self, app: &App, repositories: bool) -> &[Binding] {
         match app.state.review.as_ref().map(|v| v.focus) {
+            None if repositories => &self.repositories,
             None => &self.inbox,
             Some(Pane::Files) => &self.files,
             Some(Pane::Code) => &self.code,
@@ -29,8 +32,13 @@ impl Keymap {
     }
 }
 
-fn resolve(settings: &Keyboard, local: &Overrides, inbox: bool) -> Result<Vec<Binding>, String> {
-    let mut entries = bindings(inbox);
+fn resolve(
+    settings: &Keyboard,
+    local: &Overrides,
+    inbox: bool,
+    repositories: bool,
+) -> Result<Vec<Binding>, String> {
+    let mut entries = bindings(inbox, repositories);
     if settings.preset == Preset::Vim {
         for b in &mut entries {
             let alternate = match b.command {
@@ -57,6 +65,13 @@ fn resolve(settings: &Keyboard, local: &Overrides, inbox: bool) -> Result<Vec<Bi
         b.keys.clone_from(keys);
     }
     let mut used: Vec<(&str, &str)> = Vec::new();
+    for b in &mut entries {
+        if (repositories && b.command == Command::MarkReview)
+            || (!repositories && b.command == Command::ToggleOwner)
+        {
+            b.keys.clear();
+        }
+    }
     for b in &entries {
         if b.command == Command::Palette && b.keys.is_empty() {
             return Err("Keep a Commands shortcut".into());

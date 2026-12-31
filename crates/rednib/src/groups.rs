@@ -279,6 +279,7 @@ impl Controls {
         if !self.findings.poll() {
             return false;
         }
+        self.launch_queued(app);
         if self.local.groups.as_ref().is_some_and(|g| !g.all)
             && let Some(i) = app.state.index(&app.changes)
             && let Some(view) = &app.state.review
@@ -301,11 +302,7 @@ impl Controls {
         let file = c.files.get(v.open);
         let anchor = v.anchor(c);
         self.findings
-            .visible(
-                self.storage.as_deref().unwrap_or("default"),
-                c,
-                self.prefs.reveal,
-            )
+            .visible(self.storage.as_deref().unwrap_or("default"), c)
             .into_iter()
             .flat_map(|r| &r.findings)
             .filter(move |f| {

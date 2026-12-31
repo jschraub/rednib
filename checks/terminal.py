@@ -857,6 +857,49 @@ draft_editor = ["/bin/sh", "-c", 'echo external > "$1"', "editor"]
     assert b"external" in subprocess.check_output([binary, "export", "1"], env={"HOME": str(home)})
 
 
+def batch_agent_review(binary, home):
+    with session([binary, "--demo"], home) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        def row(y):
+            return header(headers[fd], target=y)
+        def state(y):
+            return row(y).split("│")[0].rstrip()
+        assert "[Space] Select" in row(36)
+        step(fd, b" ")
+        assert "[x] #418" in row(3)
+        step(fd, b"\x1b")
+        assert "[x]" not in row(3)
+        step(fd, b"\x1b[<16;10;3M")
+        step(fd, b"\x1b[<0;4;4M")
+        for key in (DOWN, b" ", DOWN, b" "):
+            step(fd, key)
+        assert "4 selected" in row(1) and "[A] Review selected" in row(36)
+        step(fd, b"A")
+        assert any("4 of 4 selected reviews eligible" in row(i) for i in range(10, 26))
+        step(fd, b"\x1b")
+        assert "4 selected" in row(1) and "Reviewing" not in state(3)
+        palette_action(fd, b"start agent review")
+        step(fd, b"\r")
+        assert all(state(y).endswith("Reviewing…") for y in range(3,6))
+        assert state(6).endswith("Queued") and "▶" in state(6)
+        step(fd, DOWN)
+        while not state(6).endswith("Reviewing…"):
+            receive(fd, FRAME)
+        assert "▶" in state(7) and "findings" not in state(7)
+        while not all(state(y).endswith("2 findings") for y in range(3,7)):
+            receive(fd, FRAME)
+        for project in ("editor", "api", "sync", "editor"):
+            step(fd, UP)
+            step(fd, b"O")
+            step(fd, DOWN)
+            assert f"src/{project}.rs" in row(12), row(12)
+            step(fd, b"\x1b")
+        assert state(3).endswith("2 findings") and state(4).endswith("2 findings")
+        del headers[fd]
+        os.write(fd, b"q")
+    assert not (home / ".local/state/rednib/default/reviews.sqlite").exists()
+
+
 def inbox_agent_review(binary, home):
     def row(y):
         return header(headers[fd], target=y)
@@ -873,32 +916,39 @@ def inbox_agent_review(binary, home):
         step(fd, b"\x13")
         assert "sync #407" in row(10)
         step(fd, b"\r")
-        assert "Reviewing" in row(1) and "[Enter] Open" in row(36)
-        while "2 findings" not in row(1):
+        assert "Reviewing" in row(4) and "Reviewing" not in row(1)
+        assert "[Enter] Open" in row(36)
+        step(fd,b"O")
+        while "Finding 1/1" not in row(12):
+            receive(fd,FRAME)
+        assert "Reviewing" in row(10) and "Release note repeats" in row(13)
+        step(fd,b"\x1b")
+        while "2 findings" not in row(4):
             receive(fd, FRAME)
-        assert row(1).rstrip().endswith("2 findings  [Ctrl+P] Commands"),row(1)
+        assert "findings" not in row(1) and row(1).rstrip().endswith("[Ctrl+P] Commands")
         step(fd,f"\x1b[<0;{row(1).index('Commands')+1};1M".encode())
         assert any("Commands" in row(y) for y in range(3,30))
         step(fd,b"\x1b")
         assert "patches" not in row(2) and "findings" not in row(2)
+        assert "[O] Findings" in row(36)
+        step(fd, b"O")
+        assert "Finding 1/2" in row(12)
+        step(fd, b"\x1b")
+        step(fd, b"\r")
+        assert row(1).rstrip().endswith("2 findings  [Ctrl+P] Commands"),row(1)
         step(fd, f"\x1b[<0;{row(1).index('2 findings')+1};1M".encode())
         assert "Review overview" in row(13),row(13)
         assert "Patches covered" in row(17) and "2 / 2" in row(17),row(17)
         assert "Omitted" in row(18) and "Unassessed" in row(21)
         step(fd,b"\r")
-        assert "Finding 1/2" in row(13)
+        assert "Finding 2/2" in row(12)
         step(fd,b"\x1b")
         assert "Review overview" in row(13)
         step(fd,b"\x1b")
-        assert "[O] Findings" in row(36)
-        step(fd, b"O")
-        assert "Finding 1/2" in row(13)
-        step(fd, b"\x1b")
-        step(fd, b"\r")
         assert "src/sync.rs" in row(3) and "verified_bytes" in row(5)
         assert "Missing input case is untested" in row(6)
         step(fd, b"O")
-        assert "Finding 2/2" in row(13) and "src/sync.rs" in row(13)
+        assert "Finding 2/2" in row(12) and "src/sync.rs" in row(12)
         step(fd, b"\x1b")
         step(fd, DOWN)
         assert "[Enter]" in row(6), row(6)
@@ -927,6 +977,9 @@ def inbox_agent_review(binary, home):
 
 
 def live_findings(binary, home):
+    prefs=home/".local/state/rednib/interface.toml"
+    prefs.parent.mkdir(parents=True,exist_ok=True)
+    prefs.write_text('reveal = "Completion"\nicons = false\n')
     spy = home / "opencode"
     spy.write_text('#!/bin/sh\n: > "$HOME/invoked"\n')
     spy.chmod(0o700)
@@ -937,9 +990,8 @@ def live_findings(binary, home):
         step(fd, b"\r")
         palette_action(fd, b"review findings")
         assert "No run" in screen()
-        step(fd, b"v")
-        step(fd, b"v")
-        assert "Reveal: Manual" in screen()
+        assert "Reveal:" not in screen() and "Reveal now" not in screen()
+        assert "✒" not in header(headers[fd])
         step(fd, b"\x1b")
         palette_action(fd, b"start agent review")
         assert "2 of 2 patches selected" in screen()
@@ -951,26 +1003,23 @@ def live_findings(binary, home):
         assert "Reviewing" in header(headers[fd])
         step(fd, b"n")
         paste(fd, b"manual edit in progress")
-        while "Findings hidden" not in header(headers[fd]):
+        while "2 findings" not in header(headers[fd]):
             receive(fd, FRAME)
-        assert "manual edit in progress" in screen() and "Findings hidden" in screen()
+        assert "manual edit in progress" in screen()
         assert "Unfinished text saved" not in screen()
         step(fd, b"\x13")
         assert header(headers[fd],target=2).strip()=="Note saved"
         while "Note saved" in header(headers[fd],target=2):
             receive(fd, FRAME)
-        assert "Findings hidden" in header(headers[fd])
+        assert "2 findings" in header(headers[fd])
         palette_action(fd,b"review overview")
-        assert "Review overview" in screen() and "Unassessed" not in screen()
-        assert "2 findings" not in screen() and "Missing input" not in screen()
+        assert "Review overview" in screen() and "Unassessed" in screen()
         step(fd,b"\x1b")
         palette_action(fd, b"review findings")
-        assert "Findings hidden" in screen() and "Release note repeats" not in screen()
-        assert "Missing input case is untested" not in screen()
-        step(fd, b"r")
-        assert "Finding 1/2" in screen() and "Release note repeats" in screen()
-        step(fd, DOWN)
+        assert "Reveal:" not in screen() and "Reveal now" not in screen()
         assert "Finding 2/2" in screen() and "Missing input case is untested" in screen()
+        step(fd, DOWN)
+        assert "Finding 1/2" in screen() and "Release note repeats" in screen()
         step(fd, b"\t")
         assert "Reported coverage" in screen() and "Tools: none" in screen()
         step(fd, b"\x1bOR")
@@ -1207,7 +1256,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [annotation_hints, inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
+    for test_case in [annotation_hints, batch_agent_review, inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:

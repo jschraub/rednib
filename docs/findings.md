@@ -84,7 +84,7 @@ By default report concerns introduced or worsened by the change, assumptions it 
 - Agent-reported confidence: High, Medium, Low or Unknown. Only the reviewer decides whether an issue blocks approval.
 - One primary category and optional tags. Support custom categories alongside the focus areas, concurrency, data integrity, compatibility, accessibility, conventions and Other.
 
-Offer inline indicators, a collapsible panel and compact or full-screen views. Show concise summaries with expandable evidence. Group by severity by default and navigate in source order within a file. Remember grouping, ordering and expansion preferences. Show findings as they arrive, on completion or only on explicit reveal, according to reviewer preference.
+Offer inline indicators, a collapsible panel and compact or full-screen views. Show concise summaries with expandable evidence. Group by severity by default and navigate in source order within a file. Remember grouping, ordering and expansion preferences. Show each validated finding as it arrives without moving focus.
 
 Group likely duplicates conservatively using locations, categories and evidence. Preserve each original. Allow splitting, confirming, selecting evidence and combining feedback. Surface conflicting conclusions where identifiable and allow manual flags. Compare evidence without voting. Keep usable results of interrupted runs clearly labeled. Distinguish no actionable findings from incomplete review. Show limitations, reliable coverage counts and reported omissions. Offer optional severity and count limits with no default hard cap.
 
