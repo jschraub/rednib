@@ -8,3 +8,5 @@ publish.workspace = true
 [dependencies]
 rednib-app.workspace = true
 rednib-core.workspace = true
+serde = { version = "1", features = ["derive"] }
+toml = "1"

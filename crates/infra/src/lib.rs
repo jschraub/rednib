@@ -1,4 +1,5 @@
 use rednib_app::Inbox;
+pub mod settings;
 use rednib_core::{Change, Diff};
 
 pub struct Demo;

@@ -14,6 +14,22 @@ Run `cargo run --locked` from the checkout in a Linux or macOS terminal with cur
 
 Run `cargo test --locked --workspace` for Rust tests. After `cargo build --locked`, run `python3 checks/terminal.py target/debug/rednib` to check terminal restoration with a disposable home.
 
+Use arrows to browse, Enter to open, `e` to focus Files, Right to return to code without opening, and Escape to go back. Search commands with Ctrl+P or bindings with `?`. Press F5 to reload optional settings from `$XDG_CONFIG_HOME/rednib/config.toml` (default `~/.config/rednib/config.toml`). Invalid edits leave the active map intact.
+
+```toml
+[keyboard]
+preset = "vim" # standard by default; Vim adds h/j/k/l and counts
+
+[keyboard.bindings]
+"Move down" = ["j", "Down"]
+
+[keyboard.inbox]
+Open = ["Enter", "g o"]
+"Toggle preview" = []
+```
+
+Use command labels from help. Lists replace earlier bindings, `[]` unbinds, and removing an entry restores its default. `inbox`, `files` and `code` override `bindings`. Separate strokes with spaces. Supported keys include printable ASCII, arrows, Enter, Esc, Tab, F5 and Ctrl+letter except ambiguous Ctrl+H/I/J/M. Keep a shortcut for Commands.
+
 - [Reviewer experience and command palette](docs/experience.md)
 - [Visual design and terminal interaction](docs/interaction.md)
 - [Rust architecture and functional programming principles](docs/architecture.md)
