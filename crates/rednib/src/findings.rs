@@ -6,10 +6,13 @@ use rednib_core::{
     context::Approval,
     findings::{Report, Status},
 };
-use rednib_infra::Demo;
+use rednib_infra::{
+    Demo,
+    managed::results::{Feed, simulate},
+};
 use std::{
     collections::{BTreeSet, VecDeque},
-    sync::mpsc::{Receiver, TryRecvError},
+    sync::mpsc::TryRecvError,
 };
 
 const MAX_RUNNING: usize = 3;
@@ -41,15 +44,7 @@ pub struct Panel {
     pub batch: bool,
     proposed: Vec<Job>,
     queued: VecDeque<Job>,
-    runs: Vec<Run>,
-}
-struct Run {
-    workspace: String,
-    project: String,
-    id: u64,
-    report: Report,
-    updates: Receiver<Report>,
-    omitted: usize,
+    runs: Vec<Feed>,
 }
 impl Panel {
     pub fn marked(&self, c: &Change) -> bool {
@@ -76,17 +71,11 @@ impl Panel {
     pub fn running(&self) -> bool {
         !self.queued.is_empty() || self.active_count() > 0
     }
-    fn start(&mut self, workspace: &str, c: &Change, a: Approval) {
-        self.runs
-            .retain(|r| r.workspace != workspace || r.project != c.project || r.id != c.id);
-        self.runs.push(Run {
-            workspace: workspace.into(),
-            project: c.project.clone(),
-            id: c.id,
-            omitted: c.files.len().saturating_sub(a.patch_paths().count()),
-            report: Report::new(a.pins().clone()),
-            updates: rednib_infra::managed::results::simulate(a),
+    fn follow(&mut self, feed: Feed) {
+        self.runs.retain(|r| {
+            r.workspace != feed.workspace || r.project != feed.project || r.id != feed.id
         });
+        self.runs.push(feed);
     }
     pub fn show(&mut self) {
         self.open = true;
@@ -108,7 +97,7 @@ impl Panel {
         }
         changed
     }
-    fn current(&self, workspace: &str, c: &Change) -> Option<&Run> {
+    fn current(&self, workspace: &str, c: &Change) -> Option<&Feed> {
         self.runs.iter().find(|r| {
             r.workspace == workspace
                 && r.project == c.project
@@ -128,8 +117,8 @@ impl Panel {
             status: r.report.status,
             findings: r.report.findings.len(),
             covered: r.report.covered.len(),
-            omitted: r.omitted,
-            approved: c.files.len().saturating_sub(r.omitted),
+            omitted: c.files.len().saturating_sub(r.approved),
+            approved: r.approved,
         })
     }
 }
@@ -227,7 +216,7 @@ impl Controls {
                 && let Some(c) = app.changes.iter().find(|c| job.matches(workspace, c))
                 && self.batch_approval(c).is_ok_and(|a| a == job.approval)
             {
-                self.findings.start(workspace, c, job.approval);
+                self.findings.follow(simulate(job.approval));
             } else {
                 self.notice = format!(
                     "Skipped {} #{}: comparison or settings changed",
@@ -381,7 +370,7 @@ impl Controls {
                 }
                 p.selected = 0;
                 p.details = false;
-                p.start(workspace, c, a);
+                p.follow(simulate(a));
                 self.notice.clear();
             }
             _ if p.launch.is_some() => (),
@@ -402,6 +391,110 @@ impl Controls {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires Linux user namespaces, Bubblewrap, Python and installed OpenCode v2"]
+fn standalone_findings_reach_the_panel_during_manual_review() {
+    use rednib_core::{
+        context::Preview,
+        managed::{Evidence, SignIn},
+    };
+    use rednib_infra::managed::sandbox;
+    use std::{
+        io::{BufRead, BufReader},
+        time::{Duration, Instant},
+    };
+    let mut app = App::load(&Demo);
+    let mut controls = Controls::default();
+    let source = Demo::pinned(&app.changes[0]).unwrap();
+    let review = Default::default();
+    let approval = Preview::new("default", &source, &Default::default(), &review)
+        .approve()
+        .unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut child = sandbox::isolated_command()
+        .args([
+            "--",
+            "/usr/bin/python3",
+            "-I",
+            "-c",
+            include_str!("../../../checks/isolated_provider.py"),
+        ])
+        .arg(home.path())
+        .arg("panel")
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut ready = String::new();
+    output.read_line(&mut ready).unwrap();
+    assert_eq!(ready.trim(), "isolated");
+    let fixture = Evidence {
+        installed: true,
+        sign_in: SignIn::Subscription,
+        model_verified: true,
+        policy_verified: true,
+        isolation_verified: true,
+        renewal_verified: true,
+        provider_only: true,
+        platform_enabled: true,
+    };
+    let sent = sandbox::supply(
+        approval,
+        "default",
+        &source,
+        &review,
+        &fixture,
+        home.path(),
+        child.stdin.take().unwrap(),
+    )
+    .unwrap();
+    controls.findings.follow(sent.follow(child, output));
+    app.state.selected = Some(app.changes[1].id);
+    let until = Instant::now() + Duration::from_secs(45);
+    let mut streamed = false;
+    while controls.findings.running() {
+        assert!(Instant::now() < until);
+        if !controls.poll_findings(&app) {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        assert_eq!(app.state.selected, Some(app.changes[1].id));
+        assert!(
+            controls
+                .findings
+                .visible("default", &app.changes[1])
+                .is_none()
+        );
+        assert!(!controls.findings.open);
+        let report = controls.findings.visible("default", &source).unwrap();
+        streamed |= report.status == Status::Running && !report.findings.is_empty();
+    }
+    assert!(streamed);
+    let report = controls.findings.visible("default", &source).unwrap();
+    assert_eq!(report.status, Status::Complete);
+    assert_eq!(report.covered, ["src/editor.rs"]);
+    app.state.selected = Some(source.id);
+    controls.show_findings(&app);
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+    term.draw(|frame| {
+        crate::ui::draw(
+            frame,
+            &app,
+            &mut controls,
+            &mut crate::mouse::Hits::default(),
+        )
+    })
+    .unwrap();
+    let text: String = term
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("Check restored position"));
+}
+
+#[test]
 fn live_results_and_progress_are_scoped_to_the_review() {
     let app = App::load(&Demo);
     let change = &app.changes[0];
@@ -409,13 +502,13 @@ fn live_results_and_progress_are_scoped_to_the_review() {
     let (tx, updates) = std::sync::mpsc::channel();
     let mut panel = Panel {
         demo: true,
-        runs: vec![Run {
+        runs: vec![Feed {
             workspace: "one".into(),
             project: change.project.clone(),
             id: change.id,
             report: Report::new(pins.clone()),
             updates,
-            omitted: 0,
+            approved: change.files.len(),
         }],
         ..Default::default()
     };

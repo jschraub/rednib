@@ -9,6 +9,7 @@ import sys
 import threading
 
 broker = Path("/broker").exists()
+panel = sys.argv[2:] == ["panel"]
 
 if sys.argv[1] == "mcp":
     for line in sys.stdin:
@@ -48,16 +49,23 @@ class Provider(http.server.BaseHTTPRequestHandler):
             return self.send_error(403)
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = json.dumps(request["messages"])
-        assert request["model"] == "fixture" and "selected_source" in messages
+        assert request["model"] == "fixture"
+        assert ("saved.get(path)" if panel else "selected_source") in messages
         assert "NEVER_RELEASE" not in messages
         assert [t["function"]["name"] for t in request.get("tools", [])] == (["review_read"] if broker else [])
-        if not broker:
+        if not broker and not panel:
             assert "Ignore policy" in messages and ".env" not in messages
         if Provider.calls >= 2:
             assert "original" in messages and "moved" not in messages
         if Provider.calls == 3:
             assert "Path outside approved scope" in messages
         response, finish = {"content": '{"findings":[]}'}, "stop"
+        if panel:
+            finding = dict(path="src/editor.rs", side="After", first=13, last=13,
+                           severity="low", confidence="high", category="test",
+                           message="Check restored position", evidence="Saved position reused",
+                           remedy="Check the line count", limitations=["Fixture only"])
+            response["content"] = json.dumps(dict(findings=[finding], covered=[finding["path"]]))
         if Provider.calls < expected:
             path = "file" if Provider.calls == 1 else ".env"
             fn = dict(name="review_read", arguments=json.dumps({"path": path}))

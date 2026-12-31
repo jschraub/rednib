@@ -81,6 +81,13 @@ checks the exact number of completion requests, absence of tools and exclusion
 of a synthetic `.env` file. Only the test supplies simulated subscription
 evidence. It cannot establish live subscription compatibility.
 
+Run `cargo test --locked --workspace standalone_ -- --ignored` to include
+the findings panel. The local provider returns a finding for `src/editor.rs`
+while another PR has focus. The test checks the running report, final coverage
+and rendered message. The reader stops after 2 MiB of process output.
+An interrupted stream or failed exit keeps earlier evidence and marks the
+review incomplete. The normal `--demo` command still runs without OpenCode.
+
 Use disposable repositories and simulated publication endpoints. Evaluate the [platform isolation candidates](architecture.md#managed-agents) in [prototype #23](https://github.com/jschraub/rednib/issues/23) before production agent execution. Gate each runtime and platform independently. Until verified, keep manual review available and explain why assistance is disabled.
 
 - Verify credential isolation, refresh, expiry and cleanup without invalidating the installed sign-in. Verify provider-only network access and prevent unauthorized auxiliary inference.
