@@ -1,5 +1,7 @@
+pub mod comparison;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Change {
+    pub comparison: Option<comparison::Comparison>,
     pub id: u64,
     pub title: String,
     pub project: String,

@@ -246,6 +246,7 @@ impl Source {
     }
 }
 pub struct Live {
+    comparison: Option<ComparisonRequest>,
     selections: std::collections::BTreeMap<ViewPosition, u64>,
     repositories: Vec<Repo>,
     next: i64,
@@ -268,6 +269,35 @@ impl Drop for Live {
         self.source
             .cancelled
             .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+struct ComparisonRequest {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    result: Receiver<Result<rednib_core::comparison::Comparison, Failure>>,
+}
+impl Drop for ComparisonRequest {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+impl ComparisonRequest {
+    fn start(source: &Source, pull: Pull) -> Self {
+        let (tx, result) = mpsc::channel();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let (login, credential, uid) =
+            (source.login.clone(), source.credential.clone(), source.uid);
+        thread::spawn(move || {
+            let response = Github::authenticate(&login, &credential).and_then(|mut api| {
+                if uid != Some(api.account.id) {
+                    return Err(Failure::Mismatch);
+                }
+                api.cancel_when(flag);
+                api.comparison(&pull)
+            });
+            let _ = tx.send(response);
+        });
+        Self { stop, result }
     }
 }
 impl Live {
@@ -411,6 +441,7 @@ impl Live {
         app.state = State::initial(&app.changes);
         source.navigation(c);
         let mut live = Self {
+            comparison: None,
             selections: Default::default(),
             repositories: vec![],
             next: 0,
@@ -746,12 +777,18 @@ impl Live {
         self.source.navigation(c);
         if app.state.review.is_none() {
             if self.opened.take().is_some() {
+                self.comparison = None;
+                c.notice.clear();
                 self.render(app);
             }
         } else if self.opened.is_none()
             && let Some(p) = self.pulls.iter().find(|p| Some(p.id) == app.state.selected)
         {
             self.opened = Some(p.id);
+            if !p.target_revision.is_empty() {
+                self.comparison = Some(ComparisonRequest::start(&self.source, p.clone()));
+                c.notice = "Loading pinned diff / Esc Back".into();
+            }
             let mut next = self.decisions.clone();
             next.entry(p.id).or_default().mark(p);
             if self.cache.update_queue(&self.decisions, &next).is_ok() {
@@ -804,6 +841,29 @@ impl Live {
         }
     }
     pub fn poll(&mut self, app: &mut App, c: &mut Controls) -> bool {
+        if !c.overlay()
+            && let Some(request) = &self.comparison
+            && app.state.review.is_some()
+            && let Some(index) = app.state.index(&app.changes)
+            && self.opened == app.state.selected
+        {
+            let result = match request.result.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(_) => Err(Failure::Offline),
+                Ok(r) => r,
+            };
+            self.comparison = None;
+            match result {
+                Ok(diff) => {
+                    let row = &mut app.changes[index];
+                    c.notice = format!("{} / {}", diff.coverage(), diff.pins.label());
+                    row.files = diff.files.iter().map(|f| f.diff()).collect();
+                    row.comparison = Some(diff);
+                }
+                Err(e) => c.notice = format!("Diff unavailable: {} / Back to retry", e.advice()),
+            }
+            return true;
+        }
         if self.schedule(app, c) {
             return true;
         }
@@ -879,6 +939,7 @@ impl Live {
             )) => {
                 let t = now();
                 if self.source.target.is_some() {
+                    self.source.uid = Some(uid);
                     self.pulls = pulls;
                     self.render(app);
                     if self.follow_on_open && app.state.selected.is_some() {

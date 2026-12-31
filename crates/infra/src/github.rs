@@ -119,6 +119,48 @@ struct Cached {
     loaded: std::time::Instant,
 }
 impl Github {
+    pub fn comparison(&self, pull: &Pull) -> Result<rednib_core::comparison::Comparison, Failure> {
+        use rednib_core::comparison::*;
+        #[derive(Deserialize)]
+        struct Revision {
+            sha: Commit,
+        }
+        #[derive(Deserialize)]
+        struct Reply {
+            base_commit: Revision,
+            merge_base_commit: Revision,
+            files: Vec<Patch>,
+        }
+        if !repository(&pull.repo) {
+            return Err(Failure::Invalid);
+        }
+        let head = Commit::try_from(pull.revision.clone()).map_err(|_| Failure::Invalid)?;
+        let target =
+            Commit::try_from(pull.target_revision.clone()).map_err(|_| Failure::Invalid)?;
+        let path = format!(
+            "/repos/{}/compare/{}...{}?per_page=1",
+            pull.repo,
+            target.id(),
+            head.id()
+        );
+        let reply: Reply = self
+            .transport
+            .get(&path)?
+            .json()
+            .map_err(|_| Failure::Invalid)?;
+        if reply.base_commit.sha != target {
+            return Err(Failure::Mismatch);
+        }
+        Ok(Comparison {
+            pins: Pins {
+                head,
+                target,
+                base: reply.merge_base_commit.sha,
+            },
+            truncated: reply.files.len() >= 300,
+            files: reply.files,
+        })
+    }
     pub fn cancel_when(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         self.transport.cancelled = flag;
     }
@@ -582,6 +624,7 @@ impl Remote {
             created: self.created_at,
             updated: self.updated_at,
             revision: self.head.sha,
+            target_revision: self.base.sha,
             source: self.head.branch,
             target: self.base.branch,
             labels: self.labels.into_iter().map(|l| l.name).collect(),
@@ -631,6 +674,22 @@ mod tests {
         Github::verify(login, gh, &url)
     }
     const WHO: &str = r#"{"id":7,"login":"sam"}"#;
+    #[test]
+    fn pinned_compare_rejects_a_different_target() {
+        let body = r#"{"base_commit":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"merge_base_commit":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"files":[{"filename":"lib.rs","status":"modified","patch":"@@ -1 +1 @@\n-old\n+new"}]}"#;
+        let api = fake("sam", vec![WHO, body, body]).unwrap();
+        let mut p = Pull {
+            repo: "org/ui".into(),
+            target_revision: "a".repeat(40),
+            revision: "c".repeat(40),
+            ..Default::default()
+        };
+        let diff = api.comparison(&p).unwrap();
+        assert_eq!(diff.pins.base.short(), "bbbbbbbb");
+        assert_eq!(diff.files[0].diff().lines[2], "+new");
+        p.target_revision = "d".repeat(40);
+        assert_eq!(api.comparison(&p), Err(Failure::Mismatch));
+    }
     #[test]
     fn page_two_is_required_and_never_follows_foreign_links() {
         let first = r#"NEXT:[{"id":1,"full_name":"org/a"}]"#;

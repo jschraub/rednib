@@ -29,6 +29,7 @@ pub struct Pull {
     pub author: String,
     pub draft: bool,
     pub revision: String,
+    pub target_revision: String,
     pub created: String,
     pub updated: String,
     pub source: String,
