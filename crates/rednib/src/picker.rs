@@ -7,6 +7,7 @@ pub struct Picker {
     rows: Vec<Change>,
     recent: Vec<u64>,
     folded: HashMap<String, usize>,
+    pub pending: Option<(String, bool)>,
     pub counts: HashMap<u64, usize>,
     pub searching: bool,
     pub query: String,
@@ -58,9 +59,28 @@ fn search_includes_folded_repositories_and_restores_selection() {
     assert_eq!(app.state.selected, Some(1));
     let _ = c.key(&mut app, KeyEvent::from(KeyCode::Right));
     assert_eq!(app.changes.len(), 4);
+    for id in [1, 3, 0] {
+        app.state.selected = Some(id);
+        let _ = c.key(&mut app, KeyEvent::from(KeyCode::Char(' ')));
+    }
+    assert_eq!(app.changes.len(), 3);
+    assert!(app.changes.iter().all(|r| c.picker.collapsed(r).is_some()));
+    c.picker.append(&mut app, "cli");
+    assert_eq!(app.changes.len(), 2);
+    c.picker.erase(&mut app, true);
+    assert_eq!(app.changes.len(), 3);
 }
 
 impl Picker {
+    pub fn restore(&mut self, groups: Vec<String>) {
+        self.folded = groups.into_iter().map(|key| (key, 0)).collect();
+    }
+    fn group(&self, row: &Change) -> String {
+        match self.section(row) {
+            Some(label) => format!("section:{label}"),
+            None => owner(row).to_ascii_lowercase(),
+        }
+    }
     pub fn load(
         &mut self,
         app: &mut App,
@@ -80,13 +100,12 @@ impl Picker {
                     .map_or(usize::MAX, |i| i + 1)
             }
         });
-        for (name, count) in &mut self.folded {
-            *count = rows
-                .iter()
-                .filter(|r| {
-                    !r.pinned && !self.recent.contains(&r.id) && owner(r).eq_ignore_ascii_case(name)
-                })
-                .count();
+        self.folded.values_mut().for_each(|count| *count = 0);
+        for row in &rows {
+            let key = self.group(row);
+            if let Some(count) = self.folded.get_mut(&key) {
+                *count += 1;
+            }
         }
         self.rows = rows;
         self.apply(app);
@@ -101,8 +120,8 @@ impl Picker {
         }
     }
     pub fn collapsed(&self, row: &Change) -> Option<usize> {
-        if self.query.is_empty() && self.section(row).is_none() {
-            self.folded.get(&owner(row).to_ascii_lowercase()).copied()
+        if self.query.is_empty() && !self.folded.is_empty() {
+            self.folded.get(&self.group(row)).copied()
         } else {
             None
         }
@@ -111,21 +130,20 @@ impl Picker {
         let Some(row) = app.changes.get(index) else {
             return;
         };
-        if self.section(row).is_some() || !self.query.is_empty() {
+        if !self.query.is_empty() {
             return;
         }
-        let group = owner(row).to_ascii_lowercase();
-        if self.folded.remove(&group).is_none() {
-            let mut members = app
-                .changes
-                .iter()
-                .filter(|r| self.section(r).is_none() && owner(r).eq_ignore_ascii_case(&group));
+        let group = self.group(row);
+        let collapse = self.folded.remove(&group).is_none();
+        if collapse {
+            let mut members = app.changes.iter().filter(|r| self.group(r) == group);
             app.state.selected = members.next().map(|r| r.id);
             let count = 1 + members.count();
-            self.folded.insert(group, count);
+            self.folded.insert(group.clone(), count);
         } else {
             app.state.selected = Some(row.id)
         }
+        self.pending = Some((group, collapse));
         self.apply(app);
     }
     fn apply(&self, app: &mut App) {
@@ -136,9 +154,10 @@ impl Picker {
                 continue;
             }
             if self.collapsed(row).is_some()
-                && app.changes.last().is_some_and(|prev| {
-                    self.section(prev).is_none() && owner(prev).eq_ignore_ascii_case(owner(row))
-                })
+                && app
+                    .changes
+                    .last()
+                    .is_some_and(|prev| self.group(prev) == self.group(row))
             {
                 continue;
             }

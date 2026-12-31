@@ -127,7 +127,7 @@ impl Binding {
             Queue => "Enter a command directly.",
             TogglePin => "Pin or unpin the highlighted repository or pull request.",
             SearchRepositories => "Filter by owner or repository name. Esc clears the filter.",
-            ToggleOwner => "Collapse or expand the selected owner with Left or Right.",
+            ToggleOwner => "Collapse or expand this group. Remember the choice across sessions.",
             Refresh => "Check GitHub for updates.",
             Mouse => "Switch between app controls and terminal text selection.",
             Footer => "Show or hide keyboard hints.",
@@ -204,11 +204,8 @@ impl Binding {
                 {
                     return Some("Expand the owner first");
                 }
-                Command::ToggleOwner
-                    if !controls.picker.query.is_empty()
-                        || row.is_none_or(|r| controls.picker.section(r).is_some()) =>
-                {
-                    return Some("Select an owner outside search");
+                Command::ToggleOwner if !controls.picker.query.is_empty() || row.is_none() => {
+                    return Some("Select a repository group outside search");
                 }
                 _ => (),
             }
@@ -305,9 +302,9 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
         ),
         (
             ToggleOwner,
-            "Toggle owner group",
-            "collapse expand repositories",
-            "",
+            "Toggle repository group",
+            "collapse expand owner repositories",
+            if inbox { "Space" } else { "" },
         ),
         (Find, "Find in file", "search symbol line", "Ctrl+F"),
         (FindChange, "Find in change", "search path", "Ctrl+Alt+F"),
@@ -561,6 +558,7 @@ pub fn key_name(key: KeyEvent) -> Option<String> {
         KeyCode::Char(c) if mods == KeyModifiers::CONTROL => {
             Some(format!("Ctrl+{}", c.to_ascii_uppercase()))
         }
+        KeyCode::Char(' ') if mods.is_empty() => Some("Space".into()),
         KeyCode::Char(c) if (mods - KeyModifiers::SHIFT).is_empty() => Some(c.to_string()),
         KeyCode::Esc
         | KeyCode::Enter

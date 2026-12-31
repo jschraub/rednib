@@ -91,7 +91,17 @@ fn supported(key: &str) -> bool {
     }
     if matches!(
         key,
-        "Enter" | "Esc" | "Tab" | "Up" | "Down" | "Left" | "Right" | "F3" | "Shift+F3" | "F5"
+        "Space"
+            | "Enter"
+            | "Esc"
+            | "Tab"
+            | "Up"
+            | "Down"
+            | "Left"
+            | "Right"
+            | "F3"
+            | "Shift+F3"
+            | "F5"
     ) {
         return true;
     }

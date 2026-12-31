@@ -401,7 +401,11 @@ fn repository_list(
                             width: area.width.saturating_sub(2),
                             ..area
                         },
-                        Line::from(format!("+ {} ({n})", safe(owner(repo)))).bold(),
+                        Line::from(format!(
+                            "+ {} ({n})",
+                            safe(c.picker.section(repo).unwrap_or_else(|| owner(repo)))
+                        ))
+                        .bold(),
                         ascii,
                     );
                     hits.add(area, Target::Owner(i));
@@ -462,9 +466,9 @@ fn repository_list(
                 let mut title = Line::from(format!("  {}", safe(label))).bold().dim();
                 if c.picker.section(&app.changes[i]).is_none() {
                     title.push_span(format!("  ({count})").not_bold());
-                    if c.picker.query.is_empty() {
-                        hits.add(area, Target::Owner(i))
-                    }
+                }
+                if c.picker.query.is_empty() {
+                    hits.add(area, Target::Owner(i))
                 }
                 clipped(frame, area, title, ascii);
             }
@@ -1694,7 +1698,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     } else if controls.inbox_label == "Repositories" {
         (
             inbox(frame, app, body, hits, controls),
-            [Review(Open), Command::TogglePin, Palette],
+            [Review(Open), Command::TogglePin, Command::ToggleOwner],
         )
     } else {
         (
@@ -1739,6 +1743,14 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             }
             if let Some(key) = b.keys.first() {
                 let label = match (command, controls.selected_pin) {
+                    (Command::ToggleOwner, _)
+                        if app.state.index(&app.changes).is_some_and(|i| {
+                            controls.picker.collapsed(&app.changes[i]).is_some()
+                        }) =>
+                    {
+                        "Expand"
+                    }
+                    (Command::ToggleOwner, _) => "Collapse",
                     (Command::TogglePin, Some(true)) => "Unpin",
                     (Command::TogglePin, Some(false)) => "Pin",
                     _ => b.label,

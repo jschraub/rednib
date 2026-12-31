@@ -75,6 +75,25 @@ impl Cache {
             })?
             .collect()
     }
+    pub fn collapsed_groups(&self) -> rusqlite::Result<Vec<String>> {
+        self.db
+            .prepare("SELECT key FROM local WHERE login=? AND key GLOB 'collapsed-group:*'")?
+            .query_map([&self.login], |row| row.get::<_, String>(0))?
+            .map(|key| key.map(|s| s.trim_start_matches("collapsed-group:").to_owned()))
+            .collect()
+    }
+    pub fn set_group_collapsed(&self, group: &str, collapsed: bool) -> rusqlite::Result<()> {
+        let key = format!("collapsed-group:{group}");
+        if collapsed {
+            self.save(&key, &true)
+        } else {
+            self.db.execute(
+                "DELETE FROM local WHERE login=? AND key=?",
+                params![self.login, key],
+            )?;
+            Ok(())
+        }
+    }
     pub fn repository_pins(&self) -> rusqlite::Result<std::collections::BTreeSet<u64>> {
         self.db
             .prepare("SELECT repo_id FROM repository_pins WHERE login=?")?
