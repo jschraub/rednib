@@ -20,10 +20,62 @@ impl Controls {
         if let Some(n) = action.strip_prefix("reply ") {
             return Some(self.reply(c, v, n));
         }
+        if let Some(n) = action.strip_prefix("import ") {
+            return Some(self.import_pending(c, v, n));
+        }
         match action {
-            "threads" | "unresolved" => Some(self.threads(c, action == "unresolved")),
+            "pending" | "threads" | "unresolved" => Some(self.threads(c, action == "unresolved")),
             _ => None,
         }
+    }
+    fn import_pending(
+        &mut self,
+        c: &mut Change,
+        v: &mut Review,
+        n: &str,
+    ) -> Result<String, String> {
+        use rednib_core::{annotation::*, discussion::Link};
+        let i = n
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .ok_or("Use :import N")?;
+        let m = self
+            .board
+            .data
+            .as_ref()
+            .and_then(|d| d.pending.get(i))
+            .ok_or("Inspect :pending first")?
+            .clone();
+        if !m.viewer_did_author || m.body.trim().is_empty() {
+            return Err("Select your own nonempty draft".into());
+        }
+        self.local_action(c, v, "start")?;
+        let s = self.local.active.as_mut().unwrap();
+        let mut next = s.work.clone();
+        let link = Some(Link::Imported(m.id));
+        if next.items.iter().any(|item| item.link == link) {
+            return Err("Already imported".into());
+        }
+        next.items.push(Item {
+            link,
+            text: m.body,
+            destination: Destination::Comment,
+            original: Location::capture(c, v, "change")?,
+            replacement: None,
+            copied_from: None,
+            placement: Some(rednib_core::reconcile::Placement::Uncertain),
+        });
+        self.local
+            .db
+            .as_mut()
+            .unwrap()
+            .save_work(s, next)
+            .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "Imported item {} / host original preserved / excluded",
+            s.work.items.len()
+        ))
     }
     fn reply(&mut self, c: &mut Change, v: &mut Review, n: &str) -> Result<String, String> {
         let i = n
