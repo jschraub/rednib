@@ -76,9 +76,18 @@ impl Startup {
     }
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub enum Reveal {
+    #[default]
+    Live,
+    Completion,
+    Manual,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
+    pub reveal: Reveal,
     pub startup: Option<Startup>,
     pub diff: rednib_core::presentation::Options,
     pub footer: bool,
@@ -95,6 +104,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             startup: None,
+            reveal: Reveal::Live,
             diff: Default::default(),
             footer: true,
             icons: true,

@@ -767,6 +767,57 @@ draft_editor = ["/bin/sh", "-c", 'echo external > "$1"', "editor"]
     assert b"external" in subprocess.check_output([binary, "export", "1"], env={"HOME": str(home)})
 
 
+def live_findings(binary, home):
+    spy = home / "opencode"
+    spy.write_text('#!/bin/sh\n: > "$HOME/invoked"\n')
+    spy.chmod(0o700)
+    def screen():
+        return "\n".join(header(headers[fd], target=y) for y in range(1, 37))
+    with session([binary, "--demo"], home) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        step(fd, b"\r")
+        palette_action(fd, b"review findings")
+        assert "No run" in screen()
+        step(fd, b"v")
+        step(fd, b"v")
+        assert "Reveal: Manual" in screen()
+        step(fd, b"\x1b")
+        palette_action(fd, b"start agent review")
+        assert "2 of 2 patches selected" in screen()
+        step(fd, b"c")
+        assert "Review context" in screen()
+        step(fd, b"\x13")
+        palette_action(fd, b"start agent review")
+        step(fd, b"\r")
+        assert "Running / Findings hidden" in screen()
+        step(fd, b"n")
+        paste(fd, b"manual edit in progress")
+        while "Finished" not in header(headers[fd], target=2):
+            receive(fd, FRAME)
+        assert "manual edit in progress" in screen() and "Findings hidden" in screen()
+        step(fd, b"\x13")
+        palette_action(fd, b"review findings")
+        assert "Findings hidden" in screen() and "Check the release note" not in screen()
+        step(fd, b"r")
+        assert "Finding 1/2" in screen() and "Check the release note" in screen()
+        step(fd, DOWN)
+        assert "Finding 2/2" in screen() and "Check the fallback path" in screen()
+        step(fd, b"\t")
+        assert "Reported coverage" in screen() and "Tools: none" in screen()
+        step(fd, b"\x1bOR")
+        assert "Review findings" in header(headers[fd])
+        step(fd, b"\x1b")
+        step(fd, b"\x1b")
+        step(fd, DOWN)
+        step(fd, b"\r")
+        palette_action(fd, b"review findings")
+        assert "No run" in screen() and "Check the fallback path" not in screen()
+        step(fd, b"\x1b")
+        del headers[fd]
+        os.write(fd, b"q")
+    assert not (home / "invoked").exists()
+
+
 def review_setup(binary, home):
     settings = "[profiles.backend]\ndepth='thorough'\nfocus=['security']\n[review]\nprofile='backend'\n"
     file = config(home, settings)
@@ -937,7 +988,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
+    for test_case in [live_findings, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:

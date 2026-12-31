@@ -1285,6 +1285,23 @@ fn review(
                 && !highlighted
                 && !rect.is_empty()
                 && c.explorer.preview.is_none()
+                && let Some(report) = c.findings.visible(
+                    c.storage.as_deref().unwrap_or("default"),
+                    change,
+                    c.prefs.reveal,
+                )
+                && report.findings.iter().any(|f| {
+                    f.path == file.path
+                        && (!view.split || f.side == side)
+                        && file.lines[i].number(f.side) == Some(f.last)
+                })
+            {
+                frame.render_widget("!".fg(Color::Magenta), Rect { width: 1, ..rect });
+            }
+            if *n == 0
+                && !highlighted
+                && !rect.is_empty()
+                && c.explorer.preview.is_none()
                 && let Some(work) = work
             {
                 let marker = |preferred| {
@@ -1662,7 +1679,24 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     }
     frame.render_widget(hotkeys(&tag), rect);
     if header.height > 1 {
-        let notice = safe(&controls.notice);
+        let progress = if controls.explorer.preview.is_none() {
+            current
+                .and_then(|change| {
+                    controls.findings.summary(
+                        controls.storage.as_deref().unwrap_or("default"),
+                        change,
+                        controls.prefs.reveal,
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let notice = [safe(&controls.notice), progress]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("  /  ");
         let status = if let Some(refresh) = &controls.refresh_status {
             let mut spans = vec![Span::raw(refresh.as_str()).bold()];
             if !notice.is_empty() {
@@ -1992,7 +2026,9 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         };
         frame.render_widget(Paragraph::new(tips).wrap(Wrap { trim: false }), help);
     }
-    if controls.context.is_some() {
+    if controls.findings.open {
+        findings_panel(frame, app, controls, hits);
+    } else if controls.context.is_some() {
         context_panel(frame, controls, hits);
     } else if controls.setup.is_some() {
         setup_panel(frame, app, controls, hits);
@@ -2047,6 +2083,106 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             true,
         );
     }
+}
+
+fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) {
+    hits.clear();
+    let p = &mut c.findings;
+    let area = if p.full {
+        frame.area()
+    } else {
+        frame.area().centered(Max(86), Max(21))
+    };
+    clear_overlay(frame, area);
+    let title = if p.launch.is_some() {
+        " Start demo review "
+    } else {
+        " Review findings "
+    };
+    let block = rule(Borders::ALL, c.prefs.theme)
+        .padding(Padding::horizontal(1))
+        .title(title);
+    let [body, hints] = Layout::vertical([Fill(1), Length(1)]).areas(block.inner(area));
+    frame.render_widget(block, area);
+    let mut lines = vec![];
+    let keys = if let Some(launch) = &p.launch {
+        lines.extend(launch.iter().map(|s| Line::from(safe(s))));
+        "[Enter] Start  [c] Review context  [Esc] Cancel"
+    } else {
+        let Some(i) = app.state.index(&app.changes) else {
+            return;
+        };
+        let change = &app.changes[i];
+        let workspace = c.storage.as_deref().unwrap_or("default");
+        lines.push(Line::from(
+            p.summary(workspace, change, c.prefs.reveal)
+                .unwrap_or_else(|| "No run for this comparison".into()),
+        ));
+        lines.push(Line::from(vec![
+            Span::raw("[v]").fg(ACCENT),
+            Span::raw(format!(" Reveal: {:?}   ", c.prefs.reveal)),
+            Span::raw("[r]").fg(ACCENT),
+            Span::raw(" Reveal now"),
+        ]));
+        lines.push(Line::default());
+        if let Some(report) = p.visible(workspace, change, c.prefs.reveal) {
+            if p.details {
+                lines.push("Reported coverage".bold().into());
+                lines.extend(report.covered.iter().map(|s| Line::from(safe(s))));
+                lines.push("Tools: none / simulated responses".dim().into());
+                for gap in &report.limitations {
+                    lines.extend(description_lines(gap))
+                }
+                for fragment in &report.fragments {
+                    lines
+                        .push(format!("Attempt {} / {}", fragment.attempt, fragment.reason).into());
+                    lines.extend(description_lines(&fragment.text));
+                }
+            } else if let Some(f) = report.findings.get(p.selected) {
+                lines.push(
+                    format!(
+                        "Finding {}/{}   {}   {:?} {}–{}",
+                        p.selected + 1,
+                        report.findings.len(),
+                        safe(&f.path),
+                        f.side,
+                        f.first,
+                        f.last
+                    )
+                    .into(),
+                );
+                lines.push(
+                    format!(
+                        "{:?} severity / {:?} confidence / {}",
+                        f.severity,
+                        f.confidence,
+                        safe(&f.category)
+                    )
+                    .dim()
+                    .into(),
+                );
+                lines.push(Line::default());
+                lines.extend(description_lines(&f.message));
+                for (label, text) in [("Evidence", &f.evidence), ("Proposed remedy", &f.remedy)] {
+                    lines.push(Line::default());
+                    lines.push(label.bold().into());
+                    lines.extend(description_lines(text));
+                }
+                for limit in &f.limitations {
+                    lines.push(safe(limit).dim().into())
+                }
+            }
+        }
+        "[Up/Down] Finding  [Tab] Coverage  [F3] Size  [Esc] Back"
+    };
+    let content = Paragraph::new(lines).wrap(Wrap { trim: false });
+    p.scroll.last = content
+        .line_count(body.width)
+        .saturating_sub(body.height.into())
+        .min(u16::MAX as usize) as u16;
+    p.scroll.row = p.scroll.row.min(p.scroll.last);
+    frame.render_widget(content.scroll((p.scroll.row, 0)), body);
+    frame.render_widget(hotkeys(keys), hints);
 }
 
 fn context_panel(frame: &mut Frame, c: &mut Controls, hits: &mut Hits) {

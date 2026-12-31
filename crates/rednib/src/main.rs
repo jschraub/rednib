@@ -20,6 +20,7 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use rednib_app::App;
 mod context;
 mod controls;
+mod findings;
 mod keys;
 use controls::Controls;
 use rednib_infra::{Demo, settings};
@@ -95,6 +96,7 @@ fn run(
     'workspace: loop {
         let mut app = App::load(&Demo);
         let mut controls = Controls::default();
+        controls.findings.demo = options.args == ["--demo"];
         controls.config = Some(options.file.clone());
         controls.selected = options.workspace.clone();
         controls.repository = match options.args.first().map(String::as_str) {
@@ -351,10 +353,12 @@ fn run(
             controls.connected_inbox = live.is_some();
             controls.selected_pin = live.as_ref().and_then(|l| l.selected_pin(&app));
             controls.refresh_status = live.as_ref().and_then(live::Live::refresh_status);
+            controls.findings.poll();
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
                 controls.heartbeat();
-                if controls.readiness_poll()
+                if controls.findings.poll()
+                    || controls.readiness_poll()
                     || controls.context_poll()
                     || controls.board_poll()
                     || controls.observe_review(&app)
@@ -400,6 +404,11 @@ fn run(
             let mut event = event::read()?;
             loop {
                 match event {
+                    Event::Key(key)
+                        if controls.findings.open && key.kind != KeyEventKind::Release =>
+                    {
+                        controls.findings_key(&app, key.code)
+                    }
                     Event::Key(key)
                         if controls.startup_choice.is_some()
                             && key.kind != KeyEventKind::Release =>

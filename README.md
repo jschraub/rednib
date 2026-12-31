@@ -78,6 +78,17 @@ instruction-only skills. RedNib discards the account details. OAuth metadata
 alone cannot establish the billing route, model access, renewal or policy
 enforcement. Managed execution stays disabled until those checks pass.
 
+### Try simulated findings
+
+In `--demo`, open a change and choose **Ctrl+P → Start agent review**.
+Press `c` to inspect context or Enter to confirm. The demo replays two
+delayed responses against selected patches without starting OpenCode.
+Keep editing while it runs. **Ctrl+P → Review findings** opens the results.
+Up/Down moves between findings, Tab shows coverage, F3 changes size and
+Esc returns to the diff. Press `v` to cycle between live, completion and
+manual reveal. Press `r` to reveal the current run. RedNib remembers the
+reveal preference. Demo results last until the next run or exit.
+
 ### Write a local review
 
 Open a comparison and press `c` on a line or range. The editor opens just below the last selected line, in the corresponding pane of a split diff. Press F3 to expand it or return to the code. This starts a local review. Browsing alone leaves progress untouched. Use **Start local review** to pin the current comparison before writing.

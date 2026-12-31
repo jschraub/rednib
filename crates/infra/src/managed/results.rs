@@ -118,6 +118,60 @@ impl<'a> Stream<'a> {
     }
 }
 
+/// Replay fixture text through the same validator used for OpenCode parts.
+/// No process, network, or access to the user's checkout.
+pub fn simulate(approval: Approval) -> std::sync::mpsc::Receiver<Report> {
+    use serde_json::json;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stream = Stream::new(&approval);
+        let mut count = 0;
+        for path in approval.patch_paths() {
+            let file = rednib_core::Diff::parse(path.into(), approval.patch(path).unwrap());
+            let Some(first) = file
+                .lines
+                .iter()
+                .find(|l| l.marker() == '+')
+                .and_then(|l| l.after)
+            else {
+                continue;
+            };
+            std::thread::sleep(std::time::Duration::from_millis(650));
+            let (message, evidence, remedy) = if path == "CHANGELOG.md" {
+                (
+                    "Check the release note",
+                    "The new entry repeats the change title.",
+                    "Describe the user-visible effect.",
+                )
+            } else {
+                (
+                    "Check the fallback path",
+                    "The added line precedes update().",
+                    "Exercise the missing input case in a test.",
+                )
+            };
+            let part = json!({"findings":[{"path":path,"side":"After","first":first,"last":first,
+                "severity":"medium","confidence":"low","category":"Demo","message":message,
+                "evidence":evidence,"remedy":remedy,"limitations":["Simulated response"]}],"covered":[path]});
+            stream.event(
+                &json!({"type":"text","part":{"id":path,"text":part.to_string()}}).to_string(),
+            );
+            count += 1;
+            if tx.send(stream.report.clone()).is_err() {
+                return;
+            }
+        }
+        if count == 0 {
+            stream
+                .report
+                .limitations
+                .push("No approved additions to inspect".into());
+        }
+        let _ = tx.send(stream.finish(count > 0));
+    });
+    rx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

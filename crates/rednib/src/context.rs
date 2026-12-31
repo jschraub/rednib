@@ -31,6 +31,12 @@ impl Controls {
             return;
         };
         let change = &app.changes[i];
+        let fixture = self
+            .findings
+            .demo
+            .then(|| rednib_infra::Demo::pinned(change))
+            .flatten();
+        let change = fixture.as_ref().unwrap_or(change);
         let empty = Default::default();
         let work = self.local.active.as_ref().map_or(&empty, |s| &s.work);
         let Some(config) = &self.resolved else {
@@ -177,9 +183,14 @@ impl Controls {
                     return;
                 };
                 match p.preview.approve().and_then(|a| {
+                    let fixture = self
+                        .findings
+                        .demo
+                        .then(|| rednib_infra::Demo::pinned(&app.changes[i]))
+                        .flatten();
                     a.material(
                         self.storage.as_deref().unwrap_or("default"),
-                        &app.changes[i],
+                        fixture.as_ref().unwrap_or(&app.changes[i]),
                     )?;
                     Ok(a)
                 }) {

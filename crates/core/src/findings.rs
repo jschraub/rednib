@@ -75,12 +75,14 @@ pub enum Status {
     Complete,
 }
 
+#[derive(Clone)]
 pub struct Fragment {
     pub attempt: usize,
     pub reason: &'static str,
     pub text: String,
 }
 
+#[derive(Clone)]
 pub struct Report {
     pub pins: Pins,
     pub findings: Vec<Finding>,

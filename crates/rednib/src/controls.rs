@@ -14,6 +14,8 @@ pub enum Command {
     Setup,
     Context,
     Readiness,
+    StartAgent,
+    Findings,
     LeftPane,
     Find,
     FindChange,
@@ -101,7 +103,7 @@ impl Binding {
                 "context" | "function" | "expand all" | "reveal all" | "wrap" | "inspect" | "link"
                 | "reading" | "full before" | "full after",
             ) => "Diff",
-            Explore(_) | Details | Setup | Context | Readiness => "Review",
+            Explore(_) | Details | Setup | Context | Readiness | StartAgent | Findings => "Review",
             Startup | Review(Action::Quit) | Palette | Help | Reload | Inspect | Queue | Mouse => {
                 "General"
             }
@@ -126,6 +128,10 @@ impl Binding {
             Details => "Inspect the change description, revisions and diff coverage.",
             Context => "Inspect and select material for one Managed investigation.",
             Readiness => "Check OpenCode and required instructions without sending code.",
+            StartAgent => {
+                "Confirm a simulated run in demo mode. Live assistance requires verified isolation and billing."
+            }
+            Findings => "Inspect progress, evidence and coverage. Choose when to reveal findings.",
             Setup => "Preview criteria and edit the private brief without starting an agent.",
             Review(Action::Open) => "Open the selected item.",
             Review(Action::TogglePreview) => "Show or hide details for the selected pull request.",
@@ -250,12 +256,23 @@ impl Binding {
             Command::Explore(_) if pane.is_none() || app.showing_details() => {
                 Some("Open a diff first")
             }
-            Command::Details | Command::Setup | Command::Context | Command::Readiness
+            Command::Details
+            | Command::Setup
+            | Command::Context
+            | Command::Readiness
+            | Command::StartAgent
+            | Command::Findings
                 if pane.is_none() =>
             {
                 Some("Open a change first")
             }
-            Command::Setup | Command::Context
+            Command::StartAgent if !controls.findings.demo => {
+                Some("Managed assistance disabled / Check OpenCode readiness")
+            }
+            Command::StartAgent if controls.findings.running() => {
+                Some("A simulated review is running")
+            }
+            Command::Setup | Command::Context | Command::StartAgent | Command::Findings
                 if controls.explorer.preview.is_some()
                     || app
                         .state
@@ -554,6 +571,18 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
             "managed preflight sign-in skills subscription agent",
             "",
         ),
+        (
+            StartAgent,
+            "Start agent review",
+            "managed run simulated demo",
+            "",
+        ),
+        (
+            Findings,
+            "Review findings",
+            "agent progress results coverage reveal",
+            "",
+        ),
         (LeftPane, "Previous pane", "before files", "Left"),
         (Review(Left), "Files", "focus left", "e Tab"),
         (Review(Right), "Code", "focus right diff", "Right"),
@@ -680,6 +709,7 @@ impl Reader {
 }
 
 pub struct Controls {
+    pub findings: crate::findings::Panel,
     pub startup_choice: Option<usize>,
     pub monitored: bool,
     pub picker: crate::picker::Picker,
@@ -733,6 +763,7 @@ impl Default for Controls {
             review_info: false,
             setup: None,
             readiness: None,
+            findings: Default::default(),
             checking: None,
             context: None,
             diff: Default::default(),
@@ -811,6 +842,7 @@ impl Controls {
     }
     pub fn blocks_review_refresh(&self) -> bool {
         self.board.visible
+            || self.findings.open
             || self.startup_choice.is_some()
             || self.local.editor.is_some()
             || self.dialog.is_some()
@@ -1105,6 +1137,8 @@ impl Controls {
             Command::Modal(_) => unreachable!(),
             Command::Explore(action) => self.submitted = Some(action.into()),
             Command::Setup => self.open_setup(app),
+            Command::StartAgent => self.prepare_agent(app),
+            Command::Findings => self.findings.show(),
             Command::Readiness => {
                 if let (Some(path), Some(i)) = (self.config.clone(), app.state.index(&app.changes))
                 {
