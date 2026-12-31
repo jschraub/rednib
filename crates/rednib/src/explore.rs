@@ -16,6 +16,7 @@ use std::sync::{
 };
 #[derive(Clone)]
 pub struct Access {
+    pub reads: rednib_infra::github::ReadSession,
     pub archive: Option<Arc<Archive>>,
     pub pull: rednib_core::inbox::Pull,
     pub store: rednib_infra::repository::Store,
@@ -59,10 +60,21 @@ impl Access {
             .map_err(|e| e.advice().into())
     }
     pub(crate) fn connect(&self, stop: Arc<AtomicBool>) -> Result<Github, String> {
+        self.verified(&self.reads, stop)
+    }
+    pub(crate) fn publication_client(&self) -> Result<Github, String> {
+        self.verified(&Default::default(), Default::default())
+    }
+    fn verified(
+        &self,
+        reads: &rednib_infra::github::ReadSession,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Github, String> {
         if self.archive.is_some() {
             return Err("Offline review".into());
         }
-        let mut api = crate::authenticate(&self.login, &self.credential).map_err(|e| e.advice())?;
+        let mut api =
+            crate::authenticate(reads, &self.login, &self.credential).map_err(|e| e.advice())?;
         if api.account.id != self.uid {
             return Err("Account changed".into());
         }
@@ -932,6 +944,7 @@ pub fn reopen(args: &[String], app: &mut App, c: &mut crate::Controls) -> std::i
     c.workspace = format!("Offline / {repo}");
     c.notice = archive.coverage();
     c.explorer.access = Some(Access {
+        reads: Default::default(),
         archive: Some(archive.clone()),
         store,
         policy: Default::default(),

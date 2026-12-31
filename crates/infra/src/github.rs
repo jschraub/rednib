@@ -40,13 +40,14 @@ pub fn name(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Account {
     pub login: String,
     pub id: u64,
 }
 
 struct Transport {
+    rejected: std::sync::Arc<std::sync::atomic::AtomicBool>,
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     limited: std::sync::atomic::AtomicBool,
     client: Client,
@@ -54,6 +55,11 @@ struct Transport {
     token: String,
 }
 impl Transport {
+    fn reject(&self) -> Failure {
+        self.rejected
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        Failure::Rejected
+    }
     fn get(&self, path: &str) -> Result<reqwest::blocking::Response, Failure> {
         self.request(path, None, false)
     }
@@ -93,7 +99,7 @@ impl Transport {
         match response.status().as_u16() {
             200 => Ok(response),
             304 if etag.is_some() => Ok(response),
-            401 => Err(Failure::Rejected),
+            401 => Err(self.reject()),
             403 if response
                 .headers()
                 .get("x-ratelimit-remaining")
@@ -113,6 +119,9 @@ pub struct Github {
     pub account: Account,
     transport: Transport,
 }
+/// A workspace connection shares verified identity and HTTP pooling, never cancellation.
+#[derive(Clone, Default)]
+pub struct ReadSession(std::sync::Arc<std::sync::Mutex<Option<Github>>>);
 #[derive(Clone, Default)]
 pub struct PageCache(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Cached>>>);
 #[derive(Clone)]
@@ -210,21 +219,62 @@ impl Github {
         }
         Ok(p)
     }
+    pub fn authenticate(login: &str, source: &crate::config::Credential) -> Result<Self, Failure> {
+        ReadSession::default().authenticate(login, source)
+    }
+    pub fn connect(login: &str) -> Result<Self, Failure> {
+        Self::authenticate(login, &crate::config::Credential::Gh)
+    }
+    fn reader(&self) -> Self {
+        Self {
+            account: self.account.clone(),
+            pages: self.pages.clone(),
+            transport: Transport {
+                rejected: self.transport.rejected.clone(),
+                cancelled: Default::default(),
+                limited: Default::default(),
+                client: self.transport.client.clone(),
+                base: self.transport.base.clone(),
+                token: self.transport.token.clone(),
+            },
+        }
+    }
+}
+impl ReadSession {
     /// Loopback integration harness. Never accepts installed credentials.
     #[doc(hidden)]
-    pub fn simulated(port: u16) -> Result<Self, Failure> {
-        Self::with_token(
+    pub fn simulated(&self, port: u16) -> Result<Github, Failure> {
+        self.with_token(
             "sam",
             "synthetic".into(),
             &format!("http://127.0.0.1:{port}"),
         )
     }
-    pub fn authenticate(login: &str, source: &crate::config::Credential) -> Result<Self, Failure> {
+    pub fn authenticate(
+        &self,
+        login: &str,
+        source: &crate::config::Credential,
+    ) -> Result<Github, Failure> {
+        let result = self.load(login, source);
+        if result.is_err()
+            && let Ok(mut cached) = self.0.lock()
+        {
+            *cached = None;
+        }
+        result
+    }
+    fn load(&self, login: &str, source: &crate::config::Credential) -> Result<Github, Failure> {
         use crate::config::Credential::*;
         let mut command = match source {
-            Gh => return Self::connect(login),
+            Gh => {
+                return self.verify(
+                    login,
+                    std::process::Command::new("gh"),
+                    "https://api.github.com",
+                );
+            }
             Environment(key) => {
-                return Self::with_token(
+                return self.with_token(
                     login,
                     std::env::var(key).map_err(|_| Failure::Credentials)?,
                     "https://api.github.com",
@@ -251,16 +301,13 @@ impl Github {
         if !out.status.success() {
             return Err(Failure::Credentials);
         }
-        Self::with_token(
+        self.with_token(
             login,
             String::from_utf8(out.stdout).map_err(|_| Failure::Credentials)?,
             "https://api.github.com",
         )
     }
-    pub fn connect(login: &str) -> Result<Self, Failure> {
-        Self::verify(login, Command::new("gh"), "https://api.github.com")
-    }
-    fn verify(login: &str, mut gh: Command, base: &str) -> Result<Self, Failure> {
+    fn verify(&self, login: &str, mut gh: Command, base: &str) -> Result<Github, Failure> {
         if !name(login) {
             return Err(Failure::Mismatch);
         }
@@ -276,13 +323,26 @@ impl Github {
         if !out.status.success() || token.is_empty() {
             return Err(Failure::Credentials);
         }
-        Self::with_token(login, token, base)
+        self.with_token(login, token, base)
     }
-    fn with_token(login: &str, token: String, base: &str) -> Result<Self, Failure> {
+    fn with_token(&self, login: &str, token: String, base: &str) -> Result<Github, Failure> {
         let token = token.trim().to_string();
         if token.is_empty() || !name(login) {
             return Err(Failure::Credentials);
         }
+        let mut cached = self.0.lock().map_err(|_| Failure::Invalid)?;
+        if let Some(api) = cached.as_ref()
+            && api.account.login.eq_ignore_ascii_case(login)
+            && api.transport.base == base
+            && api.transport.token == token
+            && !api
+                .transport
+                .rejected
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Ok(api.reader());
+        }
+        *cached = None;
         let client = Client::builder()
             .user_agent("rednib")
             .retry(reqwest::retry::never())
@@ -291,6 +351,7 @@ impl Github {
             .build()
             .map_err(|_| Failure::Offline)?;
         let transport = Transport {
+            rejected: Default::default(),
             cancelled: Default::default(),
             limited: Default::default(),
             client,
@@ -304,12 +365,16 @@ impl Github {
         if !account.login.eq_ignore_ascii_case(login) {
             return Err(Failure::Mismatch);
         }
-        Ok(Self {
+        let api = Github {
             account,
             transport,
             pages: Default::default(),
-        })
+        };
+        *cached = Some(api.reader());
+        Ok(api)
     }
+}
+impl Github {
     fn pages<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<Vec<T>, Failure> {
         self.list(path, 0)
     }
@@ -767,9 +832,40 @@ mod tests {
             "test \"$1\" = auth && test \"$2\" = token && echo synthetic-secret",
             "gh",
         ]);
-        Github::verify(login, gh, &url)
+        ReadSession::default().verify(login, gh, &url)
     }
     const WHO: &str = r#"{"id":7,"login":"sam"}"#;
+    #[test]
+    fn reads_reverify_rotated_and_rejected_credentials() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for (path, status) in [
+                ("/user", 200),
+                ("/user", 200),
+                ("/repos/org/ui/pulls/9", 401),
+                ("/user", 200),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut buf = [0; 4096];
+                let n = socket.read(&mut buf).unwrap();
+                assert!(String::from_utf8_lossy(&buf[..n]).starts_with(&format!("GET {path} ")));
+                write!(socket,"HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{WHO}",WHO.len()).unwrap();
+            }
+        });
+        let session = ReadSession::default();
+        let read = |token: &str| session.with_token("sam", token.to_owned(), &url).unwrap();
+        let first = read("first");
+        let same = read("first");
+        assert!(std::sync::Arc::ptr_eq(
+            &first.transport.rejected,
+            &same.transport.rejected
+        ));
+        let rotated = read("second");
+        assert_eq!(rotated.pull("org/ui", 9).err(), Some(Failure::Rejected));
+        assert_eq!(read("second").account.id, 7);
+        server.join().unwrap();
+    }
     #[test]
     fn hosted_coverage_matches_returned_paths() {
         for (count, omitted, expected) in [
