@@ -314,10 +314,7 @@ fn run(
             }
             controls.connected_inbox = live.is_some();
             controls.selected_pin = live.as_ref().and_then(|l| l.selected_pin(&app));
-            controls.refresh_status = live
-                .as_ref()
-                .filter(|_| app.state.review.is_none())
-                .and_then(live::Live::refresh_status);
+            controls.refresh_status = live.as_ref().and_then(live::Live::refresh_status);
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
                 controls.heartbeat();

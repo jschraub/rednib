@@ -32,10 +32,12 @@ class Host(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if "/compare/" in path:
+            self.server.compares.append(path)
             if self.server.mode == "opening":
                 self.server.accepted.set()
                 assert self.server.release.wait(5)
-            self.reply(dict(base_commit=dict(sha=base), merge_base_commit=dict(sha=base),
+            target = path.split("/compare/")[1].split("...")[0]
+            self.reply(dict(base_commit=dict(sha=target), merge_base_commit=dict(sha=base),
                             files=[dict(filename="example.rs", status="modified",
                                         patch="@@ -1 +1 @@\n-old\n+new")]))
         elif path.endswith("/pulls"):
@@ -45,6 +47,17 @@ class Host(BaseHTTPRequestHandler):
             else:
                 self.reply([pull])
         elif path.endswith("/pulls/9"):
+            if self.server.mode in ("cached", "retarget", "stale"):
+                self.server.accepted.set()
+                assert self.server.release.wait(5)
+                if self.server.mode == "stale":
+                    self.send_error(503)
+                    return
+                if self.server.mode == "retarget":
+                    self.reply(dict(pull, base=dict(pull["base"], sha="d"*40, ref="stable")))
+                else:
+                    self.reply(dict(pull, head=dict(sha="c"*40, ref="topic")))
+                return
             moved = (self.server.mode == "push" and self.server.reads) or (
                 self.server.mode == "partial" and len(self.server.writes) == 3)
             self.reply(dict(pull, head=dict(sha="c"*40, ref="topic")) if moved else pull)
@@ -122,13 +135,14 @@ class Host(BaseHTTPRequestHandler):
 
 
 def workflow(test):
-    for mode in ("opening", "success", "lost", "crash", "pending", "push", *replies, *corrections):
+    for mode in ("opening", "cached", "retarget", "stale", "success", "lost", "crash", "pending", "push", *replies, *corrections):
         scenario(test, mode)
 
 
 def scenario(test, mode):
     with HTTPServer(("127.0.0.1", 0), Host) as host, tempfile.TemporaryDirectory() as home:
         host.writes = []
+        host.compares = []
         host.reads = host.pages = 0
         host.mode = mode
         host.accepted, host.release = threading.Event(), threading.Event()
@@ -160,6 +174,30 @@ def scenario(test, mode):
                 return
             if b"example.rs" not in step(fd, b"\r"):
                 receive(fd, b"example.rs")
+            if mode in ("cached", "retarget", "stale"):
+                if b"TestReview" not in step(fd, b"\x1b"):
+                    receive(fd, b"TestReview")
+                try:
+                    opened = step(fd, b"\r")
+                    if b"example.rs" not in opened:
+                        opened += receive(fd, b"example.rs")
+                    assert len(host.compares) == 1, host.compares
+                    assert b"Cached diff" in opened, opened[:400]
+                    assert host.accepted.wait(2)
+                finally:
+                    host.release.set()
+                expected_status = {"stale":"unverified", "cached":"Revision changed", "retarget":"Retargeted"}[mode]
+                while expected_status not in header(opened, target=2):
+                    opened += receive(fd, FRAME)
+                assert len(host.compares) == 1
+                if mode != "stale":
+                    step(fd, b"\x1b")
+                    if b"example.rs" not in step(fd, b"\r"):
+                        receive(fd, b"example.rs")
+                    expected = ("d"*40 + "..." + head) if mode == "retarget" else (base + "..." + "c"*40)
+                    assert len(host.compares) == 2 and expected in host.compares[-1], host.compares
+                os.write(fd, b"q")
+                return
             preview = palette_action(fd, b"submit review") if mode == "success" else command(fd, b"submit")
             if b"Submission" not in preview:
                 receive(fd, b"Submission")

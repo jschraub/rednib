@@ -115,10 +115,12 @@ impl Transport {
     }
 }
 pub struct Github {
+    comparisons: std::sync::Arc<std::sync::Mutex<comparisons::Cache>>,
     pub pages: PageCache,
     pub account: Account,
     transport: Transport,
 }
+mod comparisons;
 /// A workspace connection shares verified identity and HTTP pooling, never cancellation.
 #[derive(Clone, Default)]
 pub struct ReadSession(std::sync::Arc<std::sync::Mutex<Option<Github>>>);
@@ -227,6 +229,7 @@ impl Github {
     }
     fn reader(&self) -> Self {
         Self {
+            comparisons: self.comparisons.clone(),
             account: self.account.clone(),
             pages: self.pages.clone(),
             transport: Transport {
@@ -366,6 +369,7 @@ impl ReadSession {
             return Err(Failure::Mismatch);
         }
         let api = Github {
+            comparisons: Default::default(),
             account,
             transport,
             pages: Default::default(),
@@ -891,10 +895,25 @@ mod tests {
                 ..Default::default()
             };
             let body=serde_json::json!({"base_commit":{"sha":p.target_revision},"merge_base_commit":{"sha":p.target_revision},"files":files}).to_string();
-            let diff = fake("sam", vec![WHO, &body])
+            let mut replies = vec![WHO, body.as_str(), body.as_str()];
+            if expected != "Hosted diff" {
+                replies.push(&body);
+            }
+            let api = fake("sam", replies).unwrap();
+            let (diff, hit) = api.open_comparison(&p).unwrap();
+            assert!(!hit);
+            assert_eq!(
+                api.reader().open_comparison(&p).unwrap().1,
+                expected == "Hosted diff"
+            );
+            assert!(
+                !api.open_comparison(&Pull {
+                    repo_id: 77,
+                    ..p.clone()
+                })
                 .unwrap()
-                .comparison(&p)
-                .unwrap();
+                .1
+            );
             assert_eq!(diff.coverage(), expected);
             assert_eq!(diff.files.len(), count);
             for (i, file) in diff.files.iter().enumerate() {
