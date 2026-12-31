@@ -149,6 +149,7 @@ pub fn bindings() -> Vec<Binding> {
         ),
         (Explore("function"), "Enclosing function", "context", ""),
         (Explore("forward"), "Forward", "history", ""),
+        (Explore("start"), "Start local review", "resume session", ""),
         (Explore("expand all"), "Expand all hunks", "context", ""),
         (Explore("link"), "Show source link", "permalink", ""),
         (Explore("wrap"), "Toggle wrap", "long lines", ""),
@@ -286,6 +287,7 @@ impl Reader {
 }
 
 pub struct Controls {
+    pub local: crate::local::Local,
     pub review_info: bool,
     pub explorer: crate::explore::Explorer,
     pub diff: rednib_core::presentation::Options,
@@ -318,6 +320,7 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             explorer: Default::default(),
+            local: Default::default(),
             review_info: false,
             diff: Default::default(),
             preview_id: None,

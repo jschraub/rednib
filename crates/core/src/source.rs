@@ -1,5 +1,5 @@
 use crate::Diff;
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceLine {
     pub before: Option<usize>,
     pub after: Option<usize>,
@@ -323,7 +323,7 @@ fn deletion_range_skips_insertions_and_retains_old_coordinates() {
     assert_eq!((a.side, a.first, a.last), (Side::Before, 10, 11));
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Return {
     side: Side,
     line: usize,

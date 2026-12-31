@@ -44,6 +44,17 @@ impl Options {
         })
     }
     pub fn offline(&self) -> io::Result<bool> {
+        if self.args == ["sessions"] {
+            let resolved = config::resolve(&self.file, self.workspace.as_deref(), None)
+                .map_err(io::Error::other)?;
+            let root = settings::location("XDG_STATE_HOME", ".local/state")
+                .ok_or(io::Error::other("Missing state directory"))?;
+            let id = rednib_infra::workspaces::storage(&root, &self.file, &resolved)?;
+            for (id, label) in crate::local::journal(&id)?.list()? {
+                println!("{id}  {label}")
+            }
+            return Ok(true);
+        }
         if self
             .args
             .first()

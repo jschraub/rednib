@@ -1,6 +1,6 @@
 use crate::{Change, Pane, Review};
 use std::collections::{BTreeMap, BTreeSet};
-#[derive(Default, Clone, Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Tree {
     pub query: String,
     pub grouped: bool,

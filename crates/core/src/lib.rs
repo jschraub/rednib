@@ -1,9 +1,10 @@
 pub mod comparison;
 pub mod fold;
 pub mod presentation;
+pub mod session;
 pub mod source;
 pub mod tree;
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Change {
     pub number: Option<u64>,
     pub tree_revision: Option<comparison::Commit>,
@@ -17,20 +18,20 @@ pub struct Change {
     pub files: Vec<Diff>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Diff {
     pub path: String,
     pub lines: Vec<source::SourceLine>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Pane {
     #[default]
     Code,
     Files,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Review {
     pub folds: Vec<fold::Fold>,
     pub split: bool,
