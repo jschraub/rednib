@@ -54,6 +54,12 @@ def session(command, home, width=120, mono=False, failure=False):
                 if not failure:
                     data = receive(master, b"\x1b[?1049l\x1b[?25h")
                 assert process.wait(timeout=5) == 0
+                # Darwin sets PENDIN when ICANON is restored. Exercise a shell
+                # line to let the kernel process pending input before comparing
+                # every flag, including PENDIN, with the original settings.
+                os.write(master, b"shell-ready\n")
+                assert select.select([slave], [], [], 2)[0], "input not restored"
+                assert os.read(slave, 128) == b"shell-ready\n"
                 assert b"\x1b[?1006l" in data and b"\x1b[?25h" in data
                 assert termios.tcgetattr(slave) == before
             finally:
