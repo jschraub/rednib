@@ -218,7 +218,8 @@ impl Controls {
                 (
                     self.explorer
                         .pending
-                        .clone()
+                        .as_ref()
+                        .map(|(row, _)| row.clone())
                         .ok_or("Check :revisions first")?,
                     None,
                 )
@@ -257,7 +258,7 @@ impl Controls {
             && c.tree_revision.is_none()
         {
             let s = self.local.active.as_ref().ok_or("Start the review first")?;
-            let pending = self
+            let (pending, pull) = self
                 .explorer
                 .pending
                 .as_ref()
@@ -287,7 +288,10 @@ impl Controls {
             *c = next.source.clone();
             *v = next.work.view.clone();
             self.local.active = Some(next);
-            let access = self.explorer.access.take();
+            let mut access = self.explorer.access.take();
+            if let Some(a) = &mut access {
+                a.pull = pull.clone()
+            }
             self.explorer = Default::default();
             self.explorer.access = access;
             return Ok(format!("Updated / {label}"));
@@ -581,4 +585,67 @@ impl Controls {
             self.local.active.as_ref().unwrap().id
         ))
     }
+}
+
+#[test]
+fn update_then_prepare_and_reopen_offline() {
+    use rednib_core::{
+        comparison::{Comparison, Pins},
+        inbox::Pull,
+    };
+    use rednib_infra::{offline::Archive, repository::Store};
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path(), "one", "sam", "org/ui").unwrap();
+    let mut db = Journal::open(&home.path().join("one")).unwrap();
+    let mut row = App::load(&rednib_infra::Demo).changes.remove(0);
+    row.project = "org/ui".into();
+    let mut view = Review::default();
+    let pull = Pull {
+        repo: row.project.clone(),
+        number: row.number.unwrap(),
+        id: row.id,
+        revision: "a".repeat(40),
+        ..Default::default()
+    };
+    let mut c = Controls::default();
+    c.local.active = Some(db.start("github:7", &row, &view).unwrap());
+    c.local.db = Some(db);
+    c.explorer.access = Some(crate::explore::Access {
+        archive: None,
+        pull: pull.clone(),
+        store: store.clone(),
+        policy: Default::default(),
+        login: "sam".into(),
+        uid: 7,
+        credential: Default::default(),
+        repo: row.project.clone(),
+    });
+    let mut next = row.clone();
+    let head: rednib_core::comparison::Commit = "b".repeat(40).try_into().unwrap();
+    let base: rednib_core::comparison::Commit = pull.revision.clone().try_into().unwrap();
+    next.comparison = Some(Comparison {
+        pins: Pins {
+            head: head.clone(),
+            base: base.clone(),
+            target: base,
+        },
+        files: vec![],
+        truncated: false,
+    });
+    let fresh = Pull {
+        revision: head.id().into(),
+        ..pull.clone()
+    };
+    c.explorer.pending = Some((next, fresh.clone()));
+    c.local_action(&mut row, &mut view, "impact").unwrap();
+    assert_eq!(c.explorer.access.as_ref().unwrap().pull, pull);
+    c.local_action(&mut row, &mut view, "update").unwrap();
+    let access = c.explorer.access.unwrap();
+    access
+        .prepare(row.comparison.unwrap(), vec![], Default::default())
+        .unwrap();
+    assert_eq!(
+        Archive::reopen(&store, pull.number, &head).unwrap().pull,
+        fresh
+    );
 }

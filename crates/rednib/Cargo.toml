@@ -12,3 +12,6 @@ rednib-infra.workspace = true
 crossterm = "0.29"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "unstable-rendered-line-info"] }
 signal-hook = "0.3"
+
+[dev-dependencies]
+tempfile="3"

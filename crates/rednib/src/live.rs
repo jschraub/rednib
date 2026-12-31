@@ -477,6 +477,7 @@ impl Live {
             pulls,
         };
         if live.source.repo.is_none() || live.source.target.is_some() {
+            live.next = now() + live.source.config.sync.review.max(1);
             live.refresh(c);
         } else {
             live.schedule(app, c);
@@ -547,6 +548,15 @@ impl Live {
     }
     fn schedule(&mut self, app: &mut App, c: &mut Controls) -> bool {
         if self.source.target.is_some() {
+            let t = now();
+            if app.state.review.is_some()
+                && self.pending.is_none()
+                && t >= self.next.max(self.retry).max(self.limited_until)
+            {
+                self.next = t + self.source.config.sync.review.max(1);
+                self.refresh(c);
+                return true;
+            }
             return false;
         }
         let Some(scope) = self.source.repo.clone() else {
@@ -593,7 +603,8 @@ impl Live {
                 }
             }
         }
-        if self.observe.elapsed().as_millis() >= 150 && app.state.review.is_none() && !c.overlay() {
+        if self.observe.elapsed().as_millis() >= 150 && (app.state.review.is_some() || !c.overlay())
+        {
             self.observe = std::time::Instant::now();
             if let Ok(version) = self.cache.version()
                 && version != self.version
@@ -606,17 +617,48 @@ impl Live {
                     && let Ok(Some(s)) = self.cache.load(&scope)
                 {
                     self.updated = Some(s.updated);
-                    self.pulls = s.pulls;
                     c.workspace = format!(
                         "{} / @{} / {scope} / shared",
                         self.source.workspace, self.source.login
                     );
+                    self.accept_metadata(s.pulls, app, c);
                 }
-                self.render(app);
+                if app.state.review.is_none() {
+                    self.render(app)
+                }
                 changed = true;
             }
         }
         changed
+    }
+    fn accept_metadata(&mut self, pulls: Vec<Pull>, app: &App, c: &mut Controls) {
+        if app.state.review.is_some()
+            && let Some(id) = self.opened
+        {
+            let pinned = c
+                .explorer
+                .access
+                .as_ref()
+                .map(|a| &a.pull)
+                .or_else(|| self.pulls.iter().find(|p| p.id == id));
+            if let Some(old) = pinned {
+                match pulls.iter().find(|p| p.id == id) {
+                    None => c.workspace = "Absent from inbox / :revisions check".into(),
+                    Some(p) if p.outcome.is_some() => {
+                        c.workspace = "Proposal closed / :revisions check".into()
+                    }
+                    Some(p)
+                        if p.revision != old.revision
+                            || p.target_revision != old.target_revision
+                            || p.target != old.target =>
+                    {
+                        c.workspace = "Review changes / :revisions".into()
+                    }
+                    _ => (),
+                }
+            }
+        }
+        self.pulls = pulls;
     }
     fn render(&mut self, app: &mut App) {
         let previous = app.state.index(&app.changes).unwrap_or(0);
@@ -935,7 +977,7 @@ impl Live {
                             != row.comparison.as_ref().map(|d| &d.pins)
                             || session.source.target != row.target
                         {
-                            c.explorer.pending = Some(row.clone());
+                            c.explorer.pending = Some((row.clone(), a.pull.clone()));
                             c.notice = "Revision changed / :delta inspect / :revisions check".into()
                         }
                         if !db.writable(id) {
@@ -965,7 +1007,10 @@ impl Live {
         if self.schedule(app, c) {
             return true;
         }
-        if app.state.review.is_some() || c.overlay() {
+        if app.state.review.is_some() {
+            return self.consume_refresh(app, c);
+        }
+        if c.overlay() {
             return false;
         }
         let time = now();
@@ -999,6 +1044,9 @@ impl Live {
             self.render(app);
             return true;
         }
+        self.consume_refresh(app, c)
+    }
+    fn consume_refresh(&mut self, app: &mut App, c: &mut Controls) -> bool {
         let Some(rx) = &self.pending else {
             return false;
         };
@@ -1038,6 +1086,10 @@ impl Live {
                 let t = now();
                 if self.source.target.is_some() {
                     self.source.uid = Some(uid);
+                    if app.state.review.is_some() {
+                        self.accept_metadata(pulls, app, c);
+                        return true;
+                    }
                     self.pulls = pulls;
                     self.render(app);
                     if self.follow_on_open && app.state.selected.is_some() {
@@ -1077,7 +1129,10 @@ impl Live {
                     self.updated = Some(t);
                 }
                 self.source.uid = Some(uid);
-                self.pulls = pulls;
+                self.accept_metadata(pulls, app, c);
+                if app.state.review.is_some() {
+                    return true;
+                }
                 self.render(app);
             }
             Err(e) => {
@@ -1117,5 +1172,82 @@ fn repository_row(repo: Repo) -> Change {
         title: repo.full_name,
         status: "Enter to browse pull requests".into(),
         ..Default::default()
+    }
+}
+
+#[test]
+fn refresh_during_composition_keeps_the_pinned_view() {
+    let home = tempfile::tempdir().unwrap();
+    let mut cache = Cache::open(home.path(), "sam").unwrap();
+    cache.coordinate("org/ui", now()).unwrap();
+    let mut app = App::load(&rednib_infra::Demo);
+    let _ = app.dispatch(rednib_core::Action::Open);
+    let before = app.changes.clone();
+    let old = Pull {
+        id: app.state.selected.unwrap(),
+        revision: "a".repeat(40),
+        repo: "org/ui".into(),
+        ..Default::default()
+    };
+    let source = Source {
+        cancelled: Default::default(),
+        pages: Default::default(),
+        section: Section::Inbox,
+        target: None,
+        follows: vec![],
+        views: Default::default(),
+        hidden: false,
+        marks: Default::default(),
+        config: Default::default(),
+        credential: Default::default(),
+        workspace: "one".into(),
+        uid: Some(7),
+        login: "sam".into(),
+        repo: Some(old.repo.clone()),
+    };
+    let mut live = Live {
+        comparison: None,
+        selections: Default::default(),
+        repositories: vec![],
+        next: i64::MAX,
+        heartbeat: i64::MAX,
+        version: -1,
+        observe: std::time::Instant::now(),
+        retry: 0,
+        limited_until: 0,
+        follow_on_open: false,
+        decisions: Default::default(),
+        opened: Some(old.id),
+        cache,
+        updated: None,
+        source,
+        pending: None,
+        pulls: vec![old.clone()],
+    };
+    let mut c = Controls::default();
+    let _ = c.invoke(&mut app, crate::controls::Command::Palette);
+    c.notice = "working".into();
+    for revision in ["b", "c"] {
+        let (tx, rx) = mpsc::channel();
+        live.pending = Some(rx);
+        let fresh = Pull {
+            revision: revision.repeat(40),
+            ..old.clone()
+        };
+        tx.send(Ok(Page::Pulls(
+            7,
+            Discovery {
+                pulls: vec![fresh.clone()],
+                ..Default::default()
+            },
+        )))
+        .unwrap();
+        assert!(live.poll(&mut app, &mut c));
+        assert!(live.pending.is_none());
+        assert_eq!(live.pulls, [fresh]);
+        assert_eq!(app.changes, before);
+        assert!(app.state.review.is_some() && c.dialog.is_some());
+        assert_eq!(c.notice, "working");
+        assert!(c.workspace.contains(":revisions"));
     }
 }
