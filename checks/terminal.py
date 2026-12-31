@@ -12,6 +12,7 @@ import time
 import fcntl
 import json
 import signal
+import sqlite3
 from contextlib import contextmanager
 
 
@@ -158,6 +159,44 @@ def resize(binary, home):
         os.write(fd, b"q")
 
 
+def cached_inbox(binary, home):
+    helper = home / "gh"
+    helper.write_text("#!/bin/sh\necho called >> calls\necho synthetic-private >&2\nexit 1\n")
+    helper.chmod(0o700)
+    args = [binary, "--github", "sam", "org/ui"]
+    with session(args, home) as (fd, _, data):
+        if b"credentials" not in data:
+            data += receive(fd, b"credentials")
+        assert b"synthetic-private" not in data
+        os.write(fd, b"q")
+    db = home / ".local/state/rednib/default/inbox.sqlite"
+    rows = [dict(id=i, number=i, repo="org/ui", repo_id=1, title=f"Fix{i}", author="ren",
+                 revision="abcd", direct=True, created="2026-01-01T00:00:00Z") for i in range(1, 1001)]
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO accounts VALUES ('sam',7,'org/ui')")
+        conn.execute("INSERT INTO snapshots VALUES ('sam','org/ui',123,?)", (json.dumps(rows),))
+    conn.close()
+    started = time.monotonic()
+    with session(args, home) as (fd, _, data):
+        print("Cached 1000-row startup ms:", round((time.monotonic()-started)*1000, 2))
+        assert b"Fix1" in data and b"synthetic-private" not in data
+        if b"credentials" not in data:
+            receive(fd, b"credentials")
+        with session(args, home) as (other, _, second):
+            assert b"Fix1" in second
+            assert (home / "calls").read_text().splitlines() == ["called", "called"]
+            os.write(other, b"q")
+        step(fd, DOWN)
+        assert b"Diff" in step(fd, b"\r")
+        step(fd, b"b")
+        for ch in b":pin\r":
+            step(fd, bytes([ch]))
+        os.write(fd, b"q")
+    with session(args, home) as (fd, _, data):
+        assert data.index(b"Fix2") < data.index(b"Fix1")
+        os.write(fd, b"q")
+
+
 def measure(binary, home):
     with session([binary], home) as (fd, _, _):
         for label in ("preview", "stationary"):
@@ -185,6 +224,8 @@ if __name__ == "__main__":
         mouse(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:
         resize(binary, Path(home))
+    with tempfile.TemporaryDirectory() as home:
+        cached_inbox(binary, Path(home))
     artifacts = subprocess.check_output([
         "cargo", "test", "--locked", "--no-run", "--bin", "rednib", "--message-format=json"
     ])

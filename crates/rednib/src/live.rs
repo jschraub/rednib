@@ -1,5 +1,6 @@
 use crate::Controls;
 use rednib_app::App;
+use rednib_core::alerts::{self, Detail, Event};
 use rednib_core::queue::Decisions;
 use rednib_core::view::Section;
 use rednib_core::{Change, State, inbox::Pull};
@@ -228,6 +229,27 @@ pub struct Live {
     pulls: Vec<Pull>,
 }
 impl Live {
+    fn alert(&self, p: &Pull, event: Event, key: &str, c: &mut Controls) {
+        let config = &self.source.config;
+        let policy = config
+            .overrides
+            .get(&p.repo)
+            .and_then(|o| o.alerts.as_ref())
+            .unwrap_or(&config.alerts);
+        if !policy.events.contains(&event) {
+            return;
+        }
+        if self.cache.claim_alert(&format!("{}:{event:?}:{key}", p.id)) != Ok(true) {
+            return;
+        }
+        if c.notice.is_empty() {
+            c.notice = event.message(Detail::Full, &self.source.workspace, p);
+        }
+        rednib_infra::notify::deliver(
+            policy,
+            event.message(policy.detail, &self.source.workspace, p),
+        );
+    }
     pub fn start(
         app: &mut App,
         c: &mut Controls,
@@ -609,17 +631,24 @@ impl Live {
             return false;
         }
         let time = now();
-        let mut woke = false;
+        let mut woke = vec![];
         for p in &self.pulls {
             if let Some(d) = self.decisions.get_mut(&p.id)
                 && d.hidden.is_some()
             {
-                woke |= d.wake(p, time);
+                let trigger = format!("{:?}", d.hidden);
+                if d.wake(p, time) {
+                    woke.push((p, trigger));
+                }
             }
         }
-        if woke {
+        if !woke.is_empty() {
             if self.cache.save("queue", &self.decisions).is_err() {
                 c.notice = "Cannot save wake state".into();
+            } else {
+                for (p, key) in woke {
+                    self.alert(p, Event::Wake, &key, c);
+                }
             }
             self.render(app);
             return true;
@@ -690,6 +719,13 @@ impl Live {
                     return true;
                 }
                 if failures.is_empty() {
+                    let previous: std::collections::HashMap<_, _> =
+                        self.pulls.iter().map(|p| (p.id, p)).collect();
+                    for p in &pulls {
+                        for event in alerts::changes(previous.get(&p.id).copied(), p) {
+                            self.alert(p, event, &p.updated, c);
+                        }
+                    }
                     self.updated = Some(t);
                 }
                 self.source.uid = Some(uid);

@@ -596,14 +596,18 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         thread::spawn(move || {
-            for body in replies {
+            for reply in replies {
+                let (link, body) = match reply.strip_prefix("NEXT:") {
+                    Some(body) => ("Link: <https://else.invalid/>; rel=\"next\"\r\n", body),
+                    None => ("", reply),
+                };
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut request = [0; 4096];
                 let n = socket.read(&mut request).unwrap();
                 assert!(String::from_utf8_lossy(&request[..n]).starts_with("GET /"));
                 write!(
                     socket,
-                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\n{link}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len()
                 )
                 .unwrap();
@@ -619,6 +623,34 @@ mod tests {
         Github::verify(login, gh, &url)
     }
     const WHO: &str = r#"{"id":7,"login":"sam"}"#;
+    #[test]
+    fn page_two_is_required_and_never_follows_foreign_links() {
+        let first = r#"NEXT:[{"id":1,"full_name":"org/a"}]"#;
+        let api = fake("sam", vec![WHO, first, r#"[{"id":2,"full_name":"org/b"}]"#]).unwrap();
+        assert_eq!(api.repositories().unwrap().len(), 2);
+        let api = fake("sam", vec![WHO, first, "broken"]).unwrap();
+        assert_eq!(api.repositories().unwrap_err(), Failure::Invalid);
+    }
+    #[test]
+    fn simulated_connected_inbox() {
+        let body = r#"[{"id":91,"number":9,"state":"open","user":{"login":"ren"},"title":"Keep focus","body":null,"draft":true,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","head":{"sha":"abcd","ref":"topic"},"base":{"sha":"1234","ref":"main","repo":{"id":1,"full_name":"org/ui"}},"assignees":[],"labels":[],"requested_reviewers":[{"login":"sam"}]}]"#;
+        let api = fake("sam", vec![WHO, body]).unwrap();
+        let workspace = crate::config::Workspace {
+            repositories: vec!["org/ui".into()],
+            ..Default::default()
+        };
+        let batch = api.discover(&workspace);
+        assert!(batch.failures.is_empty());
+        let p = &batch.pulls[0];
+        assert_eq!(
+            workspace.rules(&p.repo).reasons(p, "sam"),
+            ["Direct request"]
+        );
+        assert_eq!(
+            rednib_core::alerts::changes(None, p),
+            [rednib_core::alerts::Event::Direct]
+        );
+    }
     #[test]
     fn validates_origin_and_complete_path() {
         assert_eq!(
