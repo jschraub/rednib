@@ -1,9 +1,11 @@
 use crate::Controls;
 use crossterm::event::KeyCode;
+use rednib_core::publication::Intent;
 use rednib_core::{Change, Review, discussion::Discussion};
 use std::sync::mpsc::{self, Receiver};
 #[derive(Default)]
 pub struct Board {
+    intent: Intent,
     sending: Option<Sending>,
     pub fresh: bool,
     receipts: bool,
@@ -40,6 +42,12 @@ impl Controls {
         let (name, arg) = action.split_once(' ').unwrap_or((action, ""));
         if matches!(
             name,
+            "post" | "reply-now" | "reply-resolve" | "resolve" | "reopen"
+        ) {
+            return Some(self.single(c, v, name, arg));
+        }
+        if matches!(
+            name,
             "approve"
                 | "comment-only"
                 | "changes"
@@ -61,6 +69,39 @@ impl Controls {
             "pending" | "threads" | "unresolved" => Some(self.threads(c, action == "unresolved")),
             _ => None,
         }
+    }
+    fn single(
+        &mut self,
+        c: &mut Change,
+        v: &mut Review,
+        name: &str,
+        arg: &str,
+    ) -> Result<String, String> {
+        let n = arg
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or("Choose a number")?;
+        let intent = if matches!(name, "resolve" | "reopen") {
+            let thread = self
+                .board
+                .data
+                .as_ref()
+                .and_then(|d| d.threads.get(n - 1))
+                .ok_or("Inspect :threads first")?;
+            Intent::Resolution {
+                thread: thread.id.clone(),
+                resolve: name == "resolve",
+            }
+        } else {
+            Intent::One {
+                item: n,
+                resolve: name == "reply-resolve",
+            }
+        };
+        let note = self.preview_review(c, v, false)?;
+        self.board.intent = intent;
+        Ok(note)
     }
     fn retry_record(&mut self, arg: &str) -> Result<String, String> {
         let (n, warning) = arg.split_once(' ').unwrap_or((arg, ""));
@@ -201,6 +242,7 @@ impl Controls {
                 .map_err(|e| e.to_string())?;
         }
         let result = self.threads(c, false);
+        self.board.intent = Intent::Review;
         self.board.preview = true;
         result
     }
@@ -377,7 +419,8 @@ impl Controls {
         if self.board.preview
             && let (Some(s), Some(d)) = (&self.local.active, &self.board.data)
         {
-            return rednib_core::publication::Preview::build(s, d).render(s, d);
+            return rednib_core::publication::Preview::prepare(s, d, &self.board.intent)
+                .render(s, d);
         }
         self.board.data.as_ref().map_or_else(
             || "No cached discussions".into(),
@@ -456,7 +499,7 @@ impl Controls {
             .clone()
             .ok_or("Read GitHub discussions first")?;
         let session = self.local.active.clone().ok_or("No review")?;
-        let plan = Preview::build(&session, &data);
+        let plan = Preview::prepare(&session, &data, &self.board.intent);
         plan.confirm(&session, &data)?;
         let mut db = self.local.db.take().ok_or("No review writer")?;
         let stop = Arc::<AtomicBool>::default();

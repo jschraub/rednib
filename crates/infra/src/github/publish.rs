@@ -24,6 +24,17 @@ impl Github {
                 "pullRequestReview",
                 verdict.state(),
             ),
+            Operation::Resolution { thread, resolve } => (
+                if *resolve {
+                    "resolveReviewThread"
+                } else {
+                    "unresolveReviewThread"
+                },
+                json!({"threadId":thread}),
+                "thread{id isResolved}",
+                "thread",
+                "",
+            ),
             Operation::Reply { thread, body } => (
                 "addPullRequestReviewThreadReply",
                 json!({"pullRequestReviewThreadId":thread,"body":body}),
@@ -60,6 +71,13 @@ impl Github {
         let Some(id) = result["id"].as_str() else {
             return Outcome::Uncertain;
         };
+        if let Operation::Resolution { thread, resolve } = &record.action.op {
+            return if id == thread && result["isResolved"] == *resolve && v["errors"].is_null() {
+                Outcome::Published(id.into())
+            } else {
+                Outcome::Uncertain
+            };
+        }
         if result["state"] == "PENDING" {
             return Outcome::Staged(id.into());
         }
