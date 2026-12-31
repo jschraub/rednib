@@ -65,6 +65,7 @@ impl Inbox for Demo {
         .map(
             |(id, project, title, status, description, excerpt)| Change {
                 comparison: None,
+                number:Some(id),
                 tree_revision: None,
                 id,
                 title: title.into(),

@@ -5,6 +5,7 @@ pub mod source;
 pub mod tree;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Change {
+    pub number: Option<u64>,
     pub tree_revision: Option<comparison::Commit>,
     pub comparison: Option<comparison::Comparison>,
     pub id: u64,

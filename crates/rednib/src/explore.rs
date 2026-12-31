@@ -263,16 +263,22 @@ impl Explorer {
                 .clone();
             let query = query.to_string();
             self.start(v, move |stop| {
-                let matches = access
-                    .store
-                    .search(&rev, &query, &stop)
-                    .map_err(|_| "Cached search unavailable / use repo fetch")?;
+                let matches = if let Some(saved) = access.archive {
+                    saved
+                        .search(&rev, &query, &stop)
+                        .map_err(|e| e.to_string())?
+                } else {
+                    access
+                        .store
+                        .search(&rev, &query, &stop)
+                        .map_err(|_| "Cached search unavailable / use repo fetch")?
+                };
                 Ok(Response::Matches(rev, matches, query))
             });
             return Ok("Searching cached head / partial coverage / Esc Cancel".into());
         }
         if action.starts_with("fold") || action == "reveal all" {
-            v.fold(&c.files[v.open], action)?;
+            v.fold(c.files.get(v.open).ok_or("Select a file first")?, action)?;
             return Ok("Z Fold or reveal / :reveal all".into());
         }
         if matches!(
@@ -624,6 +630,16 @@ impl Explorer {
             }
         })
     }
+}
+#[test]
+fn fold_during_loading_preserves_view() {
+    let mut v = Review::default();
+    assert!(
+        Explorer::default()
+            .action(&mut Change::default(), &mut v, "fold")
+            .is_err()
+    );
+    assert_eq!(v, Review::default());
 }
 #[test]
 fn pinned_full_source_keeps_blank_and_deleted_coordinates() {

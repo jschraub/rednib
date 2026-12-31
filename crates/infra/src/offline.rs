@@ -23,6 +23,51 @@ pub struct Archive {
     pub missing: Vec<String>,
 }
 impl Archive {
+    pub fn search(
+        &self,
+        rev: &Commit,
+        query: &str,
+        stop: &Stop,
+    ) -> io::Result<Vec<rednib_core::Diff>> {
+        let paths = self
+            .files
+            .get(rev.id())
+            .ok_or(io::Error::other("Head files unavailable offline"))?;
+        let mut results = Vec::new();
+        let mut remaining = 10000;
+        for (path, text) in paths {
+            if stop.load(Ordering::Relaxed) {
+                return Err(io::Error::other("Cancelled"));
+            }
+            let mut lines = vec![];
+            for (i, line) in text
+                .lines()
+                .enumerate()
+                .filter(|(_, s)| s.contains(query))
+                .take(remaining)
+            {
+                lines.push(rednib_core::source::SourceLine {
+                    before: None,
+                    after: Some(i + 1),
+                    hunk: i + 1,
+                    text: line.into(),
+                    aligned: lines.len(),
+                    peer: None,
+                });
+            }
+            if !lines.is_empty() {
+                remaining -= lines.len();
+                results.push(rednib_core::Diff {
+                    path: path.clone(),
+                    lines,
+                });
+                if remaining == 0 {
+                    break;
+                }
+            }
+        }
+        Ok(results)
+    }
     pub fn new(pull: Pull, diff: Comparison) -> Self {
         Self {
             pull,
@@ -55,8 +100,18 @@ impl Archive {
         )
     }
     pub fn retain(&self, store: &Store, stop: &Stop) -> io::Result<usize> {
+        if self.pull.repo != store.repo || self.pull.revision != self.diff.pins.head.id() {
+            return Err(io::Error::other("Offline repository or revision mismatch"));
+        }
         let dir = store.archive_dir(self.pull.number);
         fs::create_dir_all(&dir)?;
+        let lock = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("save.lock"))?;
+        lock.try_lock()
+            .map_err(|_| io::Error::other("Offline save already running"))?;
         let bytes = serde_json::to_vec(self)?;
         let file = dir.join(format!("{}.json", self.diff.pins.head.id()));
         let temp = dir.join(format!("{}.tmp", crate::repository::nonce()));
@@ -148,5 +203,9 @@ fn offline_reads_survive_cache_removal() {
     fs::remove_dir_all(home.path().join("w/git")).unwrap();
     let saved = Archive::reopen(&store, 4, &head).unwrap();
     assert_eq!(saved.source(&head, "src/a").unwrap(), b"pinned");
+    assert_eq!(
+        saved.search(&head, "pinned", &Stop::default()).unwrap()[0].path,
+        "src/a"
+    );
     assert!(saved.source(&head, "src/b").is_err());
 }
