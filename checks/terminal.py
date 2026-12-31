@@ -623,6 +623,25 @@ def placement(binary, home):
     assert b"saved.get" in exported and b"ignored" not in exported and b"13-13" in exported
 
 
+def shared_review(binary, home):
+    args = [binary, "--demo"]
+    with session(args, home) as (a, _, initial), session(args, home) as (b, _, _):
+        headers[a] = bytearray(initial)
+        step(a, b"\r")
+        step(b, b"\r")
+        step(b, b"c")
+        paste(b, b"from second terminal")
+        step(b, b"\x13")
+        while "1 review draft" not in header(headers[a], target=5):
+            receive(a, FRAME)
+        step(a, b"\r")
+        assert any("from second terminal" in header(headers[a], target=i) for i in range(5, 11))
+        step(a, b"\x1b")
+        del headers[a]
+        os.write(b, b"q")
+        os.write(a, b"q")
+
+
 def displaced(binary, home):
     with session([binary, "--demo"], home) as (fd, proc, _):
         step(fd, b"\r")
@@ -740,7 +759,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
+    for test_case in [shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:

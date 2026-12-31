@@ -5,6 +5,8 @@ use rednib_infra::{sessions::Journal, settings};
 use std::io::{self, Error};
 #[derive(Default)]
 pub struct Local {
+    pub seen_version: Option<i64>,
+    pub observed: Option<std::time::Instant>,
     pub renewed: Option<std::time::Instant>,
     pub changed: Option<std::time::Instant>,
     pub groups: Option<crate::groups::Groups>,
@@ -20,6 +22,100 @@ pub fn journal(id: &str) -> io::Result<Journal> {
     Journal::open(&root.join(id))
 }
 impl Controls {
+    fn reviewer(&self) -> Option<String> {
+        match &self.explorer.access {
+            Some(a) if a.uid != 0 => Some(format!("github:{}", a.uid)),
+            Some(a) => Some(format!("offline:{}", a.login)),
+            None if self.storage.is_none() => Some("demo".into()),
+            _ => None,
+        }
+    }
+    pub fn observe_review(&mut self, app: &App) -> bool {
+        if app.state.review.is_none()
+            || self.overlay()
+            || self.sending()
+            || self.local.failed
+            || self.explorer.preview.is_some()
+            || self
+                .local
+                .observed
+                .is_some_and(|t| t.elapsed().as_millis() < 100)
+        {
+            return false;
+        }
+        self.local.observed = Some(std::time::Instant::now());
+        let Some(row) = app.state.index(&app.changes).map(|i| &app.changes[i]) else {
+            return false;
+        };
+        if row.files.is_empty() {
+            return false;
+        }
+        if let Some(s) = &mut self.local.active {
+            let Some(db) = &self.local.db else {
+                return false;
+            };
+            let Ok(version) = db.revision(s.id) else {
+                return false;
+            };
+            if s.source.id != row.id
+                || version == s.version
+                || self.local.seen_version == Some(version)
+            {
+                return false;
+            }
+            let Ok(mut next) = db.load(s.id) else {
+                return false;
+            };
+            if next.source != s.source {
+                self.local.seen_version = Some(next.version);
+                self.notice = "Review revision changed / reopen to refresh".into();
+                return true;
+            }
+            next.work.view = s.work.view.clone();
+            next.work.context = s.work.context.clone();
+            *s = next;
+            return true;
+        }
+        let Some(reviewer) = self.reviewer() else {
+            return false;
+        };
+        if self.local.db.is_none() {
+            let id = self.storage.as_deref().unwrap_or("default");
+            if !settings::location("XDG_STATE_HOME", ".local/state")
+                .is_some_and(|root| root.join(id).join("reviews.sqlite").is_file())
+            {
+                return false;
+            }
+            self.local.db = journal(id).ok();
+        }
+        let Some(db) = &mut self.local.db else {
+            return false;
+        };
+        let Ok(Some(id)) = db.unfinished(&reviewer, row) else {
+            return false;
+        };
+        if self.local.seen_version == Some(id) {
+            return false;
+        }
+        let Ok(s) = db.load(id) else {
+            return false;
+        };
+        if s.source.comparison.as_ref().map(|d| &d.pins) != row.comparison.as_ref().map(|d| &d.pins)
+            || s.source.target != row.target
+        {
+            self.local.seen_version = Some(id);
+            self.notice = "Local review uses another revision / reopen to resume".into();
+            return true;
+        }
+        let Ok(mut s) = db.claim(id, false) else {
+            return false;
+        };
+        self.local.seen_version = None;
+        s.work.view = app.state.review.clone().unwrap();
+        s.work.context = None;
+        self.local.active = Some(s);
+        true
+    }
     pub fn heartbeat(&mut self) {
         if self
             .local
@@ -552,12 +648,7 @@ impl Controls {
             return self.explorer.action(c, v, action);
         }
         if self.local.active.is_none() {
-            let reviewer = match &self.explorer.access {
-                Some(a) if a.uid != 0 => format!("github:{}", a.uid),
-                Some(a) => format!("offline:{}", a.login),
-                None if self.storage.is_none() => "demo".into(),
-                _ => return Err("Wait for a verified comparison".into()),
-            };
+            let reviewer = self.reviewer().ok_or("Wait for a verified comparison")?;
             let mut db =
                 journal(self.storage.as_deref().unwrap_or("default")).map_err(|e| e.to_string())?;
             let mut s = if c.tree_revision.is_some() {

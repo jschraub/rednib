@@ -20,6 +20,11 @@ fn encode<T: serde::Serialize>(v: &T) -> io::Result<String> {
     Ok(serde_json::to_string(v)?)
 }
 impl Journal {
+    pub fn revision(&self, id: i64) -> io::Result<i64> {
+        self.db
+            .query_row("SELECT version FROM reviews WHERE id=?", [id], |r| r.get(0))
+            .map_err(Error::other)
+    }
     pub fn latest_open(&self) -> io::Result<Option<i64>> {
         self.db
             .query_row(

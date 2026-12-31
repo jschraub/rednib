@@ -282,6 +282,7 @@ fn run(
             {
                 controls.notice = note;
             }
+            controls.observe_review(&app);
             controls.prefs.preview_hidden = app.state.preview_hidden;
             if saved != controls.prefs
                 && let Some(file) = &path
@@ -318,7 +319,7 @@ fn run(
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
                 controls.heartbeat();
-                if controls.board_poll() {
+                if controls.board_poll() || controls.observe_review(&app) {
                     break;
                 }
                 if !controls.overlay()
