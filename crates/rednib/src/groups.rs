@@ -1,17 +1,25 @@
 use crate::Controls;
 use crossterm::event::KeyCode;
-use rednib_core::{Change, Review, annotation::Destination, session::Work};
+use rednib_core::{Change, Review, annotation::Destination, findings::Finding, session::Work};
+pub const FINDINGS: usize = 3;
+const TYPES: usize = 4;
 #[derive(Default)]
 pub struct Groups {
     pub all: bool,
     rows: [Vec<(bool, usize)>; 3],
-    positions: [usize; 3],
+    findings: Vec<Finding>,
+    positions: [usize; TYPES],
     group: usize,
     pub scroll: u16,
 }
 impl Groups {
     pub fn refresh(&self, old: &Work, new: &Work, c: &Change, v: &Review) -> Option<Self> {
-        let mut next = Self::collect(new, c, v, self.all)?;
+        let mut next = Self::build(new, c, v, self.all, self.findings.clone())?;
+        next.positions[FINDINGS] = self.positions[FINDINGS];
+        if self.group == FINDINGS {
+            next.group = FINDINGS;
+            next.scroll = self.scroll;
+        }
         for group in 0..3 {
             let Some(&(draft, index)) = self.rows[group].get(self.positions[group]) else {
                 continue;
@@ -41,9 +49,13 @@ impl Groups {
         }
     }
     pub fn collect(w: &Work, c: &Change, v: &Review, all: bool) -> Option<Self> {
+        Self::build(w, c, v, all, vec![])
+    }
+    fn build(w: &Work, c: &Change, v: &Review, all: bool, findings: Vec<Finding>) -> Option<Self> {
         let a = v.anchor(c);
         let mut groups = Self {
             all,
+            findings,
             ..Self::default()
         };
         for (draft, i, item) in w
@@ -73,37 +85,47 @@ impl Groups {
             }
             groups.rows[Self::index(item.destination)].push((draft, i));
         }
-        groups.group = groups.rows.iter().position(|r| !r.is_empty())?;
+        groups.group = (0..TYPES).find(|&i| groups.count(i) > 0)?;
         Some(groups)
+    }
+    pub fn finding(&self) -> Option<&Finding> {
+        (self.group == FINDINGS).then(|| &self.findings[self.positions[FINDINGS]])
+    }
+    pub fn select_finding(&mut self, f: &Finding) {
+        if let Some(index) = self.findings.iter().position(|item| item == f) {
+            self.select(FINDINGS, Some(index));
+        }
     }
     pub fn active(&self) -> (usize, usize) {
         (self.group, self.positions[self.group])
     }
     pub fn count(&self, group: usize) -> usize {
-        self.rows[group].len()
+        if group == FINDINGS {
+            self.findings.len()
+        } else {
+            self.rows[group].len()
+        }
     }
     pub fn types(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        self.rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| !r.is_empty())
-            .map(|(i, r)| (i, r.len()))
+        (0..TYPES)
+            .map(|i| (i, self.count(i)))
+            .filter(|(_, n)| *n > 0)
     }
     pub fn select(&mut self, group: usize, position: Option<usize>) {
-        let Some(row) = self.rows.get(group) else {
+        if group >= TYPES {
             return;
-        };
+        }
         let pos = position.unwrap_or(self.positions[group]);
-        if pos < row.len() {
+        if pos < self.count(group) {
             self.group = group;
             self.positions[group] = pos;
             self.scroll = 0;
         }
     }
     pub fn ordered(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        (0..3).flat_map(move |offset| {
-            let group = (self.group + offset) % 3;
-            let n = self.rows[group].len();
+        (0..TYPES).flat_map(move |offset| {
+            let group = (self.group + offset) % TYPES;
+            let n = self.count(group);
             (0..n).map(move |i| (group, (self.positions[group] + i) % n))
         })
     }
@@ -181,22 +203,73 @@ impl Groups {
     }
     fn rotate(&mut self, by: usize) {
         loop {
-            self.group = (self.group + by) % 3;
-            if !self.rows[self.group].is_empty() {
+            self.group = (self.group + by) % TYPES;
+            if self.count(self.group) > 0 {
                 break;
             }
         }
     }
 }
 impl Controls {
+    pub fn poll_findings(&mut self, app: &rednib_app::App) -> bool {
+        if !self.findings.poll() {
+            return false;
+        }
+        if self.local.groups.as_ref().is_some_and(|g| !g.all)
+            && let Some(i) = app.state.index(&app.changes)
+            && let Some(view) = &app.state.review
+        {
+            let findings: Vec<_> = self.line_findings(&app.changes[i], view).cloned().collect();
+            // Stream updates append validated results. Keep the current tab and scroll.
+            if let Some(groups) = &mut self.local.groups
+                && findings.starts_with(&groups.findings)
+            {
+                groups.findings = findings;
+            }
+        }
+        true
+    }
+    pub fn line_findings<'a>(
+        &'a self,
+        c: &'a Change,
+        v: &Review,
+    ) -> impl Iterator<Item = &'a Finding> {
+        let file = c.files.get(v.open);
+        let anchor = v.anchor(c);
+        self.findings
+            .visible(
+                self.storage.as_deref().unwrap_or("default"),
+                c,
+                self.prefs.reveal,
+            )
+            .into_iter()
+            .flat_map(|r| &r.findings)
+            .filter(move |f| {
+                file.is_some_and(|file| f.path == file.path)
+                    && anchor
+                        .as_ref()
+                        .is_some_and(|a| f.side == a.side && f.first <= a.last && f.last >= a.first)
+            })
+    }
+    pub fn inline_groups(&self, c: &Change, v: &Review) -> Option<Groups> {
+        let findings = self.line_findings(c, v).cloned().collect();
+        let empty = Work::default();
+        Groups::build(
+            self.local.active.as_ref().map_or(&empty, |s| &s.work),
+            c,
+            v,
+            false,
+            findings,
+        )
+    }
     pub fn group_key(&mut self, key: KeyCode) {
         let Some(g) = &mut self.local.groups else {
             return;
         };
-        let n = g.rows[g.group].len();
+        let n = g.count(g.group);
         let p = &mut g.positions[g.group];
         match key {
-            KeyCode::Left => g.rotate(2),
+            KeyCode::Left => g.rotate(TYPES - 1),
             KeyCode::Right => g.rotate(1),
             KeyCode::Up => *p = (*p + n - 1) % n,
             KeyCode::Down => *p = (*p + 1) % n,
@@ -209,6 +282,9 @@ impl Controls {
                 return;
             }
             KeyCode::Enter | KeyCode::Char('e') => {
+                if g.group == FINDINGS {
+                    return;
+                }
                 let (d, i) = g.selected();
                 self.submitted = Some(format!("{} {}", if d { "draft" } else { "edit" }, i + 1));
                 self.local.groups = None;

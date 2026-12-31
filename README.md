@@ -85,7 +85,10 @@ or choose **Ctrl+P → Start agent review**.
 Press `c` to inspect context or Enter to confirm. The demo replays two
 delayed responses against selected patches without starting OpenCode.
 Keep browsing or editing while it runs. Findings appear beneath the affected
-lines. Click a summary or press **O** to inspect evidence. In the diff, **O**
+lines. Press **Enter** on a flagged line or click the summary to inspect
+the inline **Findings** tab. Left/Right switches between drafts, notes,
+instructions and findings. Up/Down cycles through items in a tab.
+Esc returns to the same line. In the diff, **O**
 opens the nearest finding in the current file. **Ctrl+P → Review findings**
 also opens the results.
 Up/Down moves between findings, Tab shows coverage, F3 changes size and

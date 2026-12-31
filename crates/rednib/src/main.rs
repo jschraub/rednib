@@ -353,11 +353,11 @@ fn run(
             controls.connected_inbox = live.is_some();
             controls.selected_pin = live.as_ref().and_then(|l| l.selected_pin(&app));
             controls.refresh_status = live.as_ref().and_then(live::Live::refresh_status);
-            controls.findings.poll();
+            controls.poll_findings(&app);
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
                 controls.heartbeat();
-                if controls.findings.poll()
+                if controls.poll_findings(&app)
                     || controls.readiness_poll()
                     || controls.context_poll()
                     || controls.board_poll()

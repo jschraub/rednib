@@ -796,6 +796,13 @@ def inbox_agent_review(binary, home):
         step(fd, b"O")
         assert "Finding 2/2" in row(13) and "src/sync.rs" in row(13)
         step(fd, b"\x1b")
+        step(fd, DOWN)
+        assert "[Enter]" in row(6), row(6)
+        step(fd, b"\r")
+        assert "Findings 1" in row(6) and "Finding 1/1  After 13" in row(7)
+        assert "Evidence" in row(10) and "Proposed remedy" in row(12)
+        step(fd, b"\x1b")
+        assert "verified_bytes" in row(5) and "[Enter]" in row(6)
         step(fd, b"e")
         step(fd, DOWN)
         step(fd, b"\r")
@@ -803,7 +810,8 @@ def inbox_agent_review(binary, home):
         assert "Retry interrupted" in row(6)
         assert row(7).find("Release note repeats") > row(7).rfind("│") > 0, row(7)
         step(fd, b"\x1b[<0;81;7M")
-        assert "Finding 1/2" in row(13) and "CHANGELOG.md" in row(13)
+        assert row(7).index("Findings 1") > row(6).rfind("│")
+        assert "Finding 1/1  After 3" in row(8) and "Release note repeats" in row(9)
         step(fd, b"\x1b")
         del headers[fd]
         os.write(fd, b"q")
@@ -851,6 +859,22 @@ def live_findings(binary, home):
         step(fd, b"\x1bOR")
         assert "Review findings" in header(headers[fd])
         step(fd, b"\x1b")
+        step(fd, DOWN)
+        for key in (b"c", b"n", b"I"):
+            step(fd, key)
+            paste(fd, b"local text")
+            step(fd, b"\x13")
+        step(fd, b"\r")
+        tabs = header(headers[fd], target=6)
+        assert "Drafts 1  Notes 1  Instructions 1  Findings 1" in tabs, tabs
+        step(fd, b"\x1b[D")
+        assert "Finding 1/1" in header(headers[fd], target=7)
+        assert "Missing input case is untested" in header(headers[fd], target=8)
+        step(fd, b"\x1b[C")
+        assert "Review draft" in header(headers[fd], target=7)
+        step(fd, f"\x1b[<0;{tabs.index('Findings')+1};6M".encode())
+        assert "Finding 1/1" in header(headers[fd], target=7)
+        step(fd, b"\x1b")
         step(fd, b"\x1b")
         step(fd, DOWN)
         step(fd, b"\r")
@@ -860,6 +884,29 @@ def live_findings(binary, home):
         del headers[fd]
         os.write(fd, b"q")
     assert not (home / "invoked").exists()
+
+
+def finding_arrives_while_reading_note(binary, home):
+    with session([binary, "--demo"], home) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        def row(y):
+            return header(headers[fd], target=y)
+        for key in (b"\r", DOWN, b"n"):
+            step(fd, key)
+        paste(fd, b"Keep reading this note")
+        for key in (b"\x13", b"A", b"\r", b"\r"):
+            step(fd, key)
+        assert "Notes 1" in row(6) and "Findings" not in row(6)
+        while "Findings 1" not in row(6):
+            receive(fd, FRAME)
+        assert "Keep reading this note" in row(8)
+        step(fd, b"\x1b[C")
+        assert "Missing input case is untested" in row(8)
+        step(fd, b"\x1b[D")
+        assert "Keep reading this note" in row(8)
+        step(fd, b"\x1b")
+        del headers[fd]
+        os.write(fd, b"q")
 
 
 def review_setup(binary, home):
@@ -1032,7 +1079,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [inbox_agent_review, live_findings, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
+    for test_case in [inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:

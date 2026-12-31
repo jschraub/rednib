@@ -326,7 +326,15 @@ impl Binding {
             }
             Command::Review(Open)
                 if pane == Some(Pane::Code)
-                    && (controls.local.reading || controls.local.active.is_none()) =>
+                    && (controls.local.reading
+                        || (controls.local.active.is_none()
+                            && !app
+                                .state
+                                .index(&app.changes)
+                                .zip(app.state.review.as_ref())
+                                .is_some_and(|(i, v)| {
+                                    controls.line_findings(&app.changes[i], v).next().is_some()
+                                }))) =>
             {
                 Some("Select a file in Files")
             }
@@ -980,9 +988,11 @@ impl Controls {
                 add(Char('z'), "Ctrl+Z", "Undo");
                 add(Char('y'), "Ctrl+Y", "Redo");
             }
-        } else if self.local.groups.is_some() {
+        } else if let Some(g) = &self.local.groups {
             add(Esc, "Esc", "Back");
-            add(Enter, "Enter", "Edit");
+            if g.finding().is_none() {
+                add(Enter, "Enter", "Edit");
+            }
             add(Down, "Down", "Next");
             add(Up, "Up", "Previous");
             add(Right, "Right", "Next type");
@@ -1272,12 +1282,10 @@ impl Controls {
             Command::Review(Action::Open) if app.state.review.is_some() => {
                 if !self.local.reading
                     && self.explorer.preview.is_none()
-                    && let Some(s) = &self.local.active
                     && let Some(i) = app.state.index(&app.changes)
                     && let Some(v) = &app.state.review
                     && v.focus == Pane::Code
-                    && let Some(groups) =
-                        crate::groups::Groups::collect(&s.work, &app.changes[i], v, false)
+                    && let Some(groups) = self.inline_groups(&app.changes[i], v)
                 {
                     self.local.groups = Some(groups);
                     return ControlFlow::Continue(());

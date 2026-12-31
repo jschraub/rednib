@@ -1164,6 +1164,12 @@ fn review(
             let col = usize::from(view.split && f.side == After);
             if let Some(i) = pair[col]
                 && file.lines[i].number(f.side) == Some(f.last)
+                && !c.local.groups.as_ref().is_some_and(|g| {
+                    g.count(crate::groups::FINDINGS) > 0
+                        && view.anchor(change).is_some_and(|a| {
+                            a.side == f.side && a.first <= f.last && a.last >= f.first
+                        })
+                })
             {
                 let mut summary = [None; 2];
                 summary[col] = Some(index);
@@ -1189,10 +1195,15 @@ fn review(
     let mut first = page(cursor, lines.height);
     let work = c.local.active.as_ref().map(|s| &s.work);
     let active_range = opened
-        .zip(work)
-        .map(|(g, w)| g.item(w, g.active()).1.location())
-        .filter(|loc| loc.first > 0 && loc.side == selected)
-        .map(|loc| loc.first..=loc.last)
+        .and_then(|g| g.finding())
+        .map(|f| f.first..=f.last)
+        .or_else(|| {
+            opened
+                .zip(work)
+                .map(|(g, w)| g.item(w, g.active()).1.location())
+                .filter(|loc| loc.first > 0 && loc.side == selected)
+                .map(|loc| loc.first..=loc.last)
+        })
         .or_else(|| {
             view.origin?;
             let anchor = view.anchor(change)?;
@@ -1200,10 +1211,11 @@ fn review(
         });
     let reserved = if editing.is_some() && lines.height >= 4 {
         7
-    } else if let (Some(g), Some(work)) = (opened, work)
+    } else if let Some(g) = opened
         && lines.height >= 5
     {
-        annotations::height(g, work, pane_width)
+        let empty = Default::default();
+        annotations::height(g, work.unwrap_or(&empty), pane_width)
     } else {
         groups
             .as_ref()
@@ -1258,13 +1270,14 @@ fn review(
             if let Some(index) = summary[col] {
                 let finding = &findings[index];
                 let slot = Rect::new(body.x, body.y + y as u16, body.width, 1);
-                let mut spans = vec![
-                    Span::raw("  ! ").fg(Color::Magenta),
-                    Span::raw(safe(&finding.message)),
-                ];
-                if let Some(key) = c.binding(app, Command::Findings).keys.first() {
-                    spans.push(Span::raw(format!("  [{key}]")).fg(ACCENT));
+                let mut spans = vec![Span::raw("  ! ").fg(Color::Magenta)];
+                if view.focus == Pane::Code
+                    && selected == finding.side
+                    && current.number(finding.side) == Some(finding.last)
+                {
+                    spans.push(Span::raw("[Enter] ").fg(ACCENT));
                 }
+                spans.push(Span::raw(safe(&finding.message)));
                 frame.render_widget(Line::from(spans), slot);
                 hits.add(slot, Target::Finding(index));
                 continue;
@@ -1854,17 +1867,20 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             footer,
         );
     }
-    if let Some(g) = &controls.local.groups
-        && let Some(s) = &controls.local.active
-    {
-        if let Some(slot) = inline {
-            annotations::panel(frame, slot, hits, controls, g, &s.work);
+    if let Some(g) = &controls.local.groups {
+        let empty = Default::default();
+        let work = controls.local.active.as_ref().map_or(&empty, |s| &s.work);
+        if let Some(slot) = inline.or_else(|| {
+            (g.count(crate::groups::FINDINGS) > 0).then(|| body.centered(Max(84), Max(14)))
+        }) {
+            clear_overlay(frame, slot);
+            annotations::panel(frame, slot, hits, controls, g, work);
             return;
         }
         let area = body.centered(Max(84), Max(12));
         clear_overlay(frame, area);
         let block = rule(Borders::ALL, theme).title(format!(" {} ", g.summary()));
-        let text = g.text(&s.work);
+        let text = g.text(work);
         frame.render_widget(
             Paragraph::new(description_lines(&text).collect::<Vec<_>>())
                 .block(block)
