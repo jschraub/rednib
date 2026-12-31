@@ -85,19 +85,10 @@ pub enum AnnotationHints {
     PerItem,
 }
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
-pub enum Reveal {
-    #[default]
-    Live,
-    Completion,
-    Manual,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
     pub annotation_hints: AnnotationHints,
-    pub reveal: Reveal,
     pub startup: Option<Startup>,
     pub diff: rednib_core::presentation::Options,
     pub footer: bool,
@@ -115,7 +106,6 @@ impl Default for Preferences {
         Self {
             startup: None,
             annotation_hints: Default::default(),
-            reveal: Reveal::Live,
             diff: Default::default(),
             footer: true,
             icons: true,
@@ -139,7 +129,13 @@ impl Preferences {
 pub fn restore(path: &Path) -> io::Result<Preferences> {
     match fs::read_to_string(path) {
         Ok(text) => {
-            toml::from_str(&text).map_err(|_| io::Error::other("Invalid interface preferences"))
+            text.parse::<toml::Table>()
+                .and_then(|mut table| {
+                    // Older builds persisted when to display findings.
+                    table.remove("reveal");
+                    table.try_into()
+                })
+                .map_err(|_| io::Error::other("Invalid interface preferences"))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Preferences::default()),
         Err(e) => Err(e),

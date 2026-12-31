@@ -597,7 +597,7 @@ fn inbox(
         } else {
             controls
                 .findings
-                .overview(workspace, c, controls.prefs.reveal)
+                .overview(workspace, c)
                 .map_or_else(String::new, |o| o.indicator())
         };
         if c.pinned {
@@ -1177,11 +1177,7 @@ fn review(
     let mut hints = Vec::new();
     let findings = c
         .findings
-        .visible(
-            c.storage.as_deref().unwrap_or("default"),
-            change,
-            c.prefs.reveal,
-        )
+        .visible(c.storage.as_deref().unwrap_or("default"), change)
         .filter(|_| c.explorer.preview.is_none() && lines.height > 2)
         .map_or(&[][..], |report| report.findings.as_slice());
     let mut cursor = 0;
@@ -1751,7 +1747,6 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             controls.findings.overview(
                 controls.storage.as_deref().unwrap_or("default"),
                 &app.changes[i],
-                controls.prefs.reveal,
             )
         });
     let selecting = app.state.review.is_none() && !controls.findings.marks.is_empty();
@@ -2316,7 +2311,7 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
         };
         let change = &app.changes[i];
         let workspace = c.storage.as_deref().unwrap_or("default");
-        let overview = p.overview(workspace, change, c.prefs.reveal);
+        let overview = p.overview(workspace, change);
         if p.overview {
             use rednib_core::findings::Status;
             let field = |name: &str, value: String| {
@@ -2345,11 +2340,7 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                 lines.push(field("Omitted", o.omitted.to_string()));
                 lines.push(Line::default());
                 lines.push("Findings".bold().into());
-                if let Some(n) = o.findings {
-                    lines.push(field("Unassessed", n.to_string()));
-                } else {
-                    lines.push("Findings hidden".dim().into());
-                }
+                lines.push(field("Unassessed", o.findings.to_string()));
             } else {
                 lines.push("No run for this comparison".into());
             }
@@ -2366,14 +2357,8 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                 || "No run for this comparison".into(),
                 |o| o.indicator(),
             )));
-            lines.push(Line::from(vec![
-                Span::raw("[v]").fg(ACCENT),
-                Span::raw(format!(" Reveal: {:?}   ", c.prefs.reveal)),
-                Span::raw("[r]").fg(ACCENT),
-                Span::raw(" Reveal now"),
-            ]));
             lines.push(Line::default());
-            if let Some(report) = p.visible(workspace, change, c.prefs.reveal) {
+            if let Some(report) = p.visible(workspace, change) {
                 if p.details {
                     lines.push("Reported coverage".bold().into());
                     lines.extend(report.covered.iter().map(|s| Line::from(safe(s))));

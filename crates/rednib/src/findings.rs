@@ -6,7 +6,7 @@ use rednib_core::{
     context::Approval,
     findings::{Report, Status},
 };
-use rednib_infra::{Demo, settings::Reveal};
+use rednib_infra::Demo;
 use std::{
     collections::{BTreeSet, VecDeque},
     sync::mpsc::{Receiver, TryRecvError},
@@ -49,7 +49,6 @@ struct Run {
     id: u64,
     report: Report,
     updates: Receiver<Report>,
-    revealed: bool,
     omitted: usize,
 }
 impl Panel {
@@ -87,7 +86,6 @@ impl Panel {
             omitted: c.files.len().saturating_sub(a.patch_paths().count()),
             report: Report::new(a.pins().clone()),
             updates: rednib_infra::managed::results::simulate(a),
-            revealed: false,
         });
     }
     pub fn show(&mut self) {
@@ -121,20 +119,14 @@ impl Panel {
                     .is_none_or(|d| d.pins == r.report.pins)
         })
     }
-    pub fn visible(&self, workspace: &str, c: &Change, reveal: Reveal) -> Option<&Report> {
-        let r = self.current(workspace, c)?;
-        (r.revealed
-            || reveal == Reveal::Live
-            || (reveal == Reveal::Completion && r.report.status != Status::Running))
-            .then_some(&r.report)
+    pub fn visible(&self, workspace: &str, c: &Change) -> Option<&Report> {
+        Some(&self.current(workspace, c)?.report)
     }
-    pub fn overview(&self, workspace: &str, c: &Change, reveal: Reveal) -> Option<Overview> {
+    pub fn overview(&self, workspace: &str, c: &Change) -> Option<Overview> {
         let r = self.current(workspace, c)?;
         Some(Overview {
             status: r.report.status,
-            findings: self
-                .visible(workspace, c, reveal)
-                .map(|report| report.findings.len()),
+            findings: r.report.findings.len(),
             covered: r.report.covered.len(),
             omitted: r.omitted,
             approved: c.files.len().saturating_sub(r.omitted),
@@ -143,7 +135,7 @@ impl Panel {
 }
 pub struct Overview {
     pub status: Status,
-    pub findings: Option<usize>,
+    pub findings: usize,
     pub covered: usize,
     pub approved: usize,
     pub omitted: usize,
@@ -153,10 +145,9 @@ impl Overview {
         match (self.status, self.findings) {
             (Status::Running, _) => "Reviewing…".into(),
             (Status::Incomplete, _) => "Incomplete".into(),
-            (_, None) => "Findings hidden".into(),
-            (_, Some(0)) => "Review complete".into(),
-            (_, Some(1)) => "1 finding".into(),
-            (_, Some(n)) => format!("{n} findings"),
+            (_, 0) => "Review complete".into(),
+            (_, 1) => "1 finding".into(),
+            (_, n) => format!("{n} findings"),
         }
     }
 }
@@ -254,7 +245,6 @@ impl Controls {
             && let Some(report) = self.findings.visible(
                 self.storage.as_deref().unwrap_or("default"),
                 &app.changes[i],
-                self.prefs.reveal,
             )
             && let Some((index, _)) = report
                 .findings
@@ -395,31 +385,12 @@ impl Controls {
                 self.notice.clear();
             }
             _ if p.launch.is_some() => (),
-            Char('v') => {
-                self.prefs.reveal = match self.prefs.reveal {
-                    Reveal::Live => Reveal::Completion,
-                    Reveal::Completion => Reveal::Manual,
-                    Reveal::Manual => Reveal::Live,
-                };
-                for run in &mut p.runs {
-                    run.revealed = false
-                }
-            }
-            Char('r') if p.current(workspace, c).is_some() => {
-                if let Some(run) = p
-                    .runs
-                    .iter_mut()
-                    .find(|r| r.workspace == workspace && r.id == c.id && r.project == c.project)
-                {
-                    run.revealed = true
-                }
-            }
             Tab => {
                 p.details = !p.details;
                 p.scroll = Reader::default()
             }
             Up | Down => {
-                if let Some(report) = p.visible(workspace, c, self.prefs.reveal) {
+                if let Some(report) = p.visible(workspace, c) {
                     let n = report.findings.len().max(1);
                     p.selected = (p.selected + if key == Down { 1 } else { n - 1 }) % n;
                     p.scroll = Reader::default();
@@ -431,7 +402,7 @@ impl Controls {
 }
 
 #[test]
-fn reveal_and_progress_are_scoped_to_the_review() {
+fn live_results_and_progress_are_scoped_to_the_review() {
     let app = App::load(&Demo);
     let change = &app.changes[0];
     let pins = Demo::pinned(change).unwrap().comparison.unwrap().pins;
@@ -444,41 +415,24 @@ fn reveal_and_progress_are_scoped_to_the_review() {
             id: change.id,
             report: Report::new(pins.clone()),
             updates,
-            revealed: false,
             omitted: 0,
         }],
         ..Default::default()
     };
-    assert!(panel.visible("two", change, Reveal::Live).is_none());
-    assert!(
-        panel
-            .visible("one", &app.changes[1], Reveal::Live)
-            .is_none()
-    );
-    assert!(panel.visible("one", change, Reveal::Live).is_some());
-    assert!(panel.visible("one", change, Reveal::Completion).is_none());
+    assert!(panel.visible("two", change).is_none());
+    assert!(panel.visible("one", &app.changes[1]).is_none());
+    assert!(panel.visible("one", change).is_some());
     let mut done = Report::new(pins);
     done.status = Status::Empty;
     tx.send(done).unwrap();
     assert!(panel.poll());
-    assert!(panel.visible("one", change, Reveal::Completion).is_some());
-    assert!(panel.visible("one", change, Reveal::Manual).is_none());
-    let hidden = panel.overview("one", change, Reveal::Manual).unwrap();
-    assert_eq!(hidden.findings, None);
-    assert_eq!(hidden.indicator(), "Findings hidden");
     assert_eq!(
-        panel
-            .overview("one", change, Reveal::Live)
-            .unwrap()
-            .indicator(),
+        panel.overview("one", change).unwrap().indicator(),
         "Review complete"
     );
     panel.runs[0].report.status = Status::Incomplete;
     assert_eq!(
-        panel
-            .overview("one", change, Reveal::Manual)
-            .unwrap()
-            .indicator(),
+        panel.overview("one", change).unwrap().indicator(),
         "Incomplete"
     );
 }

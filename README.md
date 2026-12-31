@@ -95,19 +95,16 @@ on a PR to read its results while the others continue.
 Keep browsing or editing while it runs. In an open PR, click the header’s review indicator
 or choose **Ctrl+P → Review overview** to see patch coverage, omissions and
 unassessed findings. Enter opens findings, and Esc returns to the overview.
-Manual reveal keeps counts hidden until you reveal the results.
 
-Findings appear beneath the affected
-lines. Press **Enter** on a flagged line or click the summary to inspect
+Findings appear beneath the affected lines as they arrive.
+Press **Enter** on a flagged line or click the summary to inspect
 the inline **Findings** tab. Left/Right switches between drafts, notes,
 instructions and findings. Up/Down cycles through items in a tab.
 Esc returns to the same line. In the diff, **O**
 opens the nearest finding in the current file. **Ctrl+P → Review findings**
 also opens the results.
 Up/Down moves between findings, Tab shows coverage, F3 changes size and
-Esc returns to the diff. Press `v` to cycle between live, completion and
-manual reveal. Press `r` to reveal the current run. RedNib remembers the
-reveal preference. Demo results last until another run for that PR or exit.
+Esc returns to the diff. Demo results last until another run for that PR or exit.
 
 ### Write a local review
 
@@ -142,7 +139,7 @@ A gutter dot (`*` with icons off) marks annotated lines. Red indicates a review 
 | One line per type | One preview for each type with a single item, a count for each type with several. |
 | One line per item | The first nonblank line of each item in italics. |
 
-Click a count to open that tab or a preview to open the item. Hidden findings stay hidden in all four modes.
+Click a count to open that tab or a preview to open the item.
 
 Ctrl+P searches the actions available in the editor or annotation groups. Esc dismisses the palette without changing your text. `:edit N` resumes any unfinished edit of that item. Save or cancel it before converting or relocating the item.
 

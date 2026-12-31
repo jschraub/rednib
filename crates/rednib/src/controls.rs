@@ -139,7 +139,7 @@ impl Binding {
             StartAgent => {
                 "Confirm a simulated run in demo mode. Live assistance requires verified isolation and billing."
             }
-            Findings => "Inspect progress, evidence and coverage. Choose when to reveal findings.",
+            Findings => "Inspect findings as they arrive, including evidence and coverage.",
             Overview => "See agent activity, patch coverage, omissions and outstanding findings.",
             Setup => "Preview criteria and edit the private brief without starting an agent.",
             Review(Action::Open) => "Open the selected item.",
@@ -623,7 +623,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         (
             Findings,
             "Review findings",
-            "agent progress results coverage reveal",
+            "agent progress results coverage",
             "O",
         ),
         (Overview,"Review overview","agent progress coverage omitted statistics status",""),
