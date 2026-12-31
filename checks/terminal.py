@@ -744,7 +744,8 @@ def annotations(binary, home):
     with session([binary, "resume", "1"], home) as (fd, _, data):
         headers[fd] = bytearray(data)
         assert "✓".encode() in data and b"unfinished" in data
-        assert b"unfinished-sentinel" in command(fd, b"draft 1")
+        command(fd, b"draft 1")
+        assert any("unfinished-sentinel" in header(headers[fd], target=y) for y in range(4, 36))
         step(fd, b"!")
         with session([binary, "resume", "1"], home) as (second, _, info):
             assert "Local 1" in header(info,target=1), header(info,target=1)

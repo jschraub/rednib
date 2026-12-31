@@ -84,7 +84,7 @@ pub(super) fn summaries(
         };
         let mut spans = vec![Span::raw("  ")];
         if i == 0 {
-            spans.push(Span::raw("[Enter] ").bold().fg(ACCENT));
+            spans.push(Span::raw("[Enter] ").fg(ACCENT));
         } else {
             spans.push(Span::raw("        "));
         }
