@@ -266,8 +266,8 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
             "search cached",
             "F Ctrl+Shift+F",
         ),
-        (Next, "Next match", "search", "n"),
-        (Previous, "Previous match", "search", "N"),
+        (Next, "Next match", "search", "F3"),
+        (Previous, "Previous match", "search", "Shift+F3"),
         (Split, "Split diff", "unified before after", "D"),
         (Fold, "Fold or reveal", "hunk collapse expand", "Z"),
         (
@@ -383,7 +383,7 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
             "",
         ),
         (Explore("comment"), "Draft comment", "annotate", "c"),
-        (Explore("note"), "Private note", "annotate", "A"),
+        (Explore("note"), "Private note", "annotate", "n"),
         (Explore("instruction"), "Save instruction", "question", "I"),
         (
             Explore("review file"),
@@ -498,6 +498,8 @@ pub fn key_name(key: KeyEvent) -> Option<String> {
     }
     let mods = key.modifiers;
     match key.code {
+        KeyCode::F(3) if mods.is_empty() => Some("F3".into()),
+        KeyCode::F(3) if mods == KeyModifiers::SHIFT => Some("Shift+F3".into()),
         KeyCode::F(5) if mods.is_empty() => Some("F5".into()),
         KeyCode::Char(c) if mods == KeyModifiers::CONTROL => {
             Some(format!("Ctrl+{}", c.to_ascii_uppercase()))
@@ -1202,6 +1204,25 @@ mod tests {
     use rednib_infra::Demo;
     fn press(c: &mut Controls, app: &mut App, code: KeyCode) {
         assert!(c.key(app, KeyEvent::from(code)).is_continue());
+    }
+    #[test]
+    fn note_and_search_keys_are_independent() {
+        for preset in [settings::Preset::Standard, settings::Preset::Vim] {
+            let mut app = App::load(&Demo);
+            let mut c = Controls::default();
+            let mut settings = settings::Settings::default();
+            settings.keyboard.preset = preset;
+            c.configure(&settings).unwrap();
+            press(&mut c, &mut app, KeyCode::Enter);
+            for (code, mods, action) in [
+                (KeyCode::Char('n'), KeyModifiers::NONE, "note"),
+                (KeyCode::F(3), KeyModifiers::NONE, "next"),
+                (KeyCode::F(3), KeyModifiers::SHIFT, "previous"),
+            ] {
+                let _ = c.key(&mut app, KeyEvent::new(code, mods));
+                assert_eq!(c.submitted.take().as_deref(), Some(action));
+            }
+        }
     }
     #[test]
     fn scoped_sequences_counts_and_rejected_reload() {

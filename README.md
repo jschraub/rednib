@@ -31,7 +31,7 @@ Press Enter on a GitHub pull request. Press `i` for the description, coverage an
 | Explore | `:tree before` or `:tree after`, then Enter on a path. `:link` shows the selected source URL. |
 | Reduce clutter | `Z` folds or reveals a hunk. Try `:fold unchanged`, `:fold function`, `:reveal all`. `:inspect` parses a collapsed patch. |
 | Adjust display | `[` and `]` scroll horizontally. `:wrap`, `:continuous`, `:words`, `:renames`, `:whitespace`, `:trailing` and `:blank` toggle options. `:remember` saves them. |
-| Search | Ctrl+F starts in the file. Tab cycles file, change and repository scopes. Enter runs the search. `n` and `N` move through loaded matches. Esc returns. |
+| Search | Ctrl+F starts in the file. Tab cycles file, change and repository scopes. Enter runs the search. F3 moves to the next match, Shift+F3 to the previous one. Esc returns. |
 
 `:find line:42`, `:change symbol:parse` and `:change path:src/` search loaded lines. `:search TEXT` searches the cached head or retained offline head files. Results are partial and capped at 10,000 lines. Open `:full` from a result to see its surroundings.
 
@@ -42,7 +42,7 @@ Open a comparison and press `c` on a line or range. The editor opens just below 
 | Task | Controls |
 | --- | --- |
 | Record progress | `R` marks a file. `:review hunk`, `:review next` and `:undo mark` adjust coverage. |
-| Write | `c` or Alt-click for a public draft, `A` for a private note, `I` for a saved instruction. `:comment change` writes a summary. Tab changes destination. |
+| Write | `c` or Alt-click for a public draft, `n` for a private note, `I` for a saved instruction. `:comment change` writes a summary. Tab changes destination. |
 | Discuss | Open **GitHub discussions**, choose **Reply to thread** and enter its number. Inspect **Pending GitHub review** before choosing **Import pending draft** to keep an excluded copy. |
 | Preview | Press `P` inside a diff or select **Submit review**. Use **Edit summary**, **Exclude item** or **Include item**. Choose **Approve**, **Comment only** or **Request changes**. Approval requires acknowledging any concerns you marked as blocking. |
 | Publish | **F8 sends the displayed GitHub action.** Esc stops future requests. **Publication receipts** shows outcomes. Reopen the connected review to verify an interrupted submission. |

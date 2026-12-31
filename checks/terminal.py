@@ -444,7 +444,7 @@ def split_annotations(binary, home):
         step(fd, b"\r")
         step(fd, b"D")
         divider = header(headers[fd], 140, 3).rindex("│")
-        for key, label, right in [(b"c", "1 review draft", True), (b"A", "1 private note", False)]:
+        for key, label, right in [(b"c", "1 review draft", True), (b"n", "1 private note", False)]:
             step(fd, key)
             paste(fd, b"local text")
             step(fd, b"\x13")
@@ -506,7 +506,7 @@ def inline_groups(binary, home):
             return header(headers[fd], 140, y)
         def click(y, label):
             step(fd, f"\x1b[<0;{line(y).index(label)+1};{y}M".encode())
-        for key, text in [(b"c", b"public"), (b"A", b"first"), (b"A", b"second")]:
+        for key, text in [(b"c", b"public"), (b"n", b"first"), (b"n", b"second")]:
             step(fd, key)
             paste(fd, text)
             step(fd, b"\x13")
@@ -640,7 +640,7 @@ def annotations(binary, home):
         del headers[fd]
         assert b"qwerty" in step(fd, b"\r")
         step(fd, b"\x1b")
-        step(fd, b"A")
+        assert b"Private note" in step(fd, b"n")
         step(fd, b"\x1b[200~private-sentinel\x1b[201~")
         step(fd, b"\x13")
         step(fd, b"R")
