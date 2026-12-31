@@ -418,6 +418,7 @@ fn reader(
 
 #[derive(Clone, Copy)]
 struct Gutter {
+    signs: bool,
     digits: usize,
     side: Option<rednib_core::source::Side>,
 }
@@ -425,23 +426,27 @@ impl Gutter {
     fn width(self) -> u16 {
         // Pointer, one or two number columns, change marker and spaces.
         let columns = if self.side.is_some() { 1 } else { 2 };
-        (3 + columns * (self.digits + 1)) as u16
+        (1 + columns * (self.digits + 1)) as u16 + if self.signs { 2 } else { 0 }
     }
     fn label(self, line: &rednib_core::source::SourceLine, continuation: u16) -> String {
         if continuation > 0 {
             return format!("{:>width$}", ": ", width = usize::from(self.width()));
         }
         let digits = self.digits;
-        let marker = line.marker();
         let number = |v: Option<usize>| v.map(|n| n.to_string()).unwrap_or_default();
-        match self.side {
-            Some(side) => format!(" {:>digits$} {marker} ", number(line.number(side))),
+        let mut label = match self.side {
+            Some(side) => format!(" {:>digits$} ", number(line.number(side))),
             None => format!(
-                " {:>digits$} {:>digits$} {marker} ",
+                " {:>digits$} {:>digits$} ",
                 number(line.before),
                 number(line.after)
             ),
+        };
+        if self.signs {
+            label.push(line.marker());
+            label.push(' ');
         }
+        label
     }
 }
 
@@ -870,6 +875,7 @@ fn review(
     }
     let digits = before.max(after).unwrap_or(1).max(1).ilog10() as usize + 1;
     let gutter = |side| Gutter {
+        signs: c.prefs.diff_signs || c.plain || matches!(c.prefs.theme, Theme::Mono | Theme::Ascii),
         digits,
         side: match (before, after) {
             _ if view.split => Some(side),
@@ -2615,6 +2621,7 @@ mod tests {
         let file = rednib_core::Diff::parse("lib.rs".into(), "@@ -12345 +23456 @@\n same");
         for (side, expected) in [(Side::Before, " 12345   "), (Side::After, " 23456   ")] {
             let gutter = Gutter {
+                signs: true,
                 side: Some(side),
                 digits: 5,
             };
@@ -2622,6 +2629,43 @@ mod tests {
             assert_eq!(gutter.label(&file.lines[0], 1), "       : ");
             assert_eq!(usize::from(gutter.width()), expected.len());
         }
+    }
+    #[test]
+    fn hiding_diff_signs_reclaims_space_and_keeps_line_colors() {
+        let mut app = App::load(&Demo);
+        app.changes[0].files[0] =
+            rednib_core::Diff::parse("src/editor.rs".into(), "@@ -1,2 +1,2 @@\n same\n-old\n+new");
+        let _ = app.dispatch(Action::Open);
+        let mut c = Controls::default();
+        let _ = c.invoke(&mut app, Command::DiffSigns);
+        let mut term = Terminal::new(TestBackend::new(140, 24)).unwrap();
+        for split in [false, true] {
+            app.state.review.as_mut().unwrap().split = split;
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let buf = term.backend().buffer();
+            let text = |x: u16, y: u16, len: u16| {
+                (x..x + len)
+                    .map(|i| buf[(i, y)].symbol())
+                    .collect::<String>()
+            };
+            assert_eq!(buf[(26, 4)].fg, Color::Red);
+            if split {
+                assert_eq!(text(25, 4, 6), " 2 old");
+                assert_eq!(text(83, 4, 6), " 2 new");
+                assert_eq!(buf[(84, 4)].fg, Color::Green);
+            } else {
+                assert_eq!(text(25, 4, 8), " 2   old");
+                assert_eq!(text(25, 5, 8), "   2 new");
+                assert_eq!(buf[(28, 5)].fg, Color::Green);
+            }
+        }
+        c.plain = true;
+        term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+            .unwrap();
+        let buf = term.backend().buffer();
+        assert_eq!(buf[(28, 4)].symbol(), "-");
+        assert_eq!(buf[(86, 4)].symbol(), "+");
     }
     #[test]
     fn selected_gutter_keeps_change_colors_beside_the_pointer() {
