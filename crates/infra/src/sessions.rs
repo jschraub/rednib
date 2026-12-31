@@ -1,0 +1,130 @@
+use rednib_core::{
+    Change, Review,
+    session::{Session, Work},
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::{
+    io::{self, Error},
+    os::unix::fs::DirBuilderExt,
+    path::Path,
+    time::Duration,
+};
+pub struct Journal {
+    db: Connection,
+}
+fn encode<T: serde::Serialize>(v: &T) -> io::Result<String> {
+    Ok(serde_json::to_string(v)?)
+}
+impl Journal {
+    pub fn open(dir: &Path) -> io::Result<Self> {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let db = Connection::open(dir.join("reviews.sqlite")).map_err(Error::other)?;
+        db.busy_timeout(Duration::from_millis(40))
+            .map_err(Error::other)?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+    CREATE TABLE IF NOT EXISTS reviews(id INTEGER PRIMARY KEY AUTOINCREMENT, reviewer TEXT NOT NULL, repo TEXT NOT NULL, proposal TEXT NOT NULL, source TEXT NOT NULL, work TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'open', updated INTEGER NOT NULL DEFAULT(unixepoch()));
+    CREATE UNIQUE INDEX IF NOT EXISTS unfinished ON reviews(reviewer,repo,proposal) WHERE state IN ('open','paused');").map_err(Error::other)?;
+        Ok(Self { db })
+    }
+    pub fn list(&self) -> io::Result<Vec<(i64, String)>> {
+        let mut query=self.db.prepare("SELECT id, reviewer || ' ' || repo || ' #' || json_extract(source,'$.number') || ' ' || state FROM reviews ORDER BY updated DESC,id DESC").map_err(Error::other)?;
+        query
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(Error::other)?
+            .collect::<Result<_, _>>()
+            .map_err(Error::other)
+    }
+    pub fn load(&self, id: i64) -> io::Result<Session> {
+        let (version, source, work): (i64, String, String) = self
+            .db
+            .query_row(
+                "SELECT version,source,work FROM reviews WHERE id=?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(Error::other)?;
+        Ok(Session {
+            id,
+            version,
+            source: serde_json::from_str(&source)?,
+            work: serde_json::from_str(&work)?,
+        })
+    }
+    pub fn start(&mut self, reviewer: &str, source: &Change, view: &Review) -> io::Result<Session> {
+        if source.tree_revision.is_some() || source.files.is_empty() || source.number.is_none() {
+            return Err(Error::other("Start from the pinned comparison"));
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(Error::other)?;
+        let key = params![reviewer, source.project, source.id.to_string()];
+        let existing=tx.query_row("SELECT id FROM reviews WHERE reviewer=? AND repo=? AND proposal=? AND state IN ('open','paused')",key,|r|r.get(0)).optional().map_err(Error::other)?;
+        let id = if let Some(id) = existing {
+            id
+        } else {
+            let work = Work { view: view.clone() };
+            tx.execute(
+                "INSERT INTO reviews(reviewer,repo,proposal,source,work) VALUES(?,?,?,?,?)",
+                params![
+                    reviewer,
+                    source.project,
+                    source.id.to_string(),
+                    encode(source)?,
+                    encode(&work)?
+                ],
+            )
+            .map_err(Error::other)?;
+            tx.last_insert_rowid()
+        };
+        tx.commit().map_err(Error::other)?;
+        self.load(id)
+    }
+    pub fn save(&mut self, s: &mut Session) -> io::Result<()> {
+        let n=self.db.execute("UPDATE reviews SET work=?,version=version+1,updated=unixepoch() WHERE id=? AND version=?",params![encode(&s.work)?,s.id,s.version]).map_err(Error::other)?;
+        if n != 1 {
+            return Err(Error::other("Review changed in another terminal"));
+        }
+        s.version += 1;
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> Change {
+        Change {
+            id: 9,
+            number: Some(42),
+            project: "org/ui".into(),
+            files: vec![rednib_core::Diff::parse(
+                "file".into(),
+                "@@ -1 +1 @@\n-old\n+new",
+            )],
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn identities_and_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Journal::open(home.path()).unwrap();
+        assert!(db.list().unwrap().is_empty());
+        let mut s = db.start("a", &fixture(), &Review::default()).unwrap();
+        s.work.view.line = 1;
+        db.save(&mut s).unwrap();
+        drop(db);
+        let mut db = Journal::open(home.path()).unwrap();
+        assert_eq!(
+            db.start("a", &fixture(), &Review::default()).unwrap().work,
+            s.work
+        );
+        assert_ne!(
+            db.start("b", &fixture(), &Review::default()).unwrap().id,
+            s.id
+        );
+        assert_eq!(db.list().unwrap().len(), 2);
+    }
+}

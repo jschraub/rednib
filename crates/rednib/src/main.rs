@@ -7,6 +7,7 @@ use crossterm::{
 mod cli;
 mod explore;
 mod live;
+mod local;
 mod mouse;
 mod ui;
 use ratatui::{Terminal, backend::CrosstermBackend};
@@ -109,8 +110,19 @@ fn run(
         }
         controls.plain = std::env::var_os("NO_COLOR").is_some();
         controls.reload();
-        let offline = options.args.first().is_some_and(|a| a == "offline");
-        let mut live = if offline {
+        let resume = options.args.first().is_some_and(|a| a == "resume");
+        let offline = resume || options.args.first().is_some_and(|a| a == "offline");
+        let mut live = if resume {
+            controls.resume(
+                &mut app,
+                options
+                    .args
+                    .get(1)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or(io::Error::other("Use resume ID"))?,
+            )?;
+            None
+        } else if offline {
             explore::reopen(&options.args, &mut app, &mut controls)?;
             None
         } else {
@@ -147,8 +159,7 @@ fn run(
                     controls.notice = "Saved diff preferences".into();
                 } else if !controls.diff.toggle(&action) {
                     controls.notice = controls
-                        .explorer
-                        .action(&mut app.changes[index], v, &action)
+                        .local_action(&mut app.changes[index], v, &action)
                         .unwrap_or_else(|e| e);
                 }
             }
@@ -176,6 +187,9 @@ fn run(
                 live.poll(&mut app, &mut controls);
             }
             if app.state.review.is_none() {
+                if !resume {
+                    controls.local = Default::default();
+                }
                 if offline {
                     let access = controls.explorer.access.take();
                     controls.explorer = Default::default();

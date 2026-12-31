@@ -1,5 +1,5 @@
 use crate::{Diff, Review};
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Fold {
     pub file: usize,
     pub start: usize,
