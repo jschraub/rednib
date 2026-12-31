@@ -120,8 +120,106 @@ impl Github {
         }
         Ok(Self { account, transport })
     }
-    pub fn connected(&self) -> bool {
-        !self.transport.token.is_empty()
+    fn pages<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<Vec<T>, Failure> {
+        let mut rows = vec![];
+        let sep = if path.contains('?') { '&' } else { '?' };
+        for page in 1..=1000 {
+            let response = self
+                .transport
+                .get(&format!("{path}{sep}per_page=100&page={page}"))?;
+            let next = response
+                .headers()
+                .get("link")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|s| s.contains("rel=\"next\""));
+            rows.extend(response.json::<Vec<T>>().map_err(|_| Failure::Invalid)?);
+            if !next {
+                return Ok(rows);
+            }
+        }
+        Err(Failure::Invalid)
+    }
+    pub fn repositories(&self) -> Result<Vec<Repo>, Failure> {
+        self.pages("/user/repos?sort=full_name")
+    }
+    pub fn pulls(&self, repo: &str) -> Result<Vec<Pull>, Failure> {
+        if !repository(repo) {
+            return Err(Failure::Invalid);
+        }
+        self.pages::<Remote>(&format!("/repos/{repo}/pulls?state=open"))?
+            .into_iter()
+            .map(|row| row.convert(&self.account.login))
+            .collect()
+    }
+}
+
+use rednib_core::inbox::Pull;
+pub fn repository(value: &str) -> bool {
+    value
+        .split_once('/')
+        .is_some_and(|(a, b)| name(a) && name(b))
+}
+#[derive(Deserialize, Clone, Debug, serde::Serialize)]
+pub struct Repo {
+    pub id: u64,
+    pub full_name: String,
+}
+#[derive(Deserialize)]
+struct Person {
+    login: String,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+#[derive(Deserialize)]
+struct Ref {
+    sha: String,
+    #[serde(rename = "ref")]
+    branch: String,
+    repo: Option<Repo>,
+}
+#[derive(Deserialize)]
+struct Label {
+    name: String,
+}
+#[derive(Deserialize)]
+struct Remote {
+    id: u64,
+    number: u64,
+    title: String,
+    body: Option<String>,
+    user: Person,
+    draft: bool,
+    created_at: String,
+    updated_at: String,
+    head: Ref,
+    base: Ref,
+    labels: Vec<Label>,
+    requested_reviewers: Vec<Person>,
+    assignees: Vec<Person>,
+}
+impl Remote {
+    fn convert(self, login: &str) -> Result<Pull, Failure> {
+        let repo = self.base.repo.ok_or(Failure::Invalid)?;
+        let me = |u: &Person| u.login.eq_ignore_ascii_case(login);
+        Ok(Pull {
+            id: self.id,
+            number: self.number,
+            repo: repo.full_name,
+            repo_id: repo.id,
+            title: self.title,
+            body: self.body.unwrap_or_default(),
+            author: self.user.login,
+            bot: self.user.kind.as_deref() == Some("Bot"),
+            draft: self.draft,
+            created: self.created_at,
+            updated: self.updated_at,
+            revision: self.head.sha,
+            source: self.head.branch,
+            target: self.base.branch,
+            labels: self.labels.into_iter().map(|l| l.name).collect(),
+            direct: self.requested_reviewers.iter().any(me),
+            assigned: self.assignees.iter().any(me),
+        })
     }
 }
 
@@ -160,6 +258,17 @@ mod tests {
         Github::verify(login, gh, &url)
     }
     const WHO: &str = r#"{"id":7,"login":"sam"}"#;
+    #[test]
+    fn reads_repository_metadata_and_rejects_invalid_paths() {
+        let api = fake(
+            "sam",
+            vec![WHO, r#"[{"id":9,"full_name":"sam/editor"}]"#, "[]"],
+        )
+        .unwrap();
+        let repo = api.repositories().unwrap().remove(0);
+        assert!(api.pulls(&repo.full_name).unwrap().is_empty());
+        assert_eq!(api.pulls("sam/../user"), Err(Failure::Invalid));
+    }
     #[test]
     fn verifies_before_exposing_client() {
         assert_eq!(fake("SAM", vec![WHO]).unwrap().account.id, 7);

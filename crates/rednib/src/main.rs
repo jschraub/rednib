@@ -88,7 +88,8 @@ fn run(
     let mut captured = false;
     loop {
         if let Some(live) = &mut live {
-            live.poll(&mut controls);
+            live.after_input(&mut app, &mut controls);
+            live.poll(&mut app, &mut controls);
         }
         controls.prefs.preview_hidden = app.state.preview_hidden;
         if saved != controls.prefs
@@ -113,7 +114,10 @@ fn run(
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            if live.as_mut().is_some_and(|l| l.poll(&mut controls)) {
+            if live
+                .as_mut()
+                .is_some_and(|l| l.poll(&mut app, &mut controls))
+            {
                 break;
             }
         }
@@ -137,6 +141,12 @@ fn run(
                 }
             }
             Event::Key(key) if key.kind != KeyEventKind::Release => {
+                if controls.dialog.is_none()
+                    && let Some(l) = &mut live
+                    && key.code == event::KeyCode::Esc
+                {
+                    l.cancel(&mut controls);
+                }
                 if controls.dialog.is_none()
                     && let Some(l) = &mut live
                     && key.code == event::KeyCode::Char('r')

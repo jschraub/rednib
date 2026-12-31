@@ -122,7 +122,11 @@ fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, c: &Controls
             frame,
             list,
             y,
-            &format!("#{}  {}", c.id, c.title),
+            &if c.files.is_empty() {
+                c.title.clone()
+            } else {
+                format!("#{}  {}", c.id, c.title)
+            },
             index == first + y,
         );
     }
@@ -175,7 +179,21 @@ fn review(
         }
     }
     let Some(file) = files.get(view.open) else {
-        frame.render_widget("No changed files", area);
+        if change.files.is_empty() && !change.excerpt.is_empty() {
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "{}\n{}\n{}\n\n{}\n\nDiff unavailable in this milestone",
+                    safe(&change.title),
+                    safe(&change.status),
+                    safe(&change.excerpt),
+                    safe(&change.description)
+                ))
+                .wrap(Wrap { trim: false }),
+                area,
+            );
+        } else {
+            frame.render_widget("No changed files", area);
+        }
         return area;
     };
     if code.is_empty() {
