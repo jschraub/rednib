@@ -1,4 +1,5 @@
 pub mod comparison;
+pub mod presentation;
 pub mod source;
 pub mod tree;
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -29,6 +30,7 @@ pub enum Pane {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Review {
     pub split: bool,
+    pub options: presentation::Options,
     pub returning: Option<source::Return>,
     pub origin: Option<usize>,
     pub visual: bool,
@@ -85,10 +87,25 @@ impl Review {
                                     let next = step(index, f.lines.len(), action);
                                     if next == index {
                                         self.clear_range();
+                                        if self.options.continuous {
+                                            let other = step(self.open, files.len(), action);
+                                            if other != self.open {
+                                                self.highlighted = other;
+                                                self.navigate(change, Action::Left);
+                                                self.focus = Pane::Files;
+                                                self.navigate(change, Action::Open);
+                                                self.line = if action == Action::Up {
+                                                    files[other].lines.len().saturating_sub(1)
+                                                } else {
+                                                    0
+                                                };
+                                            }
+                                        }
                                         break;
                                     }
-                                    if !self.split
-                                        || f.lines[next].number(line.side(self.side)).is_some()
+                                    if !self.options.hidden(f, next)
+                                        && (!self.split
+                                            || f.lines[next].number(line.side(self.side)).is_some())
                                     {
                                         self.select(f, next, false);
                                         break;

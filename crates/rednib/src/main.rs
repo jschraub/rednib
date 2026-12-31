@@ -118,6 +118,7 @@ fn run(
             path = None;
         }
         app.state.preview_hidden = controls.prefs.preview_hidden;
+        controls.diff = controls.prefs.diff;
         let mut saved = controls.prefs;
         terminal::enable_raw_mode()?;
         let _screen = Screen;
@@ -134,11 +135,16 @@ fn run(
                 && let Some(v) = &mut app.state.review
                 && let Some(action) = controls.submitted.take()
             {
-                controls.notice = v
-                    .tree_action(&app.changes[index], &action)
-                    .err()
-                    .unwrap_or_default()
-                    .into();
+                if action == "remember" {
+                    controls.prefs.diff = controls.diff;
+                    controls.notice = "Saved diff preferences".into();
+                } else if !controls.diff.toggle(&action) {
+                    controls.notice = v
+                        .tree_action(&app.changes[index], &action)
+                        .err()
+                        .unwrap_or_default()
+                        .into();
+                }
             }
             if let Some(action) = controls.submitted.as_deref()
                 && let Some(login) = action.strip_prefix("connect ")
@@ -182,7 +188,8 @@ fn run(
             }
             let mut hits = mouse::Hits::default();
             if let Some(v) = &mut app.state.review {
-                v.split = controls.split && term.size()?.width >= 80;
+                v.options = controls.diff;
+                v.split = controls.diff.split && term.size()?.width >= 80;
             }
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
