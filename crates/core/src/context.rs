@@ -446,6 +446,9 @@ impl Preview {
 }
 
 impl Approval {
+    pub fn pins(&self) -> &Pins {
+        &self.pins
+    }
     pub fn patch(&self, path: &str) -> Option<&str> {
         self.patches.get(path).map(String::as_str)
     }

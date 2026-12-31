@@ -2,6 +2,7 @@ pub mod annotation;
 pub mod comparison;
 pub mod context;
 pub mod criteria;
+pub mod findings;
 pub mod fold;
 pub mod managed;
 pub mod presentation;

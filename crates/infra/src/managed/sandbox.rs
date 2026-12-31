@@ -6,6 +6,13 @@ use std::{
     process::{Command, Stdio},
 };
 
+pub struct Sent(Approval);
+impl Sent {
+    pub fn results(&self) -> super::results::Stream<'_> {
+        super::results::Stream::new(&self.0)
+    }
+}
+
 /// Consumes the single-use approval. Validation happens before the first byte
 /// is written. The caller must establish isolation before supplying the pipe.
 pub fn supply(
@@ -16,14 +23,15 @@ pub fn supply(
     evidence: &Evidence,
     skills: &std::path::Path,
     mut input: impl Write,
-) -> Result<(), Vec<&'static str>> {
+) -> Result<Sent, Vec<&'static str>> {
     let selected = approved.material(workspace, source).map_err(|e| vec![e])?;
     let instructions = super::preflight(review, evidence, skills)?;
     let payload = serde_json::json!({"instructions":instructions.text,"material":selected});
     serde_json::to_writer(&mut input, &payload).map_err(|_| vec!["Context transfer failed"])?;
     input
         .flush()
-        .map_err(|_| vec!["Context transfer interrupted"])
+        .map_err(|_| vec!["Context transfer interrupted"])?;
+    Ok(Sent(approved))
 }
 
 pub fn isolated_command() -> Command {
@@ -161,7 +169,7 @@ mod tests {
         output.read_line(&mut ready).unwrap();
         assert_eq!(ready.trim(), "isolated");
         evidence.isolation_verified = true;
-        supply(
+        let approved = supply(
             approved,
             "fixture",
             &source,
@@ -176,6 +184,14 @@ mod tests {
             .map(|s| serde_json::from_str::<serde_json::Value>(&s.unwrap()).unwrap())
             .collect::<Vec<_>>();
         assert!(child.wait().unwrap().success());
+        let mut stream = approved.results();
+        for event in &events {
+            stream.event(&event.to_string());
+        }
+        assert_eq!(
+            stream.finish(true).status,
+            rednib_core::findings::Status::Empty
+        );
         let texts = events
             .iter()
             .filter(|e| e["type"] == "text")

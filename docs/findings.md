@@ -66,6 +66,18 @@ Preserve conversation context for follow-ups. Default second opinions to indepen
 
 ## Present evidence
 
+RedNib validates each OpenCode `text` part independently. A complete response
+contains `findings` and can include `covered` paths and `limitations`. Coverage
+is agent-reported. An omitted path is not evidence that it was reviewed.
+
+Each finding needs an approved patch path, `Before` or `After` side, positive
+inclusive `first` and `last` lines, severity, confidence, category, message,
+evidence, remedy and a list of limitations. Every line must exist on that
+side of the approved patch. Invalid entries remain readable as fragments.
+They cannot become actionable findings. Retries start a new response and
+retain previous evidence. Only a valid empty response followed by successful
+completion can report an empty review.
+
 By default report concerns introduced or worsened by the change, assumptions it invalidates and necessary changes it omits. Explain the triggering conditions, practical consequence, supporting references and possible remedy. Label speculation. Record:
 
 - Severity: Critical, High, Medium, Low or Informational.
