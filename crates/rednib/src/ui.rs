@@ -53,7 +53,14 @@ fn row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool) {
     marked_row(frame, area, y, text, active, "");
 }
 
-fn marked_row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool, marker: &str) {
+fn marked_row<'a>(
+    frame: &mut Frame,
+    area: Rect,
+    y: usize,
+    text: &str,
+    active: bool,
+    marker: impl Into<Span<'a>>,
+) {
     if y >= usize::from(area.height) {
         return;
     }
@@ -64,7 +71,8 @@ fn marked_row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool,
         Style::new()
     };
     frame.buffer_mut().set_style(target, style);
-    let width = Span::raw(marker).width() as u16;
+    let mut marker = marker.into();
+    let width = marker.width() as u16;
     let end = target.right().saturating_sub(1);
     let mut content = Rect {
         width: target.width.saturating_sub(1),
@@ -72,6 +80,9 @@ fn marked_row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool,
     };
     if width > 0 && content.width >= width + 3 {
         content.width -= width + 1;
+        if active && marker.style.fg.is_some() {
+            marker = marker.bg(Color::Rgb(66, 66, 66));
+        }
         frame.render_widget(marker, Rect::new(end - width, target.y, width, 1));
     }
     frame.render_widget(Paragraph::new(format!("  {}", safe(text))), content);
@@ -695,27 +706,32 @@ fn review(
         hits.add(tree, Target::List(Some(Pane::Files), first));
         for (pos, &i) in rows.iter().enumerate().skip(first).take(tree.height.into()) {
             let progress = if c.explorer.preview.is_some() {
-                c.explorer
-                    .prior_progress
-                    .as_ref()
-                    .map_or("", |p| p.label(&change.files[i]))
+                c.explorer.prior_progress.as_ref()
             } else {
                 c.local
                     .active
                     .as_ref()
                     .filter(|_| change.tree_revision.is_none())
-                    .map_or("", |s| s.work.progress.label(&change.files[i]))
+                    .map(|s| &s.work.progress)
             };
-            let progress = progress.trim_end();
+            use rednib_core::session::FileProgress::*;
+            let status = progress.map(|p| p.status(&files[i])).unwrap_or_default();
+            let marker = match (status, c.prefs.show_icons()) {
+                (Unreviewed, _) => Span::default(),
+                (Reviewed, true) => "✓".green().bold(),
+                (Partial, true) => "◐".yellow().bold(),
+                (Reviewed, false) => Span::raw("[x]"),
+                (Partial, false) => Span::raw("[-]"),
+            };
             let show_counts = patches
                 .and_then(|d| d.files.get(i))
                 .filter(|_| view.tree.collapsed_parent(&files[i].path).is_none());
             let reserved = if show_counts.is_some() {
                 field * 2 + 6
-            } else if progress.is_empty() {
+            } else if status == Unreviewed {
                 0
             } else {
-                4
+                marker.width() as u16 + 1
             };
             marked_row(
                 frame,
@@ -729,7 +745,7 @@ fn review(
                     c.prefs.theme == Theme::Ascii,
                 ),
                 !c.overlay() && view.focus == Pane::Files && i == view.highlighted,
-                progress,
+                marker,
             );
             if let Some(p) = show_counts {
                 let y = tree.y + (pos - first) as u16;
@@ -2870,8 +2886,40 @@ mod tests {
             |y, xs: std::ops::Range<u16>| xs.map(|x| buf[(x, y)].symbol()).collect::<String>();
         assert_eq!(field(2, 2..5), "R c");
         assert_eq!(field(3, 2..5), "M l");
-        assert_eq!(field(2, 50..63), "  +2   -1 [x]");
+        assert_eq!(field(2, 50..63), "  +2   -1   ✓");
+        assert_eq!(buf[(62, 2)].fg, Color::Green);
         assert_eq!(field(3, 50..63), "+123  -45    ");
+        c.local
+            .active
+            .as_mut()
+            .unwrap()
+            .work
+            .progress
+            .marks
+            .insert("lib.rs".into(), [99].into());
+        app.state.review.as_mut().unwrap().focus = Pane::Files;
+        c.focused_files = Some(64);
+        for (icons, theme, done, partial) in [
+            (true, Theme::Dark, "  ✓", "  ◐"),
+            (false, Theme::Dark, "[x]", "[-]"),
+            (true, Theme::Ascii, "[x]", "[-]"),
+        ] {
+            c.prefs.icons = icons;
+            c.prefs.theme = theme;
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let buf = term.backend().buffer();
+            for (y, expected) in [(2, done), (3, partial)] {
+                assert_eq!(
+                    (60..63).map(|x| buf[(x, y)].symbol()).collect::<String>(),
+                    expected
+                );
+            }
+            if c.prefs.show_icons() {
+                assert_eq!(buf[(62, 2)].fg, Color::Green);
+                assert_eq!(buf[(62, 3)].fg, Color::Yellow);
+            }
+        }
     }
     #[test]
     fn details_explain_incomplete_hosted_coverage() {

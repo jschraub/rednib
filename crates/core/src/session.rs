@@ -170,18 +170,25 @@ pub struct Progress {
     pub marks: Marks,
     undo: Option<Marks>,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FileProgress {
+    #[default]
+    Unreviewed,
+    Partial,
+    Reviewed,
+}
 impl Progress {
-    pub fn label(&self, file: &crate::Diff) -> &'static str {
+    pub fn status(&self, file: &crate::Diff) -> FileProgress {
         match self.marks.get(&file.path) {
-            None => "",
+            None => FileProgress::Unreviewed,
             Some(set)
                 if set.contains(&0)
                     || (!file.lines.is_empty()
                         && file.lines.iter().all(|l| set.contains(&l.hunk))) =>
             {
-                "[x] "
+                FileProgress::Reviewed
             }
-            Some(_) => "[-] ",
+            Some(_) => FileProgress::Partial,
         }
     }
     pub fn mark(
@@ -256,11 +263,11 @@ fn partial_and_undo() {
             .unwrap()
             .starts_with("2/3")
     );
-    assert_eq!(p.label(&c.files[0]), "[-] ");
+    assert_eq!(p.status(&c.files[0]), FileProgress::Partial);
     p.mark(&c, &mut v, "review file").unwrap();
-    assert_eq!(p.label(&c.files[0]), "[x] ");
+    assert_eq!(p.status(&c.files[0]), FileProgress::Reviewed);
     p.mark(&c, &mut v, "undo mark").unwrap();
-    assert_eq!(p.label(&c.files[0]), "[-] ");
+    assert_eq!(p.status(&c.files[0]), FileProgress::Partial);
 }
 #[derive(Clone, Debug)]
 pub struct Session {

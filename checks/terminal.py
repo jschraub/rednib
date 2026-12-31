@@ -656,7 +656,7 @@ def shared_review(binary, home):
                           for label in ("private from first","instruction from second")):
                 receive(fd, FRAME)
         step(a, b"R")
-        receive(b, b"[x]")
+        receive(b, "✓".encode())
         for fd, text in ((a,b"first revision"),(b,b"parallel revision")):
             command(fd,b"edit 1")
             step(fd,b"\x01")
@@ -743,7 +743,7 @@ def annotations(binary, home):
     assert run("storage", "purge", "--workspace", "default", "--dry-run").returncode == 0
     with session([binary, "resume", "1"], home) as (fd, _, data):
         headers[fd] = bytearray(data)
-        assert b"[x]" in data and b"unfinished" in data
+        assert "✓".encode() in data and b"unfinished" in data
         assert b"unfinished-sentinel" in command(fd, b"draft 1")
         step(fd, b"!")
         with session([binary, "resume", "1"], home) as (second, _, info):
