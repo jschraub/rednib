@@ -151,6 +151,9 @@ impl Controls {
             self.notice = format!("{} unfinished / :draft 1", s.work.unfinished.len())
         }
         self.workspace = format!("Local review {id}");
+        if s.work.records.iter().any(|r| r.needs_check()) {
+            self.notice = "Verification required / reopen from connected inbox / :receipts".into()
+        }
         if !db.writable(id) {
             self.notice = "Read-only / :takeover to edit".into()
         }

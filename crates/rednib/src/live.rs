@@ -998,6 +998,7 @@ impl Live {
                             active: Some(session),
                             ..Default::default()
                         };
+                        c.recover_publication(row);
                     }
                 }
                 Err(e) => c.notice = format!("Diff unavailable: {} / Back to retry", e.advice()),
