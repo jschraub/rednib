@@ -22,6 +22,8 @@ Connected launches fall back to Repositories when there is nothing to restore. E
 
 Type to filter by owner or repository. Use `/` to start with a shortcut character or in Vim mode. Esc restores your selection. Press **Space** to toggle the current group, including Pinned and Recently opened. Left collapses, Right expands. You can also click the heading or choose **Toggle repository group** in Commands. RedNib remembers each choice per workspace and account. Search includes collapsed groups without changing those choices.
 
+To remove an accidental visit, select the repository under **Recently opened** and choose **Ctrl+P → Remove from Recently opened**. It returns to its owner group until you open it again. Your startup choice and reviews stay unchanged.
+
 **Cached PRs** counts open pull requests at the last saved repository refresh. **Pushed** shows time since the last push reported by GitHub. Missing data and zero counts leave blank cells. Neither column makes additional requests.
 
 In the PR inbox, **✎** between the number and title marks a draft. With icons disabled, the column shows **D**.

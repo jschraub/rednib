@@ -187,6 +187,24 @@ impl Cache {
             )
             .optional()
     }
+    pub fn recent_repositories(&self) -> rusqlite::Result<Vec<u64>> {
+        self.local("recent-repositories")
+    }
+    pub fn set_recent(&mut self, id: u64, opened: bool) -> rusqlite::Result<()> {
+        // Serialize edits from concurrent terminals before reading the current order.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let mut recent = self.recent_repositories()?;
+        recent.retain(|v| *v != id);
+        if opened {
+            recent.insert(0, id);
+            recent.truncate(5);
+        }
+        self.save("recent-repositories", &recent)?;
+        tx.commit()
+    }
     pub fn local<T: serde::de::DeserializeOwned + Default>(
         &self,
         key: &str,
@@ -269,6 +287,23 @@ impl Drop for Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remove_one_recent_repository_across_restarts() {
+        let home = tempfile::tempdir().unwrap();
+        let open = |login| Cache::open(home.path(), login).unwrap();
+        let mut first = open("sam");
+        for id in 1..=6 {
+            first.set_recent(id, true).unwrap();
+        }
+        first.save("last-repository", &"org/ui").unwrap();
+        open("ren").set_recent(4, true).unwrap();
+        open("sam").set_recent(4, false).unwrap();
+        assert_eq!(first.recent_repositories().unwrap(), [6, 5, 3, 2]);
+        assert_eq!(open("ren").recent_repositories().unwrap(), [4]);
+        assert_eq!(first.local::<String>("last-repository").unwrap(), "org/ui");
+        first.set_recent(4, true).unwrap();
+        assert_eq!(open("sam").recent_repositories().unwrap(), [4, 6, 5, 3, 2]);
+    }
     #[test]
     fn identity_survives_without_snapshot() {
         let home = tempfile::tempdir().unwrap();
