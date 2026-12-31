@@ -222,6 +222,13 @@ pub fn bindings() -> Vec<Binding> {
             "threads replies",
             "",
         ),
+        (Explore("submit"), "Submit review", "preview publish", "P"),
+        (
+            Explore("mark all and submit"),
+            "Mark all reviewed and submit",
+            "preview",
+            "",
+        ),
         (Explore("comment"), "Draft comment", "annotate", "c"),
         (Explore("note"), "Private note", "annotate", "A"),
         (Explore("instruction"), "Save instruction", "question", "I"),

@@ -159,3 +159,167 @@ fn renamed_context_maps_to_right_and_deletions_stay_left() {
     item.original.source = "stale".into();
     assert!(Inline::map(&d, &item, true).is_err());
 }
+use crate::{
+    annotation::Destination,
+    discussion::{Discussion, Link},
+    reconcile::Placement,
+    session::Session,
+};
+use std::collections::BTreeSet;
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Selection {
+    pub excluded: BTreeSet<usize>,
+    pub fallback: BTreeSet<usize>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Operation {
+    Review {
+        summary: String,
+        comments: Vec<Inline>,
+    },
+    Reply {
+        thread: String,
+        body: String,
+    },
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Action {
+    pub items: Vec<usize>,
+    pub op: Operation,
+}
+impl Action {
+    pub fn describe(&self) -> String {
+        let mut out = format!("Items {:?}\n", self.items);
+        match &self.op {
+            Operation::Review { summary, comments } => {
+                out += &format!("Summary\n{summary}\n");
+                for row in comments {
+                    out += &format!(
+                        "\n{} {} {}-{}\nOriginal:\n{}\nOutgoing:\n{}\n",
+                        row.path,
+                        if row.left { "LEFT" } else { "RIGHT" },
+                        row.first,
+                        row.last,
+                        row.source,
+                        row.body
+                    )
+                }
+            }
+            Operation::Reply { thread, body } => out += &format!("Reply / {thread}\n{body}\n"),
+        }
+        out
+    }
+}
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    pub actions: Vec<Action>,
+    pub problems: Vec<String>,
+    pub excluded: Vec<usize>,
+}
+impl Preview {
+    pub fn build(s: &Session, d: &Discussion) -> Self {
+        let mut plan = Self::default();
+        let w = &s.work;
+        let selection = &w.selection;
+        let Some(diff) = s.source.comparison.as_ref() else {
+            plan.problems.push("No hosted comparison".into());
+            return plan;
+        };
+        if d.proposal != s.source.id
+            || d.target != s.source.target
+            || d.head != diff.pins.head.id()
+            || d.base != diff.pins.target.id()
+        {
+            plan.problems
+                .push("Comparison changed / :revisions then :impact".into())
+        }
+        if !d.pending.is_empty() {
+            plan.problems
+                .push("Existing GitHub pending review / inspect :pending".into())
+        }
+        let mut summary = vec![];
+        let mut comments = vec![];
+        let mut items = vec![];
+        for (i, item) in w.items.iter().enumerate() {
+            let n = i + 1;
+            if item.destination != Destination::Comment
+                || item.replacement == Some(false)
+                || matches!(
+                    item.placement,
+                    Some(Placement::Addressed | Placement::Discarded)
+                )
+                || matches!(item.link, Some(Link::Imported(_)))
+                || selection.excluded.contains(&n)
+            {
+                plan.excluded.push(n);
+                continue;
+            }
+            if w.unfinished.iter().any(|(id, _)| *id == Some(i)) {
+                plan.problems
+                    .push(format!("Item {n}: finish editing first"));
+                continue;
+            }
+            if let Some(Link::Reply(thread)) = &item.link {
+                if !d.threads.iter().any(|t| {
+                    t.id == *thread && t.viewer_can_reply && !t.is_resolved && !t.is_outdated
+                }) {
+                    plan.problems
+                        .push(format!("Reply {n}: thread changed or unavailable"));
+                    continue;
+                }
+                plan.actions.push(Action {
+                    items: vec![n],
+                    op: Operation::Reply {
+                        thread: thread.clone(),
+                        body: item.text.clone(),
+                    },
+                });
+                continue;
+            }
+            let a = item.location();
+            if item.placement == Some(Placement::General) || a.path.is_empty() {
+                summary.push(general(a, &item.text))
+            } else {
+                match Inline::map(diff, item, selection.fallback.contains(&n)) {
+                    Ok(row) => comments.push(row),
+                    Err(e) => {
+                        plan.problems.push(format!("Item {n}: {e}"));
+                        continue;
+                    }
+                }
+            }
+            items.push(n);
+        }
+        plan.actions.push(Action {
+            items,
+            op: Operation::Review {
+                summary: summary.join("\n\n"),
+                comments,
+            },
+        });
+        plan
+    }
+    pub fn render(&self, s: &Session, d: &Discussion) -> String {
+        let mut out = format!(
+            "Submission preview / github.com/{} #{} / @{}\nTarget {} / {}\nExcluded item numbers: {:?}\n",
+            s.source.project,
+            s.source.number.unwrap_or_default(),
+            d.login,
+            s.source.target,
+            s.source
+                .comparison
+                .as_ref()
+                .map_or(String::new(), |c| c.pins.label()),
+            self.excluded
+        );
+        for e in &self.problems {
+            out += &format!("Blocked: {e}\n")
+        }
+        for a in &self.actions {
+            out += "\n";
+            out += &a.describe()
+        }
+        out + "\n:edit N / :exclude N / :include N / :general N / :fallback N"
+    }
+}
