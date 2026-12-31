@@ -44,6 +44,7 @@ pub struct Override {
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Workspace {
+    pub restore_review: bool,
     pub draft_editor: Vec<String>,
     pub restrict_export: bool,
     pub fetch: crate::strategy::Fetch,

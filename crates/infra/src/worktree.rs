@@ -20,6 +20,7 @@ struct Checkout {
 }
 fn checked(dir: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     let result = git(dir)
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .args([
@@ -69,28 +70,32 @@ impl Store {
                 continue;
             }
             let id = path.file_name().unwrap().to_string_lossy();
-            let (info, dir, _) = self.inspect(&id)?;
-            if info.keep {
-                return Err(Error::other("Kept or active worktree"));
-            }
-            if !discard
-                && (!checked(
-                    &dir,
-                    &[
-                        "status",
-                        "--porcelain",
-                        "--ignored",
-                        "--untracked-files=all",
-                    ],
-                )?
-                .is_empty()
-                    || checked(&dir, &["rev-parse", "HEAD"])?.strip_suffix(b"\n")
-                        != Some(info.head.id().as_bytes()))
-            {
-                return Err(Error::other(
-                    "Modified worktree requires --discard-modified",
-                ));
-            }
+            self.check_checkout(&id, discard)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn check_checkout(&self, id: &str, discard: bool) -> io::Result<()> {
+        let (info, dir, _) = self.inspect(id)?;
+        if info.keep {
+            return Err(Error::other("Kept or active worktree"));
+        }
+        if !discard
+            && (!checked(
+                &dir,
+                &[
+                    "status",
+                    "--porcelain",
+                    "--ignored",
+                    "--untracked-files=all",
+                ],
+            )?
+            .is_empty()
+                || checked(&dir, &["rev-parse", "HEAD"])?.strip_suffix(b"\n")
+                    != Some(info.head.id().as_bytes()))
+        {
+            return Err(Error::other(
+                "Modified worktree requires --discard-modified",
+            ));
         }
         Ok(())
     }

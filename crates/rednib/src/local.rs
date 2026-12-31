@@ -56,8 +56,10 @@ impl Controls {
             if c.id != s.source.id {
                 return false;
             }
+            let previous = s.work.view.clone();
+            let context = s.work.context.take();
             if c.tree_revision.is_none() {
-                if s.work.view == *v && s.work.context.is_none() {
+                if s.work.view == *v && context.is_none() {
                     return true;
                 }
                 s.work.view = v.clone();
@@ -66,6 +68,8 @@ impl Controls {
                 s.work.context = Some((c.clone(), v.clone()))
             }
             if let Err(e) = self.local.db.as_mut().unwrap().save(s) {
+                s.work.view = previous;
+                s.work.context = context;
                 self.notice = format!("Position unsaved: {e}");
                 return false;
             }
@@ -84,17 +88,32 @@ impl Controls {
             .position(|(id, _)| *id == s.id)
             .ok_or("Session unavailable")?;
         match action {
+            "tab next" | "tab previous" if tabs.len() == 1 => {
+                Err("Only one unfinished review".into())
+            }
             "tab next" => Ok(Some(tabs[(at + 1) % tabs.len()].0)),
             "tab previous" => Ok(Some(tabs[(at + tabs.len() - 1) % tabs.len()].0)),
             "tab first" | "tab last" | "pause" => {
+                let old = (s.work.paused, s.work.tab);
                 if action == "pause" {
                     s.work.paused = true
                 } else {
                     s.work.tab = crate::live::now() * if action == "tab first" { -1 } else { 1 }
                 }
-                db.save(s).map_err(|e| e.to_string())?;
+                if let Err(e) = db.save(s) {
+                    (s.work.paused, s.work.tab) = old;
+                    return Err(e.to_string());
+                }
                 self.notice = "Saved locally".into();
                 Ok(None)
+            }
+            _ if action.starts_with("tab ") => {
+                let id = action[4..].parse::<i64>().map_err(|_| "Choose a tab ID")?;
+                if tabs.iter().any(|(i, _)| *i == id) {
+                    Ok(Some(id))
+                } else {
+                    Err("No matching tab".into())
+                }
             }
             _ => {
                 let q = action.strip_prefix("tabs").unwrap_or("").trim();
@@ -114,7 +133,11 @@ impl Controls {
                 .as_deref()
                 .ok_or(Error::other("Select a workspace"))?,
         )?;
-        let s = db.claim(id, false)?;
+        let mut s = db.claim(id, false)?;
+        if s.work.paused && db.writable(id) {
+            s.work.paused = false;
+            db.save(&mut s)?
+        }
         app.changes = vec![s.work.context.as_ref().map_or(&s.source, |p| &p.0).clone()];
         app.state = rednib_core::State::initial(&app.changes);
         app.state.review = Some(
@@ -190,6 +213,48 @@ impl Controls {
             ));
         }
         use rednib_core::reconcile::Placement;
+        if matches!(name, "prior" | "latest")
+            && self.explorer.preview.is_none()
+            && c.tree_revision.is_none()
+        {
+            let (next, progress) = if name == "latest" {
+                (
+                    self.explorer
+                        .pending
+                        .clone()
+                        .ok_or("Check :revisions first")?,
+                    None,
+                )
+            } else {
+                let history = &self
+                    .local
+                    .active
+                    .as_ref()
+                    .ok_or("Open a review")?
+                    .work
+                    .history;
+                let index = if scope.is_empty() {
+                    history.len()
+                } else {
+                    scope.parse().map_err(|_| "Use prior N")?
+                };
+                let (old, marks) = index
+                    .checked_sub(1)
+                    .and_then(|i| history.get(i))
+                    .ok_or("No such earlier revision")?;
+                (old.clone(), Some(marks.clone()))
+            };
+            if next.files.is_empty() {
+                return Err("No changes to show".into());
+            }
+            let label = next
+                .comparison
+                .as_ref()
+                .map(|d| d.pins.label())
+                .unwrap_or_default();
+            self.explorer.preview_revision(c, v, next, progress);
+            return Ok(format!("Read-only / Esc Return / {label}"));
+        }
         if matches!(name, "impact" | "update")
             && self.explorer.preview.is_none()
             && c.tree_revision.is_none()
@@ -285,7 +350,9 @@ impl Controls {
             *c = s.source.clone();
             *v = s.work.view.clone();
             self.local.active = Some(s);
+            let access = self.explorer.access.take();
             self.explorer = Default::default();
+            self.explorer.access = access;
             return Ok("Ownership transferred / latest saved state loaded".into());
         }
         if let Some(s) = &self.local.active
@@ -412,15 +479,17 @@ impl Controls {
             "review file" | "review next" | "review hunk" | "undo mark"
         ) {
             self.local_action(c, v, "start")?;
-            let label = self
-                .local
-                .active
-                .as_mut()
-                .unwrap()
-                .work
-                .progress
-                .mark(c, v, action)?;
-            self.local_action(c, v, "save")?;
+            let s = self.local.active.as_mut().unwrap();
+            let previous = s.work.progress.clone();
+            let mut view = v.clone();
+            let label = s.work.progress.mark(c, &mut view, action)?;
+            let old = std::mem::replace(&mut s.work.view, view.clone());
+            if let Err(e) = self.local.db.as_mut().unwrap().save(s) {
+                s.work.view = old;
+                s.work.progress = previous;
+                return Err(e.to_string());
+            }
+            *v = view;
             return Ok(label);
         }
         if action == "save" {
@@ -448,15 +517,40 @@ impl Controls {
             };
             let mut db =
                 journal(self.storage.as_deref().unwrap_or("default")).map_err(|e| e.to_string())?;
-            let s = db.start(&reviewer, c, v).map_err(|e| e.to_string())?;
-            self.diff = s.work.view.options;
-            *c = s.source.clone();
-            *v = s.work.view.clone();
+            let mut s = if c.tree_revision.is_some() {
+                let (source, view) = self
+                    .explorer
+                    .pinned(c)
+                    .ok_or("Return to the comparison first")?;
+                db.start(&reviewer, &source, &view)
+            } else {
+                db.start(&reviewer, c, v)
+            }
+            .map_err(|e| e.to_string())?;
+            let different = s.source.comparison.as_ref().map(|d| &d.pins)
+                != c.comparison.as_ref().map(|d| &d.pins);
+            if different {
+                self.diff = s.work.view.options;
+                *c = s.source.clone();
+                *v = s.work.view.clone();
+                let access = self.explorer.access.take();
+                self.explorer = Default::default();
+                self.explorer.access = access;
+            } else if c.tree_revision.is_none() {
+                s.work.view = v.clone()
+            } else {
+                s.work.context = Some((c.clone(), v.clone()))
+            }
             self.local = Local {
                 active: Some(s),
                 db: Some(db),
                 ..Default::default()
             };
+            if different {
+                return Err(
+                    "Restored earlier revision / select the original source before editing".into(),
+                );
+            }
         }
         if !self
             .local

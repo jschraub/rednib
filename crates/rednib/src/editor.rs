@@ -2,6 +2,7 @@ use crate::Controls;
 use crossterm::event::{KeyCode as Key, KeyEvent, KeyModifiers as Mod};
 use rednib_core::annotation::Item;
 pub struct Editor {
+    pub scroll: u16,
     undo: Vec<(String, usize)>,
     redo: Vec<(String, usize)>,
     pub preview: bool,
@@ -22,6 +23,7 @@ impl Editor {
     }
     pub fn new(item: Item, index: Option<usize>) -> Self {
         Self {
+            scroll: 0,
             undo: vec![],
             redo: vec![],
             preview: false,
@@ -129,6 +131,7 @@ impl Controls {
         };
         let ctrl = key.modifiers.contains(Mod::CONTROL);
         if key.code == Key::F(2) {
+            e.scroll = 0;
             e.preview = !e.preview;
             return;
         }
@@ -137,6 +140,13 @@ impl Controls {
             return;
         }
         if e.preview {
+            match key.code {
+                Key::Down => e.scroll = e.scroll.saturating_add(1),
+                Key::Up => e.scroll = e.scroll.saturating_sub(1),
+                Key::PageDown => e.scroll = e.scroll.saturating_add(5),
+                Key::PageUp => e.scroll = e.scroll.saturating_sub(5),
+                _ => (),
+            }
             if key.code == Key::Char('a')
                 && let Some(approved) = &mut e.item.replacement
             {
@@ -190,6 +200,19 @@ impl Controls {
             }
         }
         match code {
+            Key::Char('d') if ctrl && !self.local.failed => {
+                if let Some(index) = e.slot {
+                    let s = self.local.active.as_mut().unwrap();
+                    let old = s.work.unfinished.remove(index);
+                    if let Err(err) = self.local.db.as_mut().unwrap().save(s) {
+                        s.work.unfinished.insert(index, old);
+                        self.notice = format!("Cancel failed / {err}");
+                        return;
+                    }
+                }
+                self.local.editor = None;
+                self.notice = "Edit cancelled / saved item unchanged".into();
+            }
             Key::Char('z') if ctrl => e.history(false),
             Key::Char('y') if ctrl => e.history(true),
             Key::Char('a') if ctrl => {

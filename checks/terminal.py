@@ -213,6 +213,9 @@ def cached_inbox(binary, home):
             assert b"Fix1" in second
             assert (home / "calls").read_text().splitlines() == ["called", "called"]
             os.write(other, b"q")
+        # Later launches can exit before the helper runs. Stop recording calls
+        # so a late shell cannot recreate the file during home cleanup.
+        helper.write_text("#!/bin/sh\nexit 1\n")
         step(fd, DOWN)
         details = step(fd, b"\r")
         assert b"Diff" in details and "│".encode() not in details
@@ -340,13 +343,76 @@ def disconnected(binary, home):
 
 
 def annotations(binary, home):
-    with session([binary, "--demo"], home) as (fd, _, _):
+    def run(*args):
+        return subprocess.run([binary, *args], env={"HOME": str(home)}, capture_output=True)
+
+    def command(fd, text):
+        for ch in b":" + text:
+            step(fd, bytes([ch]))
+        return step(fd, b"\r")
+
+    db = home / ".local/state/rednib/default/reviews.sqlite"
+    with session([binary, "--demo"], home) as (fd, _, data):
+        headers[fd] = bytearray(data)
         step(fd, b"\r")
+        assert not db.exists()
         step(fd, b"c")
         step(fd, b"\x1b[200~hello\nqwerty\x1b[201~")
-        step(fd, b"\x13")
+        saved = step(fd, b"\x13")
+        assert b"saved" in saved
+        assert "saved.get" in header(headers[fd], target=6), "summary hid the next source line"
+        del headers[fd]
         assert b"qwerty" in step(fd, b"\r")
         step(fd, b"\x1b")
+        step(fd, b"A")
+        step(fd, b"\x1b[200~private-sentinel\x1b[201~")
+        step(fd, b"\x13")
+        step(fd, b"R")
+        step(fd, DOWN)
+        step(fd, b"I")
+        step(fd, b"\x1b[200~unfinished-sentinel\x1b[201~")
+        receive(fd, b"Unfinished")
+        step(fd, b"\x1b")
+        os.write(fd, b"q")
+    preview = run("export", "1", "--format", "json")
+    assert preview.returncode == 0 and b"qwerty" in preview.stdout and b"sentinel" not in preview.stdout
+    assert b"private-sentinel" in run("export", "1", "--notes").stdout
+    invalid = run("export", "1", "--notes", "--output")
+    assert invalid.returncode != 0 and not invalid.stdout
+    assert run("storage", "purge", "--yes").returncode != 0
+    assert run("storage", "purge", "--workspace", "default", "--dry-run").returncode == 0
+    with session([binary, "resume", "1"], home) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        assert b"[x]" in data and b"unfinished" in data
+        assert b"unfinished-sentinel" in command(fd, b"draft 1")
+        step(fd, b"!")
+        with session([binary, "resume", "1"], home) as (second, _, info):
+            assert b"Read-only" in info
+            command(second, b"takeover")
+            step(fd, b"\x13")
+            while "Unsaved" not in header(headers[fd], target=2):
+                receive(fd, FRAME)
+            step(fd, b"\x18")
+            assert next(home.glob("rednib-rescue-*.txt")).read_text() == "unfinished-sentinel!"
+            assert run("storage", "purge", "--all", "--yes").returncode != 0
+            os.write(second, b"q")
+        del headers[fd]
+        os.write(fd, b"q")
+    assert run("database", "doctor").returncode == 0
+    assert run("database", "backup", str(home / "backup")).returncode == 0
+    assert run("storage", "purge", "--workspace", "default").returncode != 0
+    assert run("storage", "purge", "--workspace", "default", "--all", "--yes").returncode != 0
+    assert run("storage", "purge", "--workspace", "default", "--yes").returncode == 0
+    assert not run("sessions").stdout
+    assert run("database", "restore", str(home / "backup"), "--confirm").returncode == 0
+    assert b"qwerty" in run("export", "1").stdout
+    config(home, "[workspace]\nrestore_review=true\n")
+    with session([binary], home) as (fd, _, data):
+        assert "Local review 1" in header(data) and b"unfinished" in data
+        command(fd, b"pause")
+        os.write(fd, b"q")
+    with session([binary], home) as (fd, _, data):
+        assert "Local review 1" not in header(data)
         os.write(fd, b"q")
 
 

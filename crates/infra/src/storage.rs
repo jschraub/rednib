@@ -19,6 +19,7 @@ pub struct Plan {
     pub blocked: Vec<String>,
     ids: Vec<i64>,
     paths: Vec<PathBuf>,
+    checkouts: Vec<(crate::repository::Store, String)>,
 }
 impl Plan {
     pub fn summary(&self) -> String {
@@ -34,7 +35,14 @@ impl Plan {
         )
     }
 }
-pub fn guard(dir: &Path, exclusive: bool) -> io::Result<File> {
+pub struct Guard(File);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        // A concurrent Git child may still hold a duplicate until exec.
+        let _ = self.0.unlock();
+    }
+}
+pub fn guard(dir: &Path, exclusive: bool) -> io::Result<Guard> {
     if dir.is_symlink() {
         return Err(Error::other("Symlink workspace refused"));
     }
@@ -45,7 +53,7 @@ pub fn guard(dir: &Path, exclusive: bool) -> io::Result<File> {
         file.try_lock_shared()
     }
     .map_err(|_| Error::other("Workspace in use"))?;
-    Ok(file)
+    Ok(Guard(file))
 }
 fn children(path: &Path) -> io::Result<Vec<PathBuf>> {
     if path.is_symlink() {
@@ -91,6 +99,7 @@ fn inventory(dir: &Path, repo: Option<&str>, now: i64, purge: Option<bool>) -> i
     if db_path.exists() {
         let db = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(Error::other)?;
+        crate::backup::compatible(&db)?;
         let mut q=db.prepare("SELECT r.id,repo,state,updated,length(cast(source AS blob))+length(cast(work AS blob)),coalesce(json_array_length(work,'$.items'),0)+coalesce(json_array_length(work,'$.unfinished'),0),coalesce(expires>?2 OR submitting=1,0) FROM reviews r LEFT JOIN writers w ON w.id=r.id WHERE ?1 IS NULL OR repo=?1 COLLATE NOCASE").map_err(Error::other)?;
         let rows = q
             .query_map(params![repo, now], |r| {
@@ -195,8 +204,29 @@ fn inventory(dir: &Path, repo: Option<&str>, now: i64, purge: Option<bool>) -> i
                         continue;
                     }
                     plan.git += bytes;
-                    if !children(&project.join("checkouts"))?.is_empty() {
-                        plan.blocked.push(format!("{name} worktrees retained"));
+                    let checkouts = children(&project.join("checkouts"))?;
+                    if !checkouts.is_empty() {
+                        let store = crate::repository::Store::new(
+                            dir.parent().ok_or(Error::other("Invalid workspace"))?,
+                            dir.file_name()
+                                .and_then(|s| s.to_str())
+                                .ok_or(Error::other("Invalid workspace"))?,
+                            &login.file_name().unwrap().to_string_lossy(),
+                            &name,
+                        )?;
+                        for path in checkouts.into_iter().filter(|p| p.is_dir()) {
+                            let id = path.file_name().unwrap().to_string_lossy();
+                            let meta = path.with_extension("json");
+                            if !meta.is_file()
+                                || age(&meta, now)? < DAY
+                                || store.check_checkout(&id, false).is_err()
+                            {
+                                plan.blocked.push(format!("{name} checkout {id} retained"));
+                                continue;
+                            }
+                            plan.reclaim += size(&path)? + size(&meta)?;
+                            plan.checkouts.push((store.clone(), id.into_owned()));
+                        }
                         continue;
                     }
                     if protected.contains(&name.to_lowercase()) {
@@ -223,6 +253,9 @@ pub fn maintain(dir: &Path, repo: Option<&str>, now: i64, apply: bool) -> io::Re
     let _guard = guard(dir, apply)?;
     let plan = inventory(dir, repo, now, None)?;
     if apply {
+        for (store, id) in &plan.checkouts {
+            store.worktree(&Default::default(), &format!("remove {id}"), None)?;
+        }
         if !plan.ids.is_empty() {
             let mut db = Connection::open(dir.join("reviews.sqlite")).map_err(Error::other)?;
             let tx = db.transaction().map_err(Error::other)?;
@@ -337,7 +370,7 @@ pub fn purge(
                     let f = File::open(p)?;
                     f.try_lock()
                         .map_err(|_| Error::other("Repository active"))?;
-                    guards.push(f)
+                    guards.push(Guard(f))
                 }
             }
         }

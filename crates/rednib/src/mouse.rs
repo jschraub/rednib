@@ -97,6 +97,13 @@ impl Pointer {
                         .modifiers
                         .contains(crossterm::event::KeyModifiers::SHIFT),
             );
+            if matches!(event.kind, Down(_))
+                && event
+                    .modifiers
+                    .contains(crossterm::event::KeyModifiers::ALT)
+            {
+                c.submitted = Some("comment".into())
+            }
             return ControlFlow::Continue(());
         }
         let wheel = match event.kind {
@@ -107,6 +114,20 @@ impl Pointer {
         };
         let invoke = |app: &mut App, c: &mut Controls, a| c.invoke(app, Command::Review(a));
         match target {
+            Target::Shortcut(Command::Explore(action @ ("tab next" | "tab previous")))
+                if event
+                    .modifiers
+                    .contains(crossterm::event::KeyModifiers::SHIFT) =>
+            {
+                c.submitted = Some(
+                    if action == "tab next" {
+                        "tab last"
+                    } else {
+                        "tab first"
+                    }
+                    .into(),
+                )
+            }
             Target::Reveal(start) => {
                 if wheel.is_none()
                     && let Some(v) = &mut app.state.review

@@ -610,7 +610,24 @@ mod tests {
         )
         .unwrap();
         assert!(run(&format!("remove {a}")).is_err());
-        run(&format!("remove {b}")).unwrap();
+        let workspace = _root.path().join("work");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let clean = |apply| crate::storage::maintain(&workspace, None, now + 90000, apply).unwrap();
+        let preview = clean(false);
+        assert!(preview.reclaim > 0);
+        assert!(store.root.join("checkouts").join(&b).exists());
+        assert_eq!(clean(true).reclaim, preview.reclaim);
+        assert!(!store.root.join("checkouts").join(&b).exists());
+        assert_eq!(
+            fs::read(store.root.join("checkouts").join(&a).join("file")).unwrap(),
+            b"changed"
+        );
+        assert!(crate::storage::purge(_root.path(), Some("work"), None, now, false, true).is_err());
+        crate::storage::purge(_root.path(), None, None, now, true, true).unwrap();
+        assert!(!store.root.exists());
         assert_eq!(fs::read(dev.join("file")).unwrap(), b"original\n");
     }
     #[test]

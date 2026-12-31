@@ -123,6 +123,18 @@ fn run(
         }
         controls.plain = std::env::var_os("NO_COLOR").is_some();
         controls.reload();
+        if options.args.is_empty()
+            && controls
+                .resolved
+                .as_ref()
+                .is_some_and(|s| s.workspace.restore_review)
+            && let Some(id) = controls.storage.as_deref()
+            && let Some(root) = settings::location("XDG_STATE_HOME", ".local/state")
+            && root.join(id).join("reviews.sqlite").is_file()
+            && let Some(review) = local::journal(id)?.latest_open()?
+        {
+            options.args = vec!["resume".into(), review.to_string()];
+        }
         let resume = options.args.first().is_some_and(|a| a == "resume");
         let offline = resume || options.args.first().is_some_and(|a| a == "offline");
         let mut live = if resume {
@@ -196,6 +208,15 @@ fn run(
                         .local_action(&mut app.changes[index], v, &action)
                         .unwrap_or_else(|e| e);
                 }
+            }
+            if controls.local.editor.is_some()
+                && let Some(v) = &app.state.review
+                && let Some(s) = &mut controls.local.active
+                && let Some(i) = app.state.index(&app.changes)
+                && app.changes[i].tree_revision.is_none()
+            {
+                s.work.view = v.clone();
+                s.work.context = None;
             }
             if let Some(action) = controls.submitted.as_deref()
                 && let Some(login) = action.strip_prefix("connect ")
@@ -317,7 +338,21 @@ fn run(
                 Event::Key(key)
                     if controls.local.editor.is_some() && key.kind != KeyEventKind::Release =>
                 {
-                    if key.code == event::KeyCode::Char('e')
+                    if matches!(key.code, event::KeyCode::Char('n' | 'b'))
+                        && key.modifiers.contains(event::KeyModifiers::CONTROL)
+                    {
+                        controls.flush_editor(true);
+                        if !controls.local.failed {
+                            controls.submitted = Some(
+                                if key.code == event::KeyCode::Char('n') {
+                                    "tab next"
+                                } else {
+                                    "tab previous"
+                                }
+                                .into(),
+                            )
+                        }
+                    } else if key.code == event::KeyCode::Char('e')
                         && key.modifiers.contains(event::KeyModifiers::CONTROL)
                     {
                         controls.flush_editor(true);

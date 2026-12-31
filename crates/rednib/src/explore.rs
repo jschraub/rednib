@@ -98,6 +98,7 @@ impl Drop for Job {
 }
 #[derive(Default)]
 pub struct Explorer {
+    pub prior_progress: Option<rednib_core::session::Progress>,
     pub pending: Option<Change>,
     pub preview: Option<(Change, Review)>,
     pub original_head: Option<Commit>,
@@ -133,6 +134,26 @@ fn full(path: String, side: Side, bytes: Vec<u8>) -> Result<Diff, String> {
     })
 }
 impl Explorer {
+    pub fn preview_revision(
+        &mut self,
+        c: &mut Change,
+        v: &mut Review,
+        next: Change,
+        progress: Option<rednib_core::session::Progress>,
+    ) {
+        self.matches = None;
+        self.job = None;
+        self.forward.clear();
+        self.prior_progress = progress;
+        self.preview = Some((std::mem::replace(c, next), std::mem::take(v)));
+    }
+    pub fn pinned(&self, c: &Change) -> Option<(Change, Review)> {
+        let original = self.back.first().filter(|s| s.revision.is_none())?;
+        let mut source = c.clone();
+        source.files = original.files.clone();
+        source.tree_revision = None;
+        Some((source, original.view.clone()))
+    }
     pub fn origin(&mut self, c: Change, view: Review) {
         self.back.push(Snapshot {
             files: c.files,
@@ -186,6 +207,7 @@ impl Explorer {
             return true;
         }
         if let Some((source, view)) = self.preview.take() {
+            self.prior_progress = None;
             app.changes[i] = source;
             app.state.review = Some(view);
             self.forward.clear();
@@ -635,9 +657,7 @@ impl Explorer {
                     if row.files.is_empty() {
                         return Some("No changes in this comparison".into());
                     }
-                    self.matches = None;
-                    self.forward.clear();
-                    self.preview = Some((std::mem::replace(c, *row), std::mem::take(v)));
+                    self.preview_revision(c, v, *row, None);
                 } else {
                     self.pending = Some(*row)
                 }
@@ -800,6 +820,7 @@ impl Access {
     ) -> Result<String, String> {
         let has = |name: &str| parts.iter().any(|s| s == name);
         let mut archive = Archive::new(self.pull.clone(), diff);
+        archive.reviewer_id = self.uid;
         let pins = archive.diff.pins.clone();
         if has("history") {
             archive.history = Some(
@@ -907,7 +928,7 @@ pub fn reopen(args: &[String], app: &mut App, c: &mut crate::Controls) -> std::i
         store,
         policy: Default::default(),
         login: login.clone(),
-        uid: 0,
+        uid: archive.reviewer_id,
         credential: Default::default(),
         repo: repo.clone(),
         pull: archive.pull.clone(),

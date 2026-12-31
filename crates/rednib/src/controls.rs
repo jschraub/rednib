@@ -176,6 +176,39 @@ pub fn bindings() -> Vec<Binding> {
         (Explore("pause"), "Pause review", "session", ""),
         (Explore("suggest"), "Propose replacement", "suggestion", "S"),
         (Explore("items"), "All annotations", "local items", ""),
+        (Explore("tabs"), "List review tabs", "sessions", ""),
+        (Explore("tab first"), "Move tab first", "reorder", ""),
+        (Explore("tab last"), "Move tab last", "reorder", ""),
+        (
+            Explore("draft"),
+            "Resume unfinished text",
+            "recover draft",
+            "",
+        ),
+        (
+            Explore("takeover"),
+            "Take over local review",
+            "ownership",
+            "",
+        ),
+        (
+            Explore("impact"),
+            "Preview revision impact",
+            "progress changes",
+            "",
+        ),
+        (
+            Explore("storage status"),
+            "Review storage",
+            "retention cleanup",
+            "",
+        ),
+        (
+            Explore("comment change"),
+            "Draft review summary",
+            "whole change",
+            "",
+        ),
         (
             Explore("reading"),
             "Toggle reading mode",
@@ -565,6 +598,7 @@ impl Controls {
             }
             Command::Review(Action::Open) if app.state.review.is_some() => {
                 if !self.local.reading
+                    && self.explorer.preview.is_none()
                     && let Some(s) = &self.local.active
                     && let Some(i) = app.state.index(&app.changes)
                     && let Some(v) = &app.state.review

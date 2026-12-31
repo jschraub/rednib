@@ -113,7 +113,7 @@ impl Options {
             } else {
                 let resolved = config::resolve(&self.file, self.workspace.as_deref(), None)
                     .map_err(io::Error::other)?;
-                Some(rednib_infra::workspaces::storage(
+                Some(rednib_infra::workspaces::existing(
                     &root, &self.file, &resolved,
                 )?)
             };
@@ -144,11 +144,27 @@ impl Options {
             return Ok(true);
         }
         if self.args.first().is_some_and(|s| s == "storage") {
+            let mut rest = self.args.iter().skip(2);
+            let mut scoped = false;
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--repo" if !scoped => {
+                        scoped = true;
+                        rest.next().ok_or(io::Error::other("Missing repository"))?;
+                    }
+                    "--dry-run" => (),
+                    _ => {
+                        return Err(io::Error::other(
+                            "Use storage status or clean [--repo OWNER/REPO] [--dry-run]",
+                        ));
+                    }
+                }
+            }
             let resolved = config::resolve(&self.file, self.workspace.as_deref(), None)
                 .map_err(io::Error::other)?;
             let root = settings::location("XDG_STATE_HOME", ".local/state")
                 .ok_or(io::Error::other("Missing state directory"))?;
-            let id = rednib_infra::workspaces::storage(&root, &self.file, &resolved)?;
+            let id = rednib_infra::workspaces::existing(&root, &self.file, &resolved)?;
             let repo = self
                 .args
                 .windows(2)
@@ -189,27 +205,39 @@ impl Options {
                 let session = db.load(self.args.get(1).and_then(|v| v.parse().ok()).ok_or(
                     io::Error::other("Use export ID [--format FORMAT] [--output PATH]"),
                 )?)?;
-                let has = |name| self.args.iter().any(|v| v == name);
-                let value = |name| {
-                    self.args
-                        .windows(2)
-                        .find(|v| v[0] == name)
-                        .map(|v| v[1].as_str())
-                };
-                let scope = export::Selection {
-                    notes: has("--notes"),
-                    instructions: has("--instructions"),
-                    excerpts: has("--excerpts"),
-                };
+                let mut args = self.args[2..].iter().map(String::as_str);
+                let mut scope = export::Selection::default();
+                let mut output = None;
+                let mut format = None;
+                while let Some(arg) = args.next() {
+                    match arg {
+                        "--notes" => scope.notes = true,
+                        "--instructions" => scope.instructions = true,
+                        "--excerpts" => scope.excerpts = true,
+                        "--output" if output.is_none() => {
+                            output = Some(
+                                args.next()
+                                    .filter(|s| !s.starts_with("--"))
+                                    .ok_or(io::Error::other("Missing export destination"))?,
+                            )
+                        }
+                        "--format" if format.is_none() => {
+                            format = Some(
+                                args.next()
+                                    .ok_or(io::Error::other("Missing export format"))?,
+                            )
+                        }
+                        _ => return Err(io::Error::other("Invalid export option")),
+                    }
+                }
                 if scope.notes || scope.instructions || scope.excerpts {
                     if resolved.workspace.restrict_export {
                         return Err(io::Error::other("Workspace restricts sensitive exports"));
                     }
                     eprintln!("Includes sensitive local material");
                 }
-                let text =
-                    export::render(&session, value("--format").unwrap_or("markdown"), &scope)?;
-                if let Some(path) = value("--output") {
+                let text = export::render(&session, format.unwrap_or("markdown"), &scope)?;
+                if let Some(path) = output {
                     export::write(std::path::Path::new(path), &text)?
                 } else {
                     println!(

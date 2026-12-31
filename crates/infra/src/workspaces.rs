@@ -2,6 +2,33 @@ use crate::config::Resolved;
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::{io, os::unix::fs::DirBuilderExt, path::Path};
 
+/// A maintenance preview must never allocate or retire workspace identities.
+pub fn existing(root: &Path, file: &Path, s: &Resolved) -> io::Result<String> {
+    if let Some(id) = &s.workspace.id {
+        return Ok(id.clone());
+    }
+    if s.settings.workspaces.is_empty() {
+        return Ok("default".into());
+    }
+    let source = std::path::absolute(file)?.to_string_lossy().into_owned();
+    let db = Connection::open_with_flags(
+        root.join("workspaces.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(io::Error::other)?;
+    let id: String = db
+        .query_row(
+            "SELECT id FROM names WHERE source=? AND label=?",
+            params![source, s.label],
+            |r| r.get(0),
+        )
+        .map_err(|_| io::Error::other("No retained workspace identity"))?;
+    if !crate::github::name(&id) {
+        return Err(io::Error::other("Invalid workspace identity"));
+    }
+    Ok(id)
+}
+
 /// Names are unique only within a settings file. Retire missing names
 /// without touching the corresponding workspace directories.
 pub fn storage(root: &Path, file: &Path, resolved: &Resolved) -> io::Result<String> {

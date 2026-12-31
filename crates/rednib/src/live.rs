@@ -941,8 +941,15 @@ impl Live {
                         if !db.writable(id) {
                             c.notice.push_str(" / Read-only / :takeover")
                         }
-                        *row = session.source.clone();
-                        app.state.review = Some(session.work.view.clone());
+                        if let Some((context, view)) = &session.work.context {
+                            c.explorer
+                                .origin(session.source.clone(), session.work.view.clone());
+                            *row = context.clone();
+                            app.state.review = Some(view.clone())
+                        } else {
+                            *row = session.source.clone();
+                            app.state.review = Some(session.work.view.clone());
+                        }
                         c.diff = session.work.view.options;
                         c.local = crate::local::Local {
                             db: Some(db),
