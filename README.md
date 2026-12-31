@@ -169,7 +169,7 @@ Open = ["Enter", "g o"]
 
 Use command labels from help. Lists replace earlier bindings, `[]` unbinds, and removing an entry restores its default. `inbox`, `files` and `code` override `bindings`. Separate strokes with spaces. Supported keys include printable ASCII, arrows, Enter, Esc, Tab, F5 and Ctrl+letter except ambiguous Ctrl+H/I/J/M. Keep a shortcut for Commands.
 
-Click a row to select, double-click to open, or press `m` to release mouse capture. Drag a divider or use `+` and `-` to resize the inbox or Files. Ctrl+L collapses or restores the secondary pane. `z` zooms the focused pane. Click Commands or press Ctrl+P for footer visibility and layout reset. Ctrl+T cycles themes.
+Click a row to select, double-click to open, or press `m` to release mouse capture. Files expands on focus and returns to its saved width when you return to code. Long paths keep the filename visible. Wider sidebars show aligned addition and deletion counts. Drag a divider or use `+` and `-` to resize the inbox or Files. Resizing while Files has focus adjusts its expanded width for this session. Ctrl+L collapses or restores the secondary pane. `z` zooms the focused pane. Click Commands or press Ctrl+P for footer visibility and layout reset. Ctrl+T cycles themes.
 
 Choose **Hide icons** in Commands if your font lacks the pin or header glyphs. Pinned rows show `Pin` at the right edge instead of 📌. **Show icons** restores the glyphs. The ASCII theme always uses text.
 

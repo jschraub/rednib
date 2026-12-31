@@ -573,22 +573,21 @@ fn file_label(
     change: &rednib_core::Change,
     view: &Review,
     i: usize,
-    progress: &str,
     width: u16,
     ascii: bool,
 ) -> String {
     let path = &change.files[i].path;
-    let mut prefix = progress.to_owned();
-    let mut patch = None;
+    let mut prefix = String::new();
+    let mut previous = None;
     let mut name = safe(path);
     if !view.options.no_renames && change.tree_revision.is_none() {
         if let Some(dir) = view.tree.collapsed_parent(path) {
-            prefix.push_str("[+] ");
+            prefix.push_str("+ ");
             name = format!("{}/", safe(dir));
         } else if let Some(f) = change.comparison.as_ref().and_then(|d| d.files.get(i)) {
             prefix.push(f.status.chars().next().unwrap_or('?').to_ascii_uppercase());
             prefix.push(' ');
-            patch = Some(f);
+            previous = f.previous_filename.as_deref();
         }
     }
     let room = usize::from(width).saturating_sub(Span::raw(&prefix).width());
@@ -597,21 +596,10 @@ fn file_label(
         return format!("{prefix}{}", path_suffix(&name, room, ascii));
     }
     prefix.push_str(&name);
-    if let Some(f) = patch {
-        let mut free = room - name_width;
-        if let Some(old) = &f.previous_filename {
-            let from = format!(" <- {}", safe(old));
-            let len = Span::raw(&from).width();
-            if len > free {
-                return prefix;
-            }
+    if let Some(old) = previous {
+        let from = format!(" <- {}", safe(old));
+        if Span::raw(&from).width() <= room - name_width {
             prefix.push_str(&from);
-            free -= len;
-        }
-        let number = |v: Option<u64>| v.map_or_else(|| "?".into(), |n| n.to_string());
-        let counts = format!(" +{} -{}", number(f.additions), number(f.deletions));
-        if counts.len() <= free {
-            prefix.push_str(&counts)
         }
     }
     prefix
@@ -659,12 +647,19 @@ fn review(
     };
     let minimum = if view.split { 80 } else { 32 };
     let (tree, code) = if area.width >= minimum + 24 && !c.zoom && !c.prefs.collapsed {
-        let [tree, divider, code] = Layout::horizontal([
-            Length(c.prefs.files.clamp(14, area.width - minimum)),
-            Length(1),
-            Fill(1),
-        ])
-        .areas(area);
+        let compact = c.prefs.files.clamp(14, area.width - minimum);
+        let width = if view.focus == Pane::Files {
+            let expanded = (area.width.saturating_mul(45) / 100)
+                .clamp(36, 72)
+                .max(compact);
+            c.focused_files
+                .unwrap_or(expanded)
+                .clamp(14, area.width - if view.split { 48 } else { 28 })
+        } else {
+            compact
+        };
+        let [tree, divider, code] =
+            Layout::horizontal([Length(width), Length(1), Fill(1)]).areas(area);
         frame.render_widget(rule(Borders::LEFT, c.prefs.theme), divider);
         hits.add(divider, Target::Divider(area, false));
         (tree, code)
@@ -674,6 +669,22 @@ fn review(
         (Rect::default(), area)
     };
     if !tree.is_empty() {
+        c.rendered_files = tree.width;
+        let patches = change.comparison.as_ref().filter(|_| {
+            tree.width >= 40 && change.tree_revision.is_none() && !view.options.no_renames
+        });
+        let field = patches.map_or(0, |diff| {
+            diff.files
+                .iter()
+                .flat_map(|p| [p.additions, p.deletions])
+                .flatten()
+                .max()
+                .unwrap_or(0)
+                .checked_ilog10()
+                .unwrap_or(0) as u16
+                + 2
+        });
+        let patches = patches.filter(|_| tree.width >= field * 2 + 30);
         let rows = view.tree.visible(change);
         let first = page(
             rows.iter()
@@ -695,7 +706,18 @@ fn review(
                     .filter(|_| change.tree_revision.is_none())
                     .map_or("", |s| s.work.progress.label(&change.files[i]))
             };
-            row(
+            let progress = progress.trim_end();
+            let show_counts = patches
+                .and_then(|d| d.files.get(i))
+                .filter(|_| view.tree.collapsed_parent(&files[i].path).is_none());
+            let reserved = if show_counts.is_some() {
+                field * 2 + 6
+            } else if progress.is_empty() {
+                0
+            } else {
+                4
+            };
+            marked_row(
                 frame,
                 tree,
                 pos - first,
@@ -703,12 +725,26 @@ fn review(
                     change,
                     view,
                     i,
-                    progress,
-                    tree.width.saturating_sub(3),
+                    tree.width.saturating_sub(3 + reserved),
                     c.prefs.theme == Theme::Ascii,
                 ),
                 !c.overlay() && view.focus == Pane::Files && i == view.highlighted,
+                progress,
             );
+            if let Some(p) = show_counts {
+                let y = tree.y + (pos - first) as u16;
+                let end = tree.right() - 5;
+                for (x, n, sign, color) in [
+                    (end - 2 * field - 1, p.additions, '+', Color::Green),
+                    (end - field, p.deletions, '-', Color::Red),
+                ] {
+                    let count = n.map_or_else(|| format!("{sign}?"), |n| format!("{sign}{n}"));
+                    frame.render_widget(
+                        Line::from(count).right_aligned().fg(color),
+                        Rect::new(x, y, field, 1),
+                    );
+                }
+            }
         }
     }
     if code.is_empty() {
@@ -2717,6 +2753,35 @@ mod tests {
     }
 
     #[test]
+    fn focused_files_expand_and_restore_without_changing_preferences() {
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let mut c = Controls::default();
+        c.prefs.files = 24;
+        for split in [true, false] {
+            let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
+            for (focus, width) in [
+                (Pane::Code, 24),
+                (Pane::Files, 54),
+                (Pane::Files, 59),
+                (Pane::Code, 24),
+            ] {
+                let view = app.state.review.as_mut().unwrap();
+                view.split = split;
+                view.focus = focus;
+                term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                    .unwrap();
+                let buf = term.backend().buffer();
+                assert_eq!((0..120).find(|&x| buf[(x, 2)].symbol() == "│"), Some(width));
+                assert_eq!(c.prefs.files, 24);
+                if width == 54 {
+                    let _ = c.invoke(&mut app, Command::Grow);
+                }
+            }
+            let _ = c.invoke(&mut app, Command::Reset);
+        }
+    }
+    #[test]
     fn sidebar_keeps_current_filename_before_rename_history_and_stats() {
         use rednib_core::comparison::{Commit, Comparison, Patch, Pins};
         let mut app = App::load(&Demo);
@@ -2744,8 +2809,8 @@ mod tests {
         assert_eq!(path_suffix("src/cafe\u{301}.rs", 5, false), "…e\u{301}.rs");
         let view = app.state.review.as_ref().unwrap();
         assert_eq!(
-            file_label(&app.changes[0], view, 0, "[x] ", 21, false),
-            "[x] R …/discussion.rs"
+            file_label(&app.changes[0], view, 0, 17, false),
+            "R …/discussion.rs"
         );
         let mut c = Controls::default();
         for (width, theme, expected) in [
@@ -2765,12 +2830,48 @@ mod tests {
                 .unwrap();
             let buf = term.backend().buffer();
             let label: String = (2..width).map(|x| buf[(x, 2)].symbol()).collect();
-            assert_eq!(label.trim_end(), expected);
+            assert_eq!(
+                label.split_whitespace().collect::<Vec<_>>().join(" "),
+                expected
+            );
             assert_eq!(
                 buf[(width, 2)].symbol(),
                 if theme == Theme::Ascii { "|" } else { "│" }
             );
         }
+        let change = &mut app.changes[0];
+        let patches = &mut change.comparison.as_mut().unwrap().files;
+        patches.push(Patch {
+            filename: "lib.rs".into(),
+            previous_filename: None,
+            status: "modified".into(),
+            additions: Some(123),
+            deletions: Some(45),
+            ..patches[0].clone()
+        });
+        change.files.truncate(1);
+        change.files.push(rednib_core::Diff::parse(
+            "lib.rs".into(),
+            "@@ -1 +1 @@\n-old\n+new",
+        ));
+        let mut work = rednib_core::session::Work::default();
+        work.progress.marks.insert(name.into(), [0].into());
+        c.local.active = Some(rednib_core::session::Session {
+            id: 1,
+            version: 1,
+            source: change.clone(),
+            work,
+        });
+        let mut term = Terminal::new(TestBackend::new(160, 24)).unwrap();
+        term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let field =
+            |y, xs: std::ops::Range<u16>| xs.map(|x| buf[(x, y)].symbol()).collect::<String>();
+        assert_eq!(field(2, 2..5), "R c");
+        assert_eq!(field(3, 2..5), "M l");
+        assert_eq!(field(2, 50..63), "  +2   -1 [x]");
+        assert_eq!(field(3, 50..63), "+123  -45    ");
     }
     #[test]
     fn details_explain_incomplete_hosted_coverage() {
