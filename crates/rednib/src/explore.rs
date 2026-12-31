@@ -78,6 +78,7 @@ struct Snapshot {
     listing: Option<Listing>,
 }
 enum Response {
+    Revision(Box<Change>, String, bool),
     Inspect(usize, Diff),
     Matches(Commit, Vec<Diff>, String),
     Source(Commit, Side, Diff, usize),
@@ -97,6 +98,9 @@ impl Drop for Job {
 }
 #[derive(Default)]
 pub struct Explorer {
+    pub pending: Option<Change>,
+    pub preview: Option<(Change, Review)>,
+    pub original_head: Option<Commit>,
     matches: Option<rednib_core::search::Matches>,
     pub access: Option<Access>,
     back: Vec<Snapshot>,
@@ -181,6 +185,12 @@ impl Explorer {
             self.forward.push(old);
             return true;
         }
+        if let Some((source, view)) = self.preview.take() {
+            app.changes[i] = source;
+            app.state.review = Some(view);
+            self.forward.clear();
+            return true;
+        }
         false
     }
     pub fn action(
@@ -189,6 +199,95 @@ impl Explorer {
         v: &mut Review,
         action: &str,
     ) -> Result<String, String> {
+        if action == "revisions"
+            || action == "delta"
+            || action == "since start"
+            || action.starts_with("compare ")
+            || action.starts_with("commit ")
+        {
+            if self.preview.is_some() || c.tree_revision.is_some() {
+                return Err("Return to the pinned review first".into());
+            }
+            let access = self
+                .access
+                .clone()
+                .ok_or("Open the connected review to check revisions")?;
+            let pins = c.comparison.as_ref().ok_or("No comparison")?.pins.clone();
+            let target = c.target.clone();
+            let original = self
+                .original_head
+                .clone()
+                .unwrap_or_else(|| pins.head.clone());
+            let cmd = action.to_owned();
+            self.start(v, move |stop| {
+                let api = access.connect(stop)?;
+                let mut pull = api
+                    .pull(&access.repo, access.pull.number)
+                    .map_err(|e| e.advice())?;
+                if pull.id != access.pull.id {
+                    return Err("Proposal identity changed".into());
+                }
+                let preview = cmd != "revisions";
+                match cmd.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    ["delta"] => pull.target_revision = pins.head.id().into(),
+                    ["since", "start"] => pull.target_revision = original.id().into(),
+                    ["commit", head] => {
+                        let head = Commit::try_from(head.to_string())?;
+                        pull.target_revision = api
+                            .parent(&access.repo, &head)
+                            .map_err(|e| e.advice())?
+                            .id()
+                            .into();
+                        pull.revision = head.id().into()
+                    }
+                    ["compare", from, to] => {
+                        pull.target_revision = from.to_string();
+                        pull.revision = to.to_string()
+                    }
+                    ["revisions"] => (),
+                    _ => return Err("Use compare BASE HEAD or commit SHA".into()),
+                }
+                let diff = api.comparison(&pull).map_err(|e| e.advice())?;
+                let kind = if preview {
+                    "Read-only comparison / Esc Return"
+                } else if target != pull.target {
+                    "Retargeted / acknowledgement required"
+                } else if pins.head == diff.pins.head {
+                    if pins.target == diff.pins.target {
+                        "Current"
+                    } else {
+                        "Upstream changed"
+                    }
+                } else {
+                    let mut delta = pull.clone();
+                    delta.target_revision = pins.head.id().into();
+                    match api.comparison(&delta) {
+                        Ok(d) if d.pins.base == pins.head => "New commits",
+                        Ok(_) => "Rewritten history",
+                        Err(_) => "Head changed / ancestry unknown",
+                    }
+                };
+                let note = format!("{kind} / {} / {}", diff.pins.label(), diff.coverage());
+                let mut row = pull.row(crate::live::now());
+                row.files = diff
+                    .files
+                    .iter()
+                    .map(|p| {
+                        if p.withheld(&access.policy.collapse) {
+                            Diff {
+                                path: p.filename.clone(),
+                                lines: vec![],
+                            }
+                        } else {
+                            p.diff()
+                        }
+                    })
+                    .collect();
+                row.comparison = Some(diff);
+                Ok(Response::Revision(Box::new(row), note, preview))
+            });
+            return Ok("Checking revision / Esc Cancel".into());
+        }
         if let Some(parts) = action.strip_prefix("offline") {
             let access = self.access.clone().ok_or("No connected account")?;
             if let Some(saved) = access.archive {
@@ -531,6 +630,19 @@ impl Explorer {
         Some(match result {
             Err(e) => e,
             Ok(Response::Note(note)) => note,
+            Ok(Response::Revision(row, note, preview)) => {
+                if preview {
+                    if row.files.is_empty() {
+                        return Some("No changes in this comparison".into());
+                    }
+                    self.matches = None;
+                    self.forward.clear();
+                    self.preview = Some((std::mem::replace(c, *row), std::mem::take(v)));
+                } else {
+                    self.pending = Some(*row)
+                }
+                note
+            }
             Ok(Response::Inspect(i, file)) => {
                 c.files[i] = file;
                 "Hosted patch / explicit inspection".into()

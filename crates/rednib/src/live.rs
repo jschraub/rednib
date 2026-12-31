@@ -924,6 +924,32 @@ impl Live {
                         });
                     }
                     row.comparison = Some(diff);
+                    if let Some(a) = &c.explorer.access
+                        && let Some(storage) = &c.storage
+                        && let Ok(mut db) = crate::local::journal(storage)
+                        && let Ok(Some(id)) = db.unfinished(&format!("github:{}", a.uid), row)
+                        && let Ok(session) = db.claim(id, false)
+                    {
+                        c.notice = format!("Resumed review {id}");
+                        if session.source.comparison.as_ref().map(|d| &d.pins)
+                            != row.comparison.as_ref().map(|d| &d.pins)
+                            || session.source.target != row.target
+                        {
+                            c.explorer.pending = Some(row.clone());
+                            c.notice = "Revision changed / :delta inspect / :revisions check".into()
+                        }
+                        if !db.writable(id) {
+                            c.notice.push_str(" / Read-only / :takeover")
+                        }
+                        *row = session.source.clone();
+                        app.state.review = Some(session.work.view.clone());
+                        c.diff = session.work.view.options;
+                        c.local = crate::local::Local {
+                            db: Some(db),
+                            active: Some(session),
+                            ..Default::default()
+                        };
+                    }
                 }
                 Err(e) => c.notice = format!("Diff unavailable: {} / Back to retry", e.advice()),
             }

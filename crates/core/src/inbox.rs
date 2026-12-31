@@ -167,6 +167,7 @@ impl Pull {
             self.status.as_deref().unwrap_or("review unknown")
         );
         Change {
+            target: self.target.clone(),
             id: self.id,
             number: Some(self.number),
             project: self.repo.clone(),

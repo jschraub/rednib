@@ -36,6 +36,9 @@ impl Controls {
         }
     }
     pub fn save_position(&mut self, app: &App) -> bool {
+        if self.explorer.preview.is_some() {
+            return true;
+        }
         let Some(s) = &mut self.local.active else {
             return true;
         };
@@ -146,6 +149,14 @@ impl Controls {
     ) -> Result<String, String> {
         use rednib_core::annotation::{Destination, Item, Location};
         let (name, scope) = action.split_once(' ').unwrap_or((action, ""));
+        if self.explorer.preview.is_some()
+            && !matches!(
+                name,
+                "find" | "change" | "next" | "previous" | "fold" | "link"
+            )
+        {
+            return Err("Read-only comparison / Esc Return".into());
+        }
         if action == "takeover" {
             let id = self.local.active.as_ref().ok_or("Open a review")?.id;
             let db = self.local.db.as_mut().ok_or("Missing review database")?;
