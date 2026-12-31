@@ -1475,8 +1475,33 @@ fn repository_rows(repos: &[Repo], pins: &std::collections::BTreeSet<u64>) -> Ve
             ..Default::default()
         })
         .collect();
-    rows.sort_by_key(|row| !row.pinned);
+    // Keep the host's order within each owner and within the pinned section.
+    rows.sort_by_cached_key(|row| {
+        (!row.pinned).then(|| {
+            row.project
+                .split_once('/')
+                .map_or("", |p| p.0)
+                .to_ascii_lowercase()
+        })
+    });
     rows
+}
+
+#[test]
+fn repository_groups_follow_owners_even_when_the_host_interleaves_them() {
+    let repos = ["team/api", "lab/docs", "Team/cli", "lab/ui", "tools/api"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, path)| Repo {
+            id: i as u64,
+            full_name: path.into(),
+        })
+        .collect::<Vec<_>>();
+    let grouped = repository_rows(&repos, &[3, 4].into());
+    assert_eq!(
+        grouped.iter().map(|r| r.id).collect::<Vec<_>>(),
+        [3, 4, 1, 0, 2]
+    );
 }
 
 #[test]

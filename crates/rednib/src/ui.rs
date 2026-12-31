@@ -273,6 +273,95 @@ fn pull_list(
     }
 }
 
+fn repository_list(
+    frame: &mut Frame,
+    app: &App,
+    c: &Controls,
+    hits: &mut Hits,
+    list: Rect,
+    index: usize,
+) {
+    use rednib_core::Change;
+    if list.is_empty() {
+        return;
+    }
+    fn owner(r: &Change) -> &str {
+        r.project.split_once('/').map_or("", |p| p.0)
+    }
+    enum Row<'a> {
+        Heading(&'a str, usize),
+        Repository(usize),
+    }
+    let height = usize::from(list.height);
+    let mut page_rows = Vec::new();
+    let mut start = 0;
+    'groups: for group in app.changes.chunk_by(|a, b| {
+        a.pinned == b.pinned && (a.pinned || owner(a).eq_ignore_ascii_case(owner(b)))
+    }) {
+        let first = &group[0];
+        let label = if first.pinned { "Pinned" } else { owner(first) };
+        for offset in 0..group.len() {
+            let i = start + offset;
+            // Keep each heading with a repository. Repeat it on continuation pages.
+            let needed = if offset == 0 && height > 1 { 2 } else { 1 };
+            if page_rows.len() + needed > height {
+                if i > index {
+                    break 'groups;
+                }
+                page_rows.clear();
+            }
+            if height > 1 && (offset == 0 || page_rows.is_empty()) {
+                page_rows.push(Row::Heading(label, group.len()));
+            }
+            page_rows.push(Row::Repository(i));
+        }
+        start += group.len();
+    }
+    for (y, row) in page_rows.into_iter().enumerate() {
+        let area = Rect::new(list.x, list.y + y as u16, list.width, 1);
+        match row {
+            Row::Repository(i) => {
+                let repo = &app.changes[i];
+                let name = if repo.pinned || height == 1 {
+                    &repo.project
+                } else {
+                    repo.project
+                        .split_once('/')
+                        .map_or(repo.project.as_str(), |p| p.1)
+                };
+                let marker = match (repo.pinned, c.prefs.show_icons()) {
+                    (false, _) => "",
+                    (true, true) => "📌",
+                    (true, false) => "Pin",
+                };
+                marked_row(
+                    frame,
+                    area,
+                    0,
+                    &format!("  {name}"),
+                    !c.overlay() && index == i,
+                    marker,
+                );
+                hits.add(area, Target::List(None, i));
+            }
+            Row::Heading(label, count) => {
+                let mut title = Line::from(vec![
+                    Span::raw(format!("  {}", safe(label))).bold(),
+                    Span::raw(format!("  {count}  ")).dark_gray(),
+                ]);
+                let rule = if c.prefs.theme == Theme::Ascii {
+                    "-"
+                } else {
+                    "─"
+                };
+                let length = usize::from(area.width).saturating_sub(title.width() + 1);
+                title.push_span(rule.repeat(length).dark_gray());
+                clipped(frame, area, title, c.prefs.theme == Theme::Ascii);
+            }
+        }
+    }
+}
+
 fn inbox(
     frame: &mut Frame,
     app: &App,
@@ -349,6 +438,10 @@ fn inbox(
         frame.render_widget(text.scroll((controls.preview_offset, 0)), inner);
         list
     };
+    if controls.inbox_label == "Repositories" {
+        repository_list(frame, app, controls, hits, list, index);
+        return list;
+    }
     if let Some(meta) = &app.changes[index].inbox_row {
         pull_list(frame, app, controls, hits, list, index, meta);
         return list;
@@ -2036,6 +2129,78 @@ mod tests {
         }
     }
 
+    #[test]
+    fn repository_headers_skip_navigation_and_repeat_on_short_pages() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let mut app = App::load(&Demo);
+        app.changes = ["studio/site", "lab/api", "lab/docs", "lab/web", "team/ui"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| rednib_core::Change {
+                id: i as u64,
+                project: name.into(),
+                pinned: i == 0,
+                ..Default::default()
+            })
+            .collect();
+        app.state.selected = Some(0);
+        app.state.preview_hidden = true;
+        let mut c = Controls::default();
+        c.inbox_label = "Repositories";
+        let mut term = Terminal::new(TestBackend::new(50, 10)).unwrap();
+        let mut hits = Hits::default();
+        term.draw(|f| {
+            inbox(f, &app, f.area(), &mut hits, &mut c);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let line = |y: u16| (0..50).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        assert!(line(0).starts_with("  Pinned  1"));
+        assert!(line(1).contains("studio/site") && line(1).contains("📌"));
+        assert!(line(2).starts_with("  lab  3"));
+        assert_eq!(line(3).trim(), "api");
+        assert!(line(6).starts_with("  team  1"));
+        c.prefs.theme = Theme::Ascii;
+        term.draw(|f| {
+            inbox(f, &app, f.area(), &mut hits, &mut c);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        assert_eq!(buf[(16, 0)].symbol(), "-");
+        assert_eq!(
+            (46..49).map(|x| buf[(x, 1)].symbol()).collect::<String>(),
+            "Pin"
+        );
+        c.prefs.theme = Theme::Dark;
+        let mut pointer = crate::mouse::Pointer::default();
+        for (row, expected) in [(2, 0), (4, 2), (7, 4)] {
+            let event = MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 5,
+                row,
+                modifiers: KeyModifiers::NONE,
+            };
+            let _ = pointer.handle(event, &hits, &mut c, &mut app);
+            assert_eq!(app.state.selected, Some(expected));
+        }
+        for height in 1..=8 {
+            for i in 0..app.changes.len() {
+                app.state.selected = Some(i as u64);
+                hits.clear();
+                term.draw(|f| {
+                    inbox(f, &app, Rect::new(0, 0, 50, height), &mut hits, &mut c);
+                })
+                .unwrap();
+                let buf = term.backend().buffer();
+                let y = (0..height).find(|&y| buf[(0, y)].symbol() == "▶").unwrap();
+                let text = (0..50).map(|x| buf[(x, y)].symbol()).collect::<String>();
+                assert!(text.contains(app.changes[i].project.split_once('/').unwrap().1));
+                if height > 1 {
+                    assert!(y > 0)
+                }
+            }
+        }
+    }
     #[test]
     fn pins_stay_inside_the_list_beside_wide_titles() {
         let mut app = App::load(&Demo);

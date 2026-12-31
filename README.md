@@ -10,7 +10,7 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` to return from pull request details to the inbox, then again to choose another repository. The Vim preset also accepts `b` for Back. On an unconfigured launch, open **Commands** with Ctrl+P and choose **Connect GitHub account**. No Git checkout of the reviewed repository is needed.
 
-In **Repositories**, press **Shift+P** or choose **Pin repository** in Commands. Pinned repositories appear first and stay pinned for this account and workspace across restarts. Press **Shift+P** again to unpin. Repository pins leave pull request priorities unchanged.
+**Repositories** groups unpinned repositories by owner. Each heading shows the group count. Up/Down skips headings. Press **Shift+P** or choose **Pin repository** in Commands to move a repository to **Pinned**, where its full name stays visible. Pins persist for this account and workspace across restarts. Press **Shift+P** again to unpin. Repository pins leave pull request priorities unchanged.
 
 Press **Ctrl+P** or click **Commands**. Type words in any order to search names, descriptions, categories and shortcuts. Use **Tab** and **Shift+Tab** to cycle through matching categories, or click the category beside the search field. **Ctrl+U** clears the search. **Esc** cancels.
 
