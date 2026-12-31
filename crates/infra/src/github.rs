@@ -47,20 +47,44 @@ pub struct Account {
 }
 
 struct Transport {
+    limited: std::sync::atomic::AtomicBool,
     client: Client,
     base: String,
     token: String,
 }
 impl Transport {
     fn get(&self, path: &str) -> Result<reqwest::blocking::Response, Failure> {
-        let response = self
+        self.request(path, None)
+    }
+    fn request(
+        &self,
+        path: &str,
+        etag: Option<&str>,
+    ) -> Result<reqwest::blocking::Response, Failure> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.limited.load(Relaxed) {
+            return Err(Failure::Limited);
+        }
+        let mut request = self
             .client
             .get(format!("{}{path}", self.base))
-            .bearer_auth(&self.token)
-            .send()
-            .map_err(|_| Failure::Offline)?;
+            .bearer_auth(&self.token);
+        if let Some(tag) = etag {
+            request = request.header("If-None-Match", tag);
+        }
+        let response = request.send().map_err(|_| Failure::Offline)?;
+        if response.status().as_u16() == 429
+            || response
+                .headers()
+                .get("x-ratelimit-remaining")
+                .is_some_and(|v| v == "0")
+            || response.headers().contains_key("retry-after")
+        {
+            self.limited.store(true, Relaxed);
+        }
         match response.status().as_u16() {
             200 => Ok(response),
+            304 if etag.is_some() => Ok(response),
             401 => Err(Failure::Rejected),
             403 if response
                 .headers()
@@ -77,8 +101,18 @@ impl Transport {
     }
 }
 pub struct Github {
+    pub pages: PageCache,
     pub account: Account,
     transport: Transport,
+}
+#[derive(Clone, Default)]
+pub struct PageCache(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Cached>>>);
+#[derive(Clone)]
+struct Cached {
+    tag: String,
+    next: bool,
+    body: Vec<u8>,
+    loaded: std::time::Instant,
 }
 impl Github {
     pub fn pull(&self, repo: &str, number: u64) -> Result<Pull, Failure> {
@@ -167,6 +201,7 @@ impl Github {
             .build()
             .map_err(|_| Failure::Offline)?;
         let transport = Transport {
+            limited: Default::default(),
             client,
             base: base.into(),
             token,
@@ -178,21 +213,87 @@ impl Github {
         if !account.login.eq_ignore_ascii_case(login) {
             return Err(Failure::Mismatch);
         }
-        Ok(Self { account, transport })
+        Ok(Self {
+            account,
+            transport,
+            pages: Default::default(),
+        })
     }
     fn pages<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<Vec<T>, Failure> {
+        self.list(path, 0)
+    }
+    fn list<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        ttl: i64,
+    ) -> Result<Vec<T>, Failure> {
         let mut rows = vec![];
         let sep = if path.contains('?') { '&' } else { '?' };
         for page in 1..=1000 {
-            let response = self
-                .transport
-                .get(&format!("{path}{sep}per_page=100&page={page}"))?;
-            let next = response
-                .headers()
-                .get("link")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|s| s.contains("rel=\"next\""));
-            rows.extend(response.json::<Vec<T>>().map_err(|_| Failure::Invalid)?);
+            let url = format!("{path}{sep}per_page=100&page={page}");
+            let key = format!("{}:{url}", self.account.id);
+            let previous = self
+                .pages
+                .0
+                .lock()
+                .map_err(|_| Failure::Invalid)?
+                .get(&key)
+                .cloned();
+            if let Some(old) = &previous
+                && old.loaded.elapsed().as_secs() < (ttl.max(0) as u64)
+            {
+                rows.extend(
+                    serde_json::from_slice::<Vec<T>>(&old.body).map_err(|_| Failure::Invalid)?,
+                );
+                if old.next {
+                    continue;
+                }
+                return Ok(rows);
+            }
+            let response = self.transport.request(
+                &url,
+                previous
+                    .as_ref()
+                    .map(|p| p.tag.as_str())
+                    .filter(|s| !s.is_empty()),
+            )?;
+            let entry = if response.status().as_u16() == 304 {
+                Cached {
+                    loaded: std::time::Instant::now(),
+                    ..previous.ok_or(Failure::Invalid)?
+                }
+            } else {
+                let next = response
+                    .headers()
+                    .get("link")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|s| s.contains("rel=\"next\""));
+                let tag = response
+                    .headers()
+                    .get("etag")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned();
+                Cached {
+                    tag,
+                    next,
+                    body: response.bytes().map_err(|_| Failure::Invalid)?.to_vec(),
+                    loaded: std::time::Instant::now(),
+                }
+            };
+            rows.extend(
+                serde_json::from_slice::<Vec<T>>(&entry.body).map_err(|_| Failure::Invalid)?,
+            );
+            let next = entry.next;
+            if entry.body.len() <= 2_000_000 {
+                let mut cache = self.pages.0.lock().map_err(|_| Failure::Invalid)?;
+                if cache.values().map(|v| v.body.len()).sum::<usize>() + entry.body.len()
+                    > 8_000_000
+                {
+                    cache.clear();
+                }
+                cache.insert(key, entry);
+            }
             if !next {
                 return Ok(rows);
             }
@@ -249,7 +350,7 @@ impl Github {
             sources.insert(repo.to_lowercase(), false);
         }
         for org in &w.organizations {
-            match self.pages::<Repo>(&format!("/orgs/{org}/repos")) {
+            match self.list::<Repo>(&format!("/orgs/{org}/repos"), w.sync.discovery) {
                 Ok(repos) => {
                     for r in repos {
                         sources.insert(r.full_name.to_lowercase(), false);

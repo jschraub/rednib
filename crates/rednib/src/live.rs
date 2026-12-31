@@ -24,6 +24,7 @@ enum Page {
 }
 #[derive(Clone)]
 struct Source {
+    pages: rednib_infra::github::PageCache,
     section: Section,
     target: Option<u64>,
     follows: Vec<(String, u64)>,
@@ -122,7 +123,8 @@ impl Source {
         rows.into_iter().map(|r| r.1).collect()
     }
     fn read(&self, previous: Vec<Pull>) -> Result<Page, Failure> {
-        let api = Github::authenticate(&self.login, &self.credential)?;
+        let mut api = Github::authenticate(&self.login, &self.credential)?;
+        api.pages = self.pages.clone();
         if self.uid.is_some_and(|id| id != api.account.id) {
             return Err(Failure::Mismatch);
         }
@@ -211,6 +213,11 @@ impl Source {
     }
 }
 pub struct Live {
+    next: i64,
+    heartbeat: i64,
+    version: i64,
+    observe: std::time::Instant,
+    retry: i64,
     follow_on_open: bool,
     decisions: Decisions,
     opened: Option<u64>,
@@ -301,6 +308,7 @@ impl Live {
             || !config.organizations.is_empty()
             || config.account_requests;
         let source = Source {
+            pages: Default::default(),
             section: Section::Inbox,
             target,
             follows: vec![],
@@ -336,6 +344,11 @@ impl Live {
         app.changes = source.rows(&pulls, &decisions);
         app.state = State::initial(&app.changes);
         let mut live = Self {
+            next: 0,
+            heartbeat: 0,
+            version: -1,
+            observe: std::time::Instant::now(),
+            retry: 0,
             follow_on_open,
             decisions,
             opened: None,
@@ -345,10 +358,28 @@ impl Live {
             pending: None,
             pulls,
         };
-        live.refresh(c);
+        if live.source.repo.is_none() || live.source.target.is_some() {
+            live.refresh(c);
+        } else {
+            live.schedule(app, c);
+        }
         Ok(Some(live))
     }
     pub fn refresh(&mut self, c: &mut Controls) {
+        if self.source.target.is_none()
+            && let Some(scope) = &self.source.repo
+            && !self.cache.owns()
+        {
+            if self.cache.request(scope).is_err() {
+                c.notice = "Could not request refresh".into();
+            }
+            self.heartbeat = 0;
+            return;
+        }
+        if now() < self.retry {
+            c.notice = format!("Backoff: retry in {}s", self.retry - now());
+            return;
+        }
         if self.pending.is_some() {
             return;
         }
@@ -377,6 +408,81 @@ impl Live {
         thread::spawn(move || {
             let _ = tx.send(source.read(previous));
         });
+    }
+    fn schedule(&mut self, app: &mut App, c: &mut Controls) -> bool {
+        if self.source.target.is_some() {
+            return false;
+        }
+        let Some(scope) = self.source.repo.clone() else {
+            return false;
+        };
+        let time = now();
+        let mut changed = false;
+        if self.heartbeat <= time {
+            self.heartbeat = time + 1;
+            match self.cache.coordinate(&scope, time) {
+                Ok(Some(request)) => {
+                    let interval = if app.state.review.is_some() {
+                        self.source.config.sync.review
+                    } else {
+                        self.source.config.sync.inbox
+                    };
+                    if (request
+                        || time >= self.next
+                        || self.updated.is_some_and(|t| time - t >= interval))
+                        && time >= self.retry
+                        && self.pending.is_none()
+                    {
+                        self.next = time + interval;
+                        self.refresh(c);
+                        changed = true;
+                    }
+                }
+                Ok(None) => {
+                    self.pending = None;
+                    if self.version < 0 {
+                        c.workspace = format!(
+                            "{} / @{} / shared refresh",
+                            self.source.workspace, self.source.login
+                        );
+                        changed = true;
+                    }
+                }
+                Err(_) => {
+                    c.notice = "Cannot coordinate refresh. Check local storage.".into();
+                    changed = true;
+                }
+            }
+        }
+        if self.observe.elapsed().as_millis() >= 150
+            && app.state.review.is_none()
+            && c.dialog.is_none()
+            && c.prompt.is_none()
+            && !c.inspect
+        {
+            self.observe = std::time::Instant::now();
+            if let Ok(version) = self.cache.version()
+                && version != self.version
+            {
+                self.version = version;
+                if let Ok(decisions) = self.cache.local("queue") {
+                    self.decisions = decisions;
+                }
+                if !self.cache.owns()
+                    && let Ok(Some(s)) = self.cache.load(&scope)
+                {
+                    self.updated = Some(s.updated);
+                    self.pulls = s.pulls;
+                    c.workspace = format!(
+                        "{} / @{} / {scope} / shared",
+                        self.source.workspace, self.source.login
+                    );
+                }
+                self.render(app);
+                changed = true;
+            }
+        }
+        changed
     }
     fn render(&mut self, app: &mut App) {
         app.changes = self.source.rows(&self.pulls, &self.decisions);
@@ -483,10 +589,11 @@ impl Live {
             && let Some(i) = app.state.index(&app.changes)
         {
             self.source.repo = Some(app.changes[i].project.clone());
+            self.heartbeat = 0;
             app.state = Default::default();
             app.changes.clear();
             self.pending = None;
-            self.refresh(c);
+            self.schedule(app, c);
         }
     }
     pub fn cancel(&mut self, c: &mut Controls) {
@@ -495,6 +602,9 @@ impl Live {
         }
     }
     pub fn poll(&mut self, app: &mut App, c: &mut Controls) -> bool {
+        if self.schedule(app, c) {
+            return true;
+        }
         if app.state.review.is_some() || c.dialog.is_some() || c.prompt.is_some() || c.inspect {
             return false;
         }
@@ -562,6 +672,11 @@ impl Live {
                     return true;
                 }
                 if let Some((scope, error)) = failures.first() {
+                    self.retry = t + if failures.iter().any(|(_, e)| *e == Failure::Limited) {
+                        3600
+                    } else {
+                        60
+                    };
                     c.workspace = format!("Incomplete {scope}: {} [r] Retry", error.advice());
                     let fresh: std::collections::HashSet<_> = pulls.iter().map(|p| p.id).collect();
                     pulls.extend(
@@ -582,6 +697,9 @@ impl Live {
                 self.render(app);
             }
             Err(e) => {
+                if self.source.repo.is_some() && self.source.target.is_none() {
+                    self.retry = now() + if e == Failure::Limited { 3600 } else { 60 };
+                }
                 c.workspace = format!(
                     "{}: {} [r] Retry",
                     if self.updated.is_some() {

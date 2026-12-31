@@ -5,6 +5,7 @@ use std::{io, os::unix::fs::DirBuilderExt, path::Path, time::Duration};
 pub struct Cache {
     db: Connection,
     login: String,
+    lease: Option<(String, i64)>,
 }
 #[derive(Debug)]
 pub struct Snapshot {
@@ -23,12 +24,56 @@ impl Cache {
             .map_err(io::Error::other)?;
         db.execute_batch("PRAGMA journal_mode=WAL;
           CREATE TABLE IF NOT EXISTS accounts(login TEXT PRIMARY KEY, uid INTEGER NOT NULL, selected TEXT);
+          CREATE TABLE IF NOT EXISTS sync(login TEXT,scope TEXT,generation INTEGER,expires INTEGER,requested INTEGER,PRIMARY KEY(login,scope));
           CREATE TABLE IF NOT EXISTS local(login TEXT,key TEXT,value TEXT NOT NULL,PRIMARY KEY(login,key));
           CREATE TABLE IF NOT EXISTS snapshots(login TEXT,repo TEXT,updated INTEGER,payload TEXT NOT NULL,PRIMARY KEY(login,repo));").map_err(io::Error::other)?;
         Ok(Self {
+            lease: None,
             db,
             login: login.to_ascii_lowercase(),
         })
+    }
+    pub fn version(&self) -> rusqlite::Result<i64> {
+        self.db.query_row("PRAGMA data_version", [], |r| r.get(0))
+    }
+    pub fn request(&self, scope: &str) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE sync SET requested=1 WHERE login=? AND scope=?",
+            params![self.login, scope],
+        )?;
+        Ok(())
+    }
+    pub fn coordinate(&mut self, scope: &str, now: i64) -> rusqlite::Result<Option<bool>> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let generation = self
+            .lease
+            .as_ref()
+            .filter(|(key, _)| key == scope)
+            .map(|(_, g)| *g);
+        let row = tx
+            .query_row(
+                "INSERT INTO sync VALUES(?1,?2,1,?3+6,0)
+            ON CONFLICT(login,scope) DO UPDATE SET expires=?3+6,
+            generation=CASE WHEN expires<=?3 THEN generation+1 ELSE generation END
+            WHERE expires<=?3 OR generation=?4 RETURNING generation,requested",
+                params![self.login, scope, now, generation],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()?;
+        if let Some((g, true)) = row {
+            tx.execute(
+                "UPDATE sync SET requested=0 WHERE login=? AND scope=? AND generation=?",
+                params![self.login, scope, g],
+            )?;
+        }
+        tx.commit()?;
+        self.lease = row.map(|(g, _)| (scope.to_owned(), g));
+        Ok(row.map(|(g, requested)| requested || Some(g) != generation))
+    }
+    pub fn owns(&self) -> bool {
+        self.lease.is_some()
     }
     pub fn identity(&self) -> rusqlite::Result<Option<(u64, Option<String>)>> {
         self.db
@@ -96,6 +141,10 @@ impl Cache {
     ) -> rusqlite::Result<()> {
         let text = serde_json::to_string(pulls).map_err(|_| rusqlite::Error::InvalidQuery)?;
         let tx = self.db.transaction()?;
+        let Some((scope, generation)) = &self.lease else {
+            return Err(rusqlite::Error::InvalidQuery);
+        };
+        if scope!=repo||!tx.query_row("SELECT EXISTS(SELECT 1 FROM sync WHERE login=? AND scope=? AND generation=? AND expires>?)",params![self.login,repo,generation,updated],|r|r.get::<_,bool>(0))?{return Err(rusqlite::Error::InvalidQuery);}
         let uid = i64::try_from(uid).map_err(|_| rusqlite::Error::InvalidQuery)?;
         let count=tx.execute("INSERT INTO accounts VALUES(?,?,?) ON CONFLICT(login) DO UPDATE SET selected=excluded.selected WHERE uid=excluded.uid",params![self.login,uid,repo])?;
         if count == 0 {
@@ -108,13 +157,39 @@ impl Cache {
         tx.commit()
     }
 }
+impl Drop for Cache {
+    fn drop(&mut self) {
+        if let Some((scope, g)) = &self.lease {
+            let _ = self.db.execute(
+                "UPDATE sync SET expires=0 WHERE login=? AND scope=? AND generation=?",
+                params![self.login, scope, g],
+            );
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn takeover_fences_old_commit() {
+        let home = tempfile::tempdir().unwrap();
+        let mut a = Cache::open(home.path(), "sam").unwrap();
+        let mut b = Cache::open(home.path(), "sam").unwrap();
+        assert_eq!(a.coordinate("org/r", 10).unwrap(), Some(true));
+        assert_eq!(b.coordinate("org/r", 11).unwrap(), None);
+        b.request("org/r").unwrap();
+        assert_eq!(a.coordinate("org/r", 12).unwrap(), Some(true));
+        assert_eq!(a.coordinate("org/r", 13).unwrap(), Some(false));
+        assert_eq!(b.coordinate("org/r", 20).unwrap(), Some(true));
+        assert!(a.commit(1, "org/r", &[], 20).is_err());
+        b.commit(1, "org/r", &[], 20).unwrap();
+        assert_eq!(a.load("org/r").unwrap().unwrap().updated, 20);
+    }
+    #[test]
     fn restart_and_rollback() {
         let home = tempfile::tempdir().unwrap();
         let mut cache = Cache::open(home.path(), "sam").unwrap();
+        cache.coordinate("sam/api", 122).unwrap();
         cache
             .commit(
                 7,
@@ -127,9 +202,10 @@ mod tests {
             )
             .unwrap();
         cache.db.execute_batch("CREATE TRIGGER fail BEFORE INSERT ON snapshots BEGIN SELECT RAISE(ABORT,'full'); END;").unwrap();
-        assert!(cache.commit(7, "sam/web", &[], 124).is_err());
+        assert!(cache.commit(7, "sam/api", &[], 124).is_err());
         drop(cache);
         let mut cache = Cache::open(home.path(), "Sam").unwrap();
+        cache.coordinate("sam/api", 125).unwrap();
         assert_eq!(cache.identity().unwrap(), Some((7, Some("sam/api".into()))));
         assert!(cache.commit(8, "sam/api", &[], 125).is_err());
         let old = cache.load("sam/api").unwrap().unwrap();
