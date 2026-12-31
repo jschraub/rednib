@@ -228,7 +228,7 @@ fn pull_list(
         if data.draft {
             frame.render_widget(
                 if controls.prefs.show_icons() {
-                    "○"
+                    "✎"
                 } else {
                     "D"
                 },
@@ -2243,7 +2243,7 @@ mod tests {
             .unwrap();
             let buf = term.backend().buffer();
             let text = |y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>();
-            assert!(text(2).contains("#10001  ○ Review changes"));
+            assert!(text(2).contains("#10001  ✎ Review changes"));
             let title = text(0).find("Title").unwrap() as u16;
             assert_eq!(buf[(title, 1)].symbol(), "界");
             assert_eq!(buf[(title, 2)].symbol(), "R");

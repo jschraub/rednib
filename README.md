@@ -16,7 +16,7 @@ Type to filter by owner or repository. Use `/` to start with a shortcut characte
 
 **Cached PRs** counts open pull requests at the last saved repository refresh. **Pushed** shows time since the last push reported by GitHub. Missing data and zero counts leave blank cells. Neither column makes additional requests.
 
-In the PR inbox, **○** between the number and title marks a draft. With icons disabled, the column shows **D**.
+In the PR inbox, **✎** between the number and title marks a draft. With icons disabled, the column shows **D**.
 
 Press **Ctrl+P** or click **Commands**. Type words in any order to search names, descriptions, categories and shortcuts. Use **Tab** and **Shift+Tab** to cycle through matching categories, or click the category beside the search field. **Ctrl+U** clears the search. **Esc** cancels.
 
