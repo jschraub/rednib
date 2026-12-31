@@ -181,6 +181,9 @@ fn run(
                 captured = controls.prefs.mouse;
             }
             let mut hits = mouse::Hits::default();
+            if let Some(v) = &mut app.state.review {
+                v.split = controls.split && term.size()?.width >= 80;
+            }
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
                 if stop.load(Ordering::Relaxed) {

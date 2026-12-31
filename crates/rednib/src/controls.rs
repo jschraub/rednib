@@ -7,6 +7,7 @@ use std::ops::ControlFlow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    Split,
     Review(Action),
     Palette,
     Help,
@@ -35,6 +36,7 @@ impl Binding {
         use Action::*;
         let pane = app.state.review.as_ref().map(|v| v.focus);
         match self.command {
+            Command::Split if pane.is_none() || app.showing_details() => Some("Open a diff first"),
             Command::Review(Open | Left | Right)
             | Command::Zoom
             | Command::Collapse
@@ -58,7 +60,12 @@ impl Binding {
             }
             Command::Review(Left | Right) if pane.is_none() => Some("Open a change first"),
             Command::Review(Left) if pane == Some(Pane::Files) => Some("Already in Files"),
-            Command::Review(Right) if pane == Some(Pane::Code) => Some("Already in code"),
+            Command::Review(Right)
+                if pane == Some(Pane::Code)
+                    && !app.state.review.as_ref().is_some_and(|v| v.split) =>
+            {
+                Some("Already in code")
+            }
             _ => None,
         }
     }
@@ -68,6 +75,7 @@ pub fn bindings() -> Vec<Binding> {
     use Action::*;
     use Command::*;
     [
+        (Split, "Split diff", "unified before after", "D"),
         (Review(Open), "Open", "change file diff", "Enter"),
         (Review(Left), "Files", "focus left", "e Left Tab"),
         (Review(Right), "Code", "focus right diff", "Right"),
@@ -166,6 +174,7 @@ impl Reader {
 }
 
 pub struct Controls {
+    pub split: bool,
     pub preview_id: Option<u64>,
     pub preview_offset: u16,
     pub details: Reader,
@@ -194,6 +203,7 @@ pub struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
+            split: false,
             preview_id: None,
             preview_offset: 0,
             details: Reader::default(),
@@ -300,6 +310,7 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
+            Command::Split => self.split = !self.split,
             Command::Queue => self.prompt = Some(String::new()),
             Command::Mouse => self.prefs.mouse = !self.prefs.mouse,
             Command::Footer => self.prefs.footer = !self.prefs.footer,

@@ -171,6 +171,7 @@ impl Review {
         self.visual = false;
     }
     pub fn select(&mut self, file: &Diff, index: usize, extend: bool) {
+        self.returning = None;
         let Some(line) = file.lines.get(index) else {
             return;
         };
@@ -250,4 +251,93 @@ fn deletion_range_skips_insertions_and_retains_old_coordinates() {
     v.extend(&c.files[0], false);
     let a = v.anchor(&c).unwrap();
     assert_eq!((a.side, a.first, a.last), (Side::Before, 10, 11));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Return {
+    side: Side,
+    line: usize,
+    origin: Option<usize>,
+    visual: bool,
+}
+impl Review {
+    pub fn cross(&mut self, file: &Diff, to: Side) -> bool {
+        if let Some(back) = self.returning.take()
+            && back.side == to
+        {
+            self.line = back.line;
+            self.side = to;
+            self.origin = back.origin;
+            self.visual = back.visual;
+            return true;
+        }
+        let Some(current) = file.lines.get(self.line) else {
+            return false;
+        };
+        let Some((index, _)) = file
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.number(to).is_some())
+            .min_by_key(|(_, l)| current.aligned.abs_diff(l.aligned))
+        else {
+            return false;
+        };
+        self.returning = Some(Return {
+            side: current.side(self.side),
+            line: self.line,
+            origin: self.origin,
+            visual: self.visual,
+        });
+        self.clear_range();
+        self.line = index;
+        self.side = to;
+        true
+    }
+    pub fn horizontal_move(&mut self, file: &Diff, left: bool) {
+        use crate::Pane;
+        if self.focus == Pane::Files {
+            if !left {
+                self.focus = Pane::Code;
+                if self.split
+                    && file
+                        .lines
+                        .get(self.line)
+                        .is_some_and(|l| l.side(self.side) == Side::After)
+                {
+                    self.cross(file, Side::Before);
+                }
+            }
+            return;
+        }
+        if self.split
+            && let Some(l) = file.lines.get(self.line)
+        {
+            match (left, l.side(self.side)) {
+                (true, Side::After) if self.cross(file, Side::Before) => return,
+                (false, Side::Before) => {
+                    self.cross(file, Side::After);
+                    return;
+                }
+                _ => (),
+            }
+        }
+        if left {
+            self.focus = Pane::Files
+        }
+    }
+}
+#[test]
+fn immediate_return_restores_range_across_gap() {
+    let f = Diff::parse("a".into(), "@@ -1,2 +1,3 @@\n-old\n+new\n+\n done");
+    let mut v = Review {
+        line: 2,
+        origin: Some(1),
+        split: true,
+        ..Default::default()
+    };
+    v.horizontal_move(&f, true);
+    assert!(f.lines[v.line].before.is_some());
+    v.horizontal_move(&f, false);
+    assert_eq!((v.line, v.origin), (2, Some(1)));
 }

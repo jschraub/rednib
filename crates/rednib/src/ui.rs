@@ -320,9 +320,10 @@ fn review(
         }
         return area;
     };
-    let (tree, code) = if area.width >= 56 && !c.zoom && !c.prefs.collapsed {
+    let minimum = if view.split { 80 } else { 32 };
+    let (tree, code) = if area.width >= minimum + 24 && !c.zoom && !c.prefs.collapsed {
         let [tree, divider, code] = Layout::horizontal([
-            Length(c.prefs.files.clamp(14, area.width - 32)),
+            Length(c.prefs.files.clamp(14, area.width - minimum)),
             Length(1),
             Fill(1),
         ])
@@ -374,6 +375,49 @@ fn review(
     if file.lines.is_empty() {
         frame.render_widget("  Diff unavailable", lines);
     }
+    if view.split
+        && let Some(current) = file.lines.get(view.line)
+    {
+        use rednib_core::source::Side::*;
+        let [before, divider, after] =
+            Layout::horizontal([Fill(1), Length(1), Fill(1)]).areas(code);
+        frame.render_widget(rule(Borders::LEFT, c.prefs.theme), divider);
+        let first = page(current.aligned, lines.height);
+        for (area, side) in [(before, Before), (after, After)] {
+            let [header, body] = Layout::vertical([Length(1), Fill(1)]).areas(area);
+            frame.render_widget(
+                Line::from(format!("  {side:?} / {}", safe(&file.path))).bold(),
+                header,
+            );
+            for (i, l) in file.lines.iter().enumerate() {
+                if l.number(side).is_none()
+                    || !(first..first + usize::from(body.height)).contains(&l.aligned)
+                {
+                    continue;
+                }
+                let rect = Rect::new(body.x, body.y + (l.aligned - first) as u16, body.width, 1);
+                hits.add(rect, Target::Source(i, side));
+                code_line(
+                    frame,
+                    rect,
+                    file,
+                    i,
+                    view,
+                    !c.overlay()
+                        && view.focus == Pane::Code
+                        && i == view.line
+                        && current.side(view.side) == side,
+                );
+            }
+        }
+        return if view.focus == Pane::Files {
+            tree
+        } else if current.side(view.side) == Before {
+            before
+        } else {
+            after
+        };
+    }
     let first = page(view.line, lines.height);
     for (i, _) in file
         .lines
@@ -384,7 +428,7 @@ fn review(
     {
         hits.add(
             Rect::new(lines.x, lines.y + (i - first) as u16, lines.width, 1),
-            Target::Source(i),
+            Target::Source(i, file.lines[i].side(view.side)),
         );
         code_line(
             frame,
