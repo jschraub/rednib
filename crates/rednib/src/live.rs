@@ -1,5 +1,6 @@
 use crate::Controls;
 use rednib_app::App;
+use rednib_core::queue::Decisions;
 use rednib_core::{Change, State, inbox::Pull};
 use rednib_infra::github::{Discovery, Failure, Github, Repo, name, repository};
 use rednib_infra::{cache::Cache, settings};
@@ -30,9 +31,9 @@ struct Source {
     repo: Option<String>,
 }
 impl Source {
-    fn rows(&self, pulls: &[Pull]) -> Vec<Change> {
+    fn rows(&self, pulls: &[Pull], decisions: &Decisions) -> Vec<Change> {
         let time = now();
-        pulls
+        let mut rows: Vec<_> = pulls
             .iter()
             .filter_map(|p| {
                 if self
@@ -51,9 +52,27 @@ impl Source {
                     }
                     row.description = format!("{} / {}", reasons.join(", "), row.description);
                 }
-                Some(row)
+                let local = decisions.get(&p.id).cloned().unwrap_or_default();
+                let (rank, reason) = local.priority(p, &self.config.priority)?;
+                let seen = if local.seen.as_ref() == Some(&p.revision) && local.updated == p.updated
+                {
+                    "Seen"
+                } else {
+                    "New"
+                };
+                row.description = format!(
+                    "{seen} / {reason} / {} / {}",
+                    self.config.priority.size(p),
+                    row.description
+                );
+                Some((
+                    (rank, p.requested_at.as_ref().unwrap_or(&p.created), p.id),
+                    row,
+                ))
             })
-            .collect()
+            .collect();
+        rows.sort_by_key(|r| r.0);
+        rows.into_iter().map(|r| r.1).collect()
     }
     fn read(&self) -> Result<Page, Failure> {
         let api = Github::authenticate(&self.login, &self.credential)?;
@@ -78,6 +97,8 @@ impl Source {
     }
 }
 pub struct Live {
+    decisions: Decisions,
+    opened: Option<u64>,
     cache: Cache,
     updated: Option<i64>,
     source: Source,
@@ -157,9 +178,12 @@ impl Live {
             .flatten();
         let updated = snapshot.as_ref().map(|s| s.updated);
         let pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
-        app.changes = source.rows(&pulls);
+        let decisions = cache.local("queue").map_err(io::Error::other)?;
+        app.changes = source.rows(&pulls, &decisions);
         app.state = State::initial(&app.changes);
         let mut live = Self {
+            decisions,
+            opened: None,
             cache,
             updated,
             source,
@@ -193,6 +217,22 @@ impl Live {
         });
     }
     pub fn after_input(&mut self, app: &mut App, c: &mut Controls) {
+        if app.state.review.is_none() {
+            if self.opened.take().is_some() {
+                app.changes = self.source.rows(&self.pulls, &self.decisions);
+            }
+        } else if self.opened.is_none()
+            && let Some(p) = self.pulls.iter().find(|p| Some(p.id) == app.state.selected)
+        {
+            self.opened = Some(p.id);
+            let mut next = self.decisions.clone();
+            next.entry(p.id).or_default().mark(p);
+            if self.cache.save("queue", &next).is_ok() {
+                self.decisions = next;
+            } else {
+                c.notice = "Cannot save seen state".into();
+            }
+        }
         if self.source.repo.is_none()
             && app.state.review.is_some()
             && let Some(i) = app.state.index(&app.changes)
@@ -266,7 +306,7 @@ impl Live {
                 }
                 self.source.uid = Some(uid);
                 self.pulls = pulls;
-                app.changes = self.source.rows(&self.pulls);
+                app.changes = self.source.rows(&self.pulls, &self.decisions);
             }
             Err(e) => {
                 c.workspace = format!(

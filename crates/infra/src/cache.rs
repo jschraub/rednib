@@ -23,6 +23,7 @@ impl Cache {
             .map_err(io::Error::other)?;
         db.execute_batch("PRAGMA journal_mode=WAL;
           CREATE TABLE IF NOT EXISTS accounts(login TEXT PRIMARY KEY, uid INTEGER NOT NULL, selected TEXT);
+          CREATE TABLE IF NOT EXISTS local(login TEXT,key TEXT,value TEXT NOT NULL,PRIMARY KEY(login,key));
           CREATE TABLE IF NOT EXISTS snapshots(login TEXT,repo TEXT,updated INTEGER,payload TEXT NOT NULL,PRIMARY KEY(login,repo));").map_err(io::Error::other)?;
         Ok(Self {
             db,
@@ -44,6 +45,31 @@ impl Cache {
                 },
             )
             .optional()
+    }
+    pub fn local<T: serde::de::DeserializeOwned + Default>(
+        &self,
+        key: &str,
+    ) -> rusqlite::Result<T> {
+        let raw: Option<String> = self
+            .db
+            .query_row(
+                "SELECT value FROM local WHERE login=? AND key=?",
+                params![self.login, key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match raw {
+            None => Ok(T::default()),
+            Some(data) => serde_json::from_str(&data).map_err(|_| rusqlite::Error::InvalidQuery),
+        }
+    }
+    pub fn save<T: serde::Serialize>(&self, key: &str, value: &T) -> rusqlite::Result<()> {
+        let text = serde_json::to_string(value).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        self.db.execute(
+            "INSERT OR REPLACE INTO local VALUES(?,?,?)",
+            params![self.login, key, text],
+        )?;
+        Ok(())
     }
     pub fn load(&self, repo: &str) -> rusqlite::Result<Option<Snapshot>> {
         self.db

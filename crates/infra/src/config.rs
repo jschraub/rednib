@@ -42,6 +42,7 @@ pub struct Override {
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Workspace {
+    pub priority: rednib_core::queue::Priority,
     pub discovery: rednib_core::inbox::Rules,
     pub organizations: Vec<String>,
     pub exclude: Vec<String>,
@@ -261,6 +262,9 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
     })
 }
 fn validate(w: &Workspace) -> Result<(), String> {
+    if !w.priority.bands.is_sorted() {
+        return Err("Sort priority bands in ascending order".into());
+    }
     if w.organizations.iter().any(|org| !name(org)) || w.exclude.iter().any(|r| !repository(r)) {
         return Err("Invalid organization or excluded repository".into());
     }
