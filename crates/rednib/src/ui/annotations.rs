@@ -118,15 +118,18 @@ fn tabs(frame: &mut Frame, area: Rect, hits: &mut Hits, g: &Groups) {
         } else {
             ["Drafts", "Notes", "Instructions"][group]
         };
-        let text = if group == active {
-            format!(" [{label} {n}] ")
-        } else {
-            format!(" {label} {n} ")
-        };
+        let text = format!(" {label} {n} ");
         let rect = Rect::new(x, area.y, text.len() as u16, 1).intersection(area);
         let style = Style::new().fg(ink(group));
         frame.render_widget(
-            Span::styled(text, if group == active { style.bold() } else { style }),
+            Span::styled(
+                text,
+                if group == active {
+                    style.reversed()
+                } else {
+                    style
+                },
+            ),
             rect,
         );
         hits.add(rect, Target::Annotation(group, None));

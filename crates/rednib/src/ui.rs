@@ -65,13 +65,12 @@ fn marked_row<'a>(
         return;
     }
     let target = Rect::new(area.x, area.y + y as u16, area.width, 1);
-    let style = if active {
-        Style::new().reversed().bold()
-    } else {
-        Style::new()
-    };
-    frame.buffer_mut().set_style(target, style);
-    let mut marker = marker.into();
+    if active {
+        frame
+            .buffer_mut()
+            .set_style(target, Style::new().reversed());
+    }
+    let marker = marker.into();
     let width = marker.width() as u16;
     let end = target.right().saturating_sub(1);
     let mut content = Rect {
@@ -80,9 +79,6 @@ fn marked_row<'a>(
     };
     if width > 0 && content.width >= width + 3 {
         content.width -= width + 1;
-        if active && marker.style.fg.is_some() {
-            marker = marker.bg(Color::Rgb(66, 66, 66));
-        }
         frame.render_widget(marker, Rect::new(end - width, target.y, width, 1));
     }
     frame.render_widget(Paragraph::new(format!("  {}", safe(text))), content);
@@ -212,15 +208,11 @@ fn pull_list(
             width: area.width.saturating_sub(2),
             ..cell(area)
         };
-        let secondary = if active {
-            Style::default()
-        } else {
-            Style::default().dim()
-        };
+        let secondary = Style::default().dim();
         if active {
             frame
                 .buffer_mut()
-                .set_style(Rect::new(rows.x, y, w, 1), Style::new().reversed().bold());
+                .set_style(Rect::new(rows.x, y, w, 1), Style::new().reversed());
             draw_pointer(frame, cell(pointer));
         }
         let id = format!("#{}", c.number.unwrap_or_default());
@@ -398,9 +390,7 @@ fn repository_list(
                 let repo = &app.changes[i];
                 let active = !c.overlay() && index == i;
                 if active {
-                    frame
-                        .buffer_mut()
-                        .set_style(area, Style::new().reversed().bold());
+                    frame.buffer_mut().set_style(area, Style::new().reversed());
                     draw_pointer(frame, area);
                 }
                 if let Some(n) = c.picker.collapsed(repo) {
@@ -427,11 +417,7 @@ fn repository_list(
                         .split_once('/')
                         .map_or(repo.project.as_str(), |p| p.1)
                 };
-                let secondary = if active {
-                    Style::default()
-                } else {
-                    Style::default().dim()
-                };
+                let secondary = Style::default().dim();
                 clipped(
                     frame,
                     Rect {
@@ -636,7 +622,7 @@ fn reader(
     draw_pointer(frame, active);
     frame
         .buffer_mut()
-        .set_style(active, Style::new().reversed().bold());
+        .set_style(active, Style::new().reversed());
     hits.add(area, Target::Text(first));
 }
 
@@ -1451,13 +1437,13 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
         }
         let disabled = b.disabled(app, controls).is_some();
         let label = b.display_label(controls);
-        let style = if active {
-            Style::new().reversed().bold()
-        } else if disabled {
-            Style::new().dim()
-        } else {
-            Style::new()
-        };
+        let mut style = Style::new();
+        if disabled {
+            style = style.dim();
+        }
+        if active {
+            style = style.reversed();
+        }
         frame
             .buffer_mut()
             .set_style(Rect::new(rows.x, y, rows.width, 1), style);
@@ -2065,15 +2051,20 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         if mono {
             cell.fg = Color::Reset;
             cell.bg = Color::Reset;
-        } else if cell.modifier.contains(Modifier::REVERSED) {
+            continue;
+        }
+        // Resolve the selection independently of foreground and typography.
+        if cell.modifier.contains(Modifier::REVERSED) {
             cell.modifier.remove(Modifier::REVERSED);
             if cell.bg == Color::Reset {
-                cell.bg = Color::Rgb(66, 66, 66);
-                if !accented {
-                    cell.fg = Color::White;
-                }
+                cell.bg = if theme == Theme::Light {
+                    Color::Rgb(226, 230, 235)
+                } else {
+                    Color::Rgb(66, 66, 66)
+                };
             }
-        } else if theme == Theme::Light {
+        }
+        if theme == Theme::Light {
             if cell.bg == Color::Reset {
                 cell.bg = Color::White;
             }
@@ -2607,6 +2598,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cursor_motion_preserves_text_styles() {
+        use rednib_core::inbox::Pull;
+        for theme in [Theme::Dark, Theme::Light, Theme::Terminal, Theme::Enhanced] {
+            let mut app = App::load(&Demo);
+            app.changes = [1, 2]
+                .map(|id| {
+                    Pull {
+                        id,
+                        number: id,
+                        title: format!("Change {id}"),
+                        author: "sam".into(),
+                        repo: format!("studio/site{id}"),
+                        ..Default::default()
+                    }
+                    .row(0)
+                })
+                .into();
+            app.state.preview_hidden = true;
+            let mut c = Controls::default();
+            c.prefs.theme = theme;
+            let mut term = Terminal::new(TestBackend::new(110, 24)).unwrap();
+            for view in ["Inbox", "Repositories", "Commands"] {
+                c.inbox_label = if view == "Repositories" {
+                    view
+                } else {
+                    "Inbox"
+                };
+                if view == "Commands" {
+                    let _ = c.invoke(&mut app, Command::Palette);
+                }
+                let mut render = |index: usize| {
+                    if let Some(dialog) = &mut c.dialog {
+                        dialog.selected = index
+                    } else {
+                        app.state.selected = Some(app.changes[index].id)
+                    }
+                    term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                        .unwrap();
+                    term.backend().buffer().clone()
+                };
+                let first = render(0);
+                let second = render(1);
+                let mut changed = 0;
+                for (a, b) in first.content.iter().zip(&second.content) {
+                    if a.bg != b.bg && a.symbol() == b.symbol() && !a.symbol().trim().is_empty() {
+                        assert_eq!(
+                            (a.fg, a.modifier),
+                            (b.fg, b.modifier),
+                            "{theme:?} {view} {}",
+                            a.symbol()
+                        );
+                        changed += 1;
+                    }
+                }
+                assert!(changed >= 8, "{theme:?} {view}");
+            }
+        }
+    }
     #[test]
     fn palette_aligns_shortcuts_and_separates_the_selected_description() {
         let mut app = App::load(&Demo);
