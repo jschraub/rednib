@@ -25,6 +25,19 @@ impl Controls {
             return Some(self.import_pending(c, v, n));
         }
         let (name, arg) = action.split_once(' ').unwrap_or((action, ""));
+        if matches!(
+            name,
+            "approve"
+                | "comment-only"
+                | "changes"
+                | "acknowledge"
+                | "block"
+                | "unblock"
+                | "summary"
+                | "template"
+        ) {
+            return Some(self.readiness(name, arg));
+        }
         if matches!(name, "exclude" | "include" | "fallback") {
             return Some(self.select_item(name, arg));
         }
@@ -36,6 +49,46 @@ impl Controls {
             _ => None,
         }
     }
+    fn readiness(&mut self, name: &str, arg: &str) -> Result<String, String> {
+        use rednib_core::publication::Verdict;
+        let s = self.local.active.as_mut().ok_or("Open :submit first")?;
+        let mut w = s.work.clone();
+        let sel = &mut w.selection;
+        sel.acknowledged = false;
+        match name {
+            "approve" => sel.verdict = Some(Verdict::Approve),
+            "comment-only" => sel.verdict = Some(Verdict::Comment),
+            "changes" => sel.verdict = Some(Verdict::Changes),
+            "acknowledge" => sel.acknowledged = true,
+            "summary" => sel.summary = arg.into(),
+            "template" => {
+                sel.summary = match arg {
+                    "review" => "## Review\n\n## Verification".into(),
+                    "changes" => "## Requested changes\n\n## Rationale".into(),
+                    _ => return Err("Use :template review or :template changes".into()),
+                }
+            }
+            _ => {
+                let n = arg
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n > 0 && n <= w.items.len())
+                    .ok_or("Specify an item number")?;
+                if name == "block" {
+                    sel.blocking.insert(n);
+                } else {
+                    sel.blocking.remove(&n);
+                }
+            }
+        }
+        self.local
+            .db
+            .as_mut()
+            .unwrap()
+            .save_work(s, w)
+            .map_err(|e| e.to_string())?;
+        Ok("Local selection saved / :submit to preview".into())
+    }
     fn select_item(&mut self, name: &str, arg: &str) -> Result<String, String> {
         let s = self.local.active.as_mut().ok_or("Start a review")?;
         let n = arg
@@ -44,6 +97,7 @@ impl Controls {
             .filter(|&n| n > 0 && n <= s.work.items.len())
             .ok_or("Choose an item number")?;
         let mut w = s.work.clone();
+        w.selection.acknowledged = false;
         match name {
             "exclude" => {
                 w.selection.excluded.insert(n);

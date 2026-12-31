@@ -169,12 +169,32 @@ use std::collections::BTreeSet;
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Selection {
+    pub verdict: Option<Verdict>,
+    pub blocking: BTreeSet<usize>,
+    pub acknowledged: bool,
+    pub summary: String,
     pub excluded: BTreeSet<usize>,
     pub fallback: BTreeSet<usize>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Verdict {
+    Approve,
+    Comment,
+    Changes,
+}
+impl Verdict {
+    pub fn event(&self) -> &'static str {
+        match self {
+            Self::Approve => "APPROVE",
+            Self::Comment => "COMMENT",
+            Self::Changes => "REQUEST_CHANGES",
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Operation {
     Review {
+        verdict: Option<Verdict>,
         summary: String,
         comments: Vec<Inline>,
     },
@@ -192,8 +212,15 @@ impl Action {
     pub fn describe(&self) -> String {
         let mut out = format!("Items {:?}\n", self.items);
         match &self.op {
-            Operation::Review { summary, comments } => {
-                out += &format!("Summary\n{summary}\n");
+            Operation::Review {
+                summary,
+                comments,
+                verdict,
+            } => {
+                out += &format!(
+                    "Verdict: {}\nSummary\n{summary}\n",
+                    verdict.as_ref().map_or("None", Verdict::event)
+                );
                 for row in comments {
                     out += &format!(
                         "\n{} {} {}-{}\nOriginal:\n{}\nOutgoing:\n{}\n",
@@ -238,7 +265,14 @@ impl Preview {
             plan.problems
                 .push("Existing GitHub pending review / inspect :pending".into())
         }
+        if !d.open || d.locked || d.permission.is_empty() {
+            plan.problems
+                .push("Closed, locked or permission unknown".into())
+        }
         let mut summary = vec![];
+        if !selection.summary.trim().is_empty() {
+            summary.push(selection.summary.clone())
+        }
         let mut comments = vec![];
         let mut items = vec![];
         for (i, item) in w.items.iter().enumerate() {
@@ -291,9 +325,32 @@ impl Preview {
             }
             items.push(n);
         }
+        match selection.verdict {
+            None => plan
+                .problems
+                .push("Choose :approve, :comment-only or :changes".into()),
+            Some(Verdict::Approve | Verdict::Changes)
+                if d.author.eq_ignore_ascii_case(&d.login) =>
+            {
+                plan.problems
+                    .push("Own change / choose :comment-only".into())
+            }
+            Some(Verdict::Approve) if !selection.blocking.is_empty() && !selection.acknowledged => {
+                plan.problems
+                    .push("Blocking concerns / :acknowledge to approve".into())
+            }
+            Some(Verdict::Changes) if summary.is_empty() => {
+                plan.problems.push("Request changes needs :summary".into())
+            }
+            Some(Verdict::Comment) if summary.is_empty() && comments.is_empty() => plan
+                .problems
+                .push("Add a summary or inline comment, or post one reply".into()),
+            _ => (),
+        }
         plan.actions.push(Action {
             items,
             op: Operation::Review {
+                verdict: selection.verdict.clone(),
                 summary: summary.join("\n\n"),
                 comments,
             },
@@ -313,6 +370,17 @@ impl Preview {
                 .map_or(String::new(), |c| c.pins.label()),
             self.excluded
         );
+        out += &format!(
+            "Verdict {:?} / blocking {:?} / {} unfinished / {} unreviewed files / merge requirements unknown\n:approve / :comment-only / :changes / :summary TEXT\n",
+            s.work.selection.verdict,
+            s.work.selection.blocking,
+            s.work.unfinished.len(),
+            s.source
+                .files
+                .iter()
+                .filter(|f| s.work.progress.label(f) != "[x] ")
+                .count()
+        );
         for e in &self.problems {
             out += &format!("Blocked: {e}\n")
         }
@@ -321,5 +389,78 @@ impl Preview {
             out += &a.describe()
         }
         out + "\n:edit N / :exclude N / :include N / :general N / :fallback N"
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    pub fn fixture() -> (Session, Discussion) {
+        let rev: crate::comparison::Commit = "a".repeat(40).try_into().unwrap();
+        let mut s = Session {
+            id: 1,
+            version: 1,
+            source: crate::Change {
+                comparison: Some(Comparison {
+                    pins: crate::comparison::Pins {
+                        base: rev.clone(),
+                        head: rev.clone(),
+                        target: rev.clone(),
+                    },
+                    files: vec![],
+                    truncated: false,
+                }),
+                ..Default::default()
+            },
+            work: Default::default(),
+        };
+        s.work.items.push(Item {
+            link: None,
+            placement: None,
+            replacement: None,
+            text: "secret".into(),
+            destination: Destination::Note,
+            copied_from: None,
+            original: Location {
+                revision: None,
+                path: String::new(),
+                side: Side::After,
+                first: 0,
+                last: 0,
+                source: String::new(),
+            },
+        });
+        (
+            s,
+            Discussion {
+                head: rev.id().into(),
+                base: rev.id().into(),
+                login: "sam".into(),
+                author: "lee".into(),
+                permission: "READ".into(),
+                open: true,
+                ..Default::default()
+            },
+        )
+    }
+    #[test]
+    fn verdict_requires_deliberate_readiness() {
+        let (mut s, mut d) = fixture();
+        let blocked = |s: &Session, d: &Discussion| !Preview::build(s, d).problems.is_empty();
+        assert!(blocked(&s, &d));
+        s.work.selection.verdict = Some(Verdict::Approve);
+        assert!(!blocked(&s, &d));
+        assert!(!Preview::build(&s, &d).render(&s, &d).contains("secret"));
+        s.work.selection.blocking.insert(1);
+        assert!(blocked(&s, &d));
+        s.work.selection.acknowledged = true;
+        assert!(!blocked(&s, &d));
+        d.author = "sam".into();
+        assert!(blocked(&s, &d));
+        s.work.selection.verdict = Some(Verdict::Comment);
+        assert!(blocked(&s, &d));
+        s.work.selection.summary = "ok".into();
+        assert!(!blocked(&s, &d));
+        d.permission.clear();
+        assert!(blocked(&s, &d));
     }
 }

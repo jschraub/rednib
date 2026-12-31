@@ -330,6 +330,7 @@ impl Controls {
                 }
                 let s = self.local.active.as_mut().unwrap();
                 let mut next = s.work.clone();
+                next.selection.acknowledged = false;
                 if let Some(i) = e.slot {
                     next.unfinished.remove(i);
                 }
