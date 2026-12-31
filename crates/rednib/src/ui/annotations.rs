@@ -26,9 +26,8 @@ pub(super) fn height(g: &Groups, work: &Work, width: u16) -> u16 {
         })
         .max()
         .unwrap_or(1)
-        .clamp(1, 6);
-    let related = g.ordered().count().saturating_sub(1).min(4);
-    (3 + lines + related + usize::from(related > 0)) as u16
+        .clamp(3, 6);
+    (3 + lines) as u16 + u16::from(g.ordered().nth(1).is_some())
 }
 
 pub(super) fn summaries(
@@ -38,22 +37,20 @@ pub(super) fn summaries(
     g: &Groups,
     work: &Work,
     theme: Theme,
-    expanded: bool,
 ) {
-    let entries = g.ordered().skip(usize::from(expanded));
-    for (i, key @ (group, pos)) in entries.take(area.height.into()).enumerate() {
+    for (i, key @ (group, pos)) in g.ordered().take(area.height.into()).enumerate() {
         let target = Rect::new(area.x, area.y + i as u16, area.width, 1);
         let (unfinished, item) = g.item(work, key);
         let n = g.count(group);
-        let name = if n == 1 && !expanded {
+        let name = if n == 1 {
             ["1 review draft", "1 private note", "1 instruction"][group]
         } else {
             item.destination.label()
         };
         let mut spans = vec![Span::raw("  ")];
-        if !expanded && i == 0 {
+        if i == 0 {
             spans.push(Span::raw("[Enter] ").bold());
-        } else if !expanded {
+        } else {
             spans.push(Span::raw("        "));
         }
         let number = if n > 1 {
@@ -118,8 +115,7 @@ pub(super) fn panel(
     let (unfinished, item) = g.item(work, g.active());
     let loc = item.location();
     let n = g.count(group);
-    let more = g.ordered().count().saturating_sub(1);
-    let extra = usize::from(more > 0 && area.height >= 6) as u16;
+    let extra = u16::from(g.ordered().nth(1).is_some() && area.height >= 7);
     let panel = Rect {
         height: area.height - extra,
         ..area
@@ -128,10 +124,8 @@ pub(super) fn panel(
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
     tabs(frame, panel, hits, g);
-    let count = more.min(4).min(inner.height.saturating_sub(2).into()) as u16;
-    let [heading, body, related] =
-        Layout::vertical([Length(u16::from(inner.height > 1)), Fill(1), Length(count)])
-            .areas(inner);
+    let [heading, body] =
+        Layout::vertical([Length(u16::from(inner.height > 1)), Fill(1)]).areas(inner);
     let kind = match item.replacement {
         Some(true) => "Included suggestion",
         Some(false) => "Excluded suggestion",
@@ -163,7 +157,6 @@ pub(super) fn panel(
         .saturating_sub(body.height.into())
         .min(u16::MAX.into()) as u16;
     frame.render_widget(text.scroll((g.scroll.min(last), 0)), body);
-    summaries(frame, related, hits, g, work, theme, true);
     let actions = c.modal_actions();
     modal_hints(frame, bottom(panel), hits, &actions[..2]);
     if extra > 0 {

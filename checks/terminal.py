@@ -483,7 +483,7 @@ def editor_navigation(binary, home):
         click(11, "Save")
         step(fd, b"\r")
         assert "Review draft" in header(headers[fd], 40, 7)
-        click(9, "Back")
+        click(11, "Back")
         del headers[fd]
         os.write(fd, b"q")
     with session([binary, "resume", "1"], home) as (fd, _, data):
@@ -512,14 +512,20 @@ def inline_groups(binary, home):
             step(fd, b"\x13")
         click(7, "second")
         assert "[Notes 2]" in line(5) and "2/2" in line(6) and "second" in line(7), line(5)
-        assert "first" in line(8) and "public" in line(9)
+        def check_spacing():
+            for y in (8, 9):
+                assert not line(y).rsplit("│", 2)[1].strip(), line(y)
+            assert "Back" in line(10) and "saved.get" in line(12), line(10)
+        assert "Drafts 1" in line(5)
+        check_spacing()
         click(5, "Draft")
         assert "public" in line(7)
+        check_spacing()
         step(fd, b"\x1b[C")
         assert "second" in line(7)
         step(fd, DOWN)
         assert "first" in line(7)
-        click(8, "second")
+        click(11, "Item")
         assert "second" in line(7)
         step(fd, b"\x1b")
         assert "Prepare" in line(4) and "second" in line(7)
