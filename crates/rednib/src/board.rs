@@ -615,7 +615,7 @@ impl Controls {
         std::thread::spawn(move || {
             let mut s = session;
             let result = access
-                .connect(Default::default())
+                .publication_client()
                 .and_then(|api| db.submit(&mut s, &data, &plan, &api, &flag));
             let _ = tx.send((db, s, result));
         });

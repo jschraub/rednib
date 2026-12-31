@@ -155,7 +155,7 @@ def scenario(test, mode):
                     host.release.set()
                 if b"example.rs" not in step(fd, b"\r"):
                     receive(fd, b"example.rs")
-                assert host.identities == identities + 1
+                assert host.identities == identities, host.identities
                 os.write(fd, b"q")
                 return
             if b"example.rs" not in step(fd, b"\r"):
@@ -164,6 +164,7 @@ def scenario(test, mode):
             if b"Submission" not in preview:
                 receive(fd, b"Submission")
             if mode == "success":
+                assert host.identities == 1, host.identities
                 palette_action(fd, b"edit summary")
                 for ch in b"Looks good":
                     step(fd, bytes([ch]))
@@ -245,6 +246,7 @@ def scenario(test, mode):
                     assert "Failed" in outcomes[3]
             return
         request, = host.writes
+        assert host.identities >= 2, "Publication requires fresh verification"
         assert request["variables"]["input"] == dict(pullRequestId="pr", commitOID=head,
             event="COMMENT", body="Looks good", threads=[])
         with sqlite3.connect(next(Path(home).rglob("reviews.sqlite"))) as db:

@@ -68,6 +68,8 @@ Repository-provided guidance requires explicit trust. Read approved guidance fro
 
 Bind each connection to a credential source and expected account. Support existing `gh` or `glab` authentication, the operating system credential store, environment variables and external credential commands. Prefer existing CLI authentication when the account can be verified. Block a mismatched connection and explain how to correct it. Leave the user's CLI identity unchanged.
 
+RedNib checks the configured credential source on each GitHub read operation. It reuses the verified account and HTTP connection in memory while the credential and workspace stay the same. A changed credential or a GitHub authentication rejection requires fresh account verification on the next read. Publication always verifies the account independently.
+
 Delegate AI authentication to installed agents through supported interfaces. Discover their availability, authentication status and models. Resolve provider and model defaults at launch unless explicitly overridden. The writer inherits the review agent unless separately configured and always uses only supplied context. If an agent is absent, explain why it is unavailable and keep manual review working.
 
 Use `skills` for all skill requirements, by installed name or path to `SKILL.md`. If a selected skill cannot be resolved, name it and block the affected run until the reviewer restores it or changes the selection. Manual review stays available.

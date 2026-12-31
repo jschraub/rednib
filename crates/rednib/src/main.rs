@@ -52,14 +52,15 @@ impl Drop for Screen {
 }
 
 fn authenticate(
+    reads: &rednib_infra::github::ReadSession,
     login: &str,
     source: &rednib_infra::config::Credential,
 ) -> Result<rednib_infra::github::Github, rednib_infra::github::Failure> {
     #[cfg(test)]
     if let Ok(port) = std::env::var("REDNIB_TEST_PORT") {
-        return rednib_infra::github::Github::simulated(port.parse().unwrap());
+        return reads.simulated(port.parse().unwrap());
     }
-    rednib_infra::github::Github::authenticate(login, source)
+    reads.authenticate(login, source)
 }
 fn main() -> io::Result<()> {
     if cli::Options::read()?.offline()? {

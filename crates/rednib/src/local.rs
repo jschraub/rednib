@@ -635,6 +635,7 @@ fn update_then_prepare_and_reopen_offline() {
     c.local.active = Some(db.start("github:7", &row, &view).unwrap());
     c.local.db = Some(db);
     c.explorer.access = Some(crate::explore::Access {
+        reads: Default::default(),
         archive: None,
         pull: pull.clone(),
         store: store.clone(),

@@ -24,7 +24,7 @@ impl Github {
             .map_err(|_| Failure::Offline)?;
         match r.status().as_u16() {
             200 => (),
-            401 => return Err(Failure::Rejected),
+            401 => return Err(t.reject()),
             429 => return Err(Failure::Limited),
             _ => return Err(Failure::Denied),
         }
