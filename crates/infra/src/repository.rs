@@ -207,6 +207,74 @@ impl Store {
         };
         self.stage(pins, &remote, full, stop)
     }
+    fn matches(&self, path: &Path) -> bool {
+        if !path.join(".git").exists() {
+            return false;
+        }
+        let Ok(remotes) = output(
+            path,
+            &[
+                "config",
+                "--local",
+                "--no-includes",
+                "--get-regexp",
+                r"^remote\..*\.url$",
+            ],
+        ) else {
+            return false;
+        };
+        String::from_utf8_lossy(&remotes).lines().any(|line| {
+            let Some((_, url)) = line.split_once(' ') else {
+                return false;
+            };
+            [
+                "https://github.com/",
+                "git@github.com:",
+                "ssh://git@github.com/",
+            ]
+            .iter()
+            .any(|prefix| {
+                url.strip_prefix(prefix).is_some_and(|r| {
+                    r.trim_end_matches('/')
+                        .trim_end_matches(".git")
+                        .eq_ignore_ascii_case(&self.repo)
+                })
+            })
+        })
+    }
+    pub fn discover(&self, root: &Path, depth: u8, stop: &Stop) -> io::Result<Vec<PathBuf>> {
+        let mut pending = vec![(root.to_owned(), depth.min(8))];
+        let mut found = vec![];
+        while let Some((dir, level)) = pending.pop() {
+            check(stop)?;
+            if dir.join(".git").exists() {
+                if self.matches(&dir) {
+                    found.push(dir)
+                }
+                continue;
+            }
+            if level > 0 {
+                for entry in fs::read_dir(dir)? {
+                    let e = entry?;
+                    if e.file_type()?.is_dir() {
+                        pending.push((e.path(), level - 1))
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+    pub fn seed(&self, pins: &Pins, path: &Path, stop: &Stop) -> io::Result<u64> {
+        let path = path.canonicalize()?;
+        if !self.matches(&path) {
+            return Err(io::Error::other(
+                "Local mapping does not match GitHub repository",
+            ));
+        }
+        let url = reqwest::Url::from_directory_path(path)
+            .map_err(|_| io::Error::other("Invalid seed path"))?;
+        self.stage(pins, url.as_str(), true, stop)
+    }
     fn stage(&self, pins: &Pins, remote: &str, full: bool, stop: &Stop) -> io::Result<u64> {
         let _lock = self.lock()?;
         check(stop)?;
@@ -314,6 +382,30 @@ mod tests {
                 target: id,
             },
         )
+    }
+    #[test]
+    fn seed_survives_deletion_and_leaves_dirty_index_alone() {
+        let (_root, dev, store, pins) = fixture();
+        let stop = Stop::default();
+        assert!(store.seed(&pins, &dev, &stop).is_err());
+        output(
+            &dev,
+            &["remote", "add", "origin", "git@github.com:org/ui.git"],
+        )
+        .unwrap();
+        fs::write(dev.join("file"), "local").unwrap();
+        output(&dev, &["add", "file"]).unwrap();
+        let before = fs::read(dev.join(".git/index")).unwrap();
+        assert_eq!(
+            store.discover(dev.parent().unwrap(), 1, &stop).unwrap(),
+            std::slice::from_ref(&dev)
+        );
+        store.seed(&pins, &dev, &stop).unwrap();
+        assert_eq!(fs::read(dev.join(".git/index")).unwrap(), before);
+        assert_eq!(fs::read(dev.join("file")).unwrap(), b"local");
+        fs::remove_dir_all(dev).unwrap();
+        store.verify(&stop).unwrap();
+        assert_eq!(store.read(&pins.head, "file", 50).unwrap(), b"original\n");
     }
     #[test]
     fn only_verified_generations_become_current() {
