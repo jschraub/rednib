@@ -40,10 +40,28 @@ fn page(index: usize, height: u16) -> usize {
     index / count * count
 }
 
-fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, c: &Controls) {
+fn rule(borders: Borders, theme: Theme) -> Block<'static> {
+    let block = Block::new().borders(borders);
+    if theme == Theme::Ascii {
+        block.border_set(ratatui::symbols::border::Set {
+            top_left: "+",
+            top_right: "+",
+            bottom_left: "+",
+            bottom_right: "+",
+            vertical_left: "|",
+            vertical_right: "|",
+            horizontal_top: "-",
+            horizontal_bottom: "-",
+        })
+    } else {
+        block
+    }
+}
+
+fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, c: &Controls) -> Rect {
     let Some(index) = app.state.index(&app.changes) else {
         frame.render_widget("No proposed changes", area);
-        return;
+        return area;
     };
     let list = if app.state.preview_hidden || c.zoom || area.height < 5 {
         area
@@ -73,6 +91,7 @@ fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, c: &Controls
             }
         };
         hits.add(edge, Target::Divider(area, vertical));
+        let block = rule(border, c.prefs.theme);
         let c = &app.changes[index];
         let lines = vec![
             Line::from(format!(" {}  #{}", safe(&c.project), c.id)).bold(),
@@ -84,7 +103,7 @@ fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, c: &Controls
         ];
         frame.render_widget(
             Paragraph::new(lines)
-                .block(Block::new().borders(border))
+                .block(block)
                 .wrap(Wrap { trim: false }),
             preview,
         );
@@ -107,11 +126,19 @@ fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, c: &Controls
             index == first + y,
         );
     }
+    list
 }
 
-fn review(frame: &mut Frame, app: &App, area: Rect, view: &Review, hits: &mut Hits, c: &Controls) {
+fn review(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    view: &Review,
+    hits: &mut Hits,
+    c: &Controls,
+) -> Rect {
     let Some(change) = app.state.index(&app.changes).map(|i| &app.changes[i]) else {
-        return;
+        return area;
     };
     let files = &change.files;
     let (tree, code) = if area.width >= 56 && !c.zoom && !c.prefs.collapsed {
@@ -121,7 +148,7 @@ fn review(frame: &mut Frame, app: &App, area: Rect, view: &Review, hits: &mut Hi
             Fill(1),
         ])
         .areas(area);
-        frame.render_widget(Block::new().borders(Borders::LEFT), divider);
+        frame.render_widget(rule(Borders::LEFT, c.prefs.theme), divider);
         hits.add(divider, Target::Divider(area, false));
         (tree, code)
     } else if view.focus == Pane::Files {
@@ -149,10 +176,10 @@ fn review(frame: &mut Frame, app: &App, area: Rect, view: &Review, hits: &mut Hi
     }
     let Some(file) = files.get(view.open) else {
         frame.render_widget("No changed files", area);
-        return;
+        return area;
     };
     if code.is_empty() {
-        return;
+        return tree;
     }
     let [name, lines] = Layout::vertical([Length(1), Fill(1)]).areas(code);
     frame.render_widget(Line::from(safe(&file.path)).bold(), name);
@@ -176,6 +203,11 @@ fn review(frame: &mut Frame, app: &App, area: Rect, view: &Review, hits: &mut Hi
             view.focus == Pane::Code && view.line == i,
         );
     }
+    if view.focus == Pane::Files {
+        tree
+    } else {
+        code
+    }
 }
 
 fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
@@ -184,8 +216,8 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
         return;
     };
     let area = frame.area().centered(Max(72), Max(17));
-    let block = Block::bordered().title(if dialog.help {
-        " Help · action or key "
+    let block = rule(Borders::ALL, controls.prefs.theme).title(if dialog.help {
+        " Help / action or key "
     } else {
         " Commands "
     });
@@ -290,24 +322,36 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) 
             Rect::new(header.x, header.y + 1, header.width, 1),
         );
     }
-    let hints = if let Some(view) = &app.state.review {
-        review(frame, app, body, view, hits, controls);
-        match view.focus {
-            Pane::Files => [Review(Open), Review(Right), Review(Back)],
-            Pane::Code => [Review(Left), Review(Back), Help],
-        }
+    let (focused, hints) = if let Some(view) = &app.state.review {
+        (
+            review(frame, app, body, view, hits, controls),
+            match view.focus {
+                Pane::Files => [Review(Open), Review(Right), Review(Back)],
+                Pane::Code => [Review(Left), Review(Back), Help],
+            },
+        )
     } else {
-        inbox(frame, app, body, hits, controls);
-        [Review(Open), Review(TogglePreview), Review(Quit)]
+        (
+            inbox(frame, app, body, hits, controls),
+            [Review(Open), Review(TogglePreview), Review(Quit)],
+        )
     };
     if controls.dialog.is_some() {
         palette(frame, app, controls, hits);
     } else {
+        let footer = Rect {
+            x: focused.x,
+            width: focused.width,
+            ..footer
+        };
         let mut text = String::from("\n");
         for command in hints {
             let b = controls.binding(app, command);
             if let Some(key) = b.keys.first() {
                 let hint = format!(" [{key}] {}  ", b.label);
+                if text.len() - 1 + hint.trim_end().len() > usize::from(footer.width) {
+                    break;
+                }
                 if footer.height == 2 {
                     hits.add(
                         Rect::new(
@@ -325,22 +369,9 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) 
         }
         frame.render_widget(Paragraph::new(text), footer);
     }
-    if theme == Theme::Ascii || (!mono && theme != Theme::Terminal) {
+    if !mono && theme != Theme::Terminal {
         for cell in &mut frame.buffer_mut().content {
-            if theme == Theme::Ascii {
-                match cell.symbol() {
-                    "│" => {
-                        cell.set_symbol("|");
-                    }
-                    "─" => {
-                        cell.set_symbol("-");
-                    }
-                    "┌" | "└" | "┐" | "┘" => {
-                        cell.set_symbol("+");
-                    }
-                    _ => (),
-                }
-            } else if cell.modifier.contains(Modifier::REVERSED) {
+            if cell.modifier.contains(Modifier::REVERSED) {
                 cell.modifier.remove(Modifier::REVERSED);
                 cell.bg = Color::Rgb(66, 66, 66);
                 cell.fg = if cell.symbol() == ">" {

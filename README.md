@@ -34,6 +34,17 @@ Click a row to select, double-click to open, or press `m` to release mouse captu
 
 Interface choices are saved separately in `$XDG_STATE_HOME/rednib/interface.toml` (default `~/.local/state/rednib/interface.toml`). Top-level `mouse`, `footer` and `theme` in `config.toml` override saved choices on launch and reload. Themes: `terminal`, `dark`, `light`, `enhanced` (Powerline font), `mono`, `ascii`. `NO_COLOR` disables color.
 
+### Verify M1
+
+Run `cargo build --release --locked` and `python3 checks/terminal.py target/release/rednib`. The script uses temporary homes, runs the isolated render-failure test and measures 100 adjacent moves each with the preview visible and hidden at 120×36. Timing ends at the PTY frame marker. It excludes network latency and terminal painting.
+
+For live verification, repeat locally in Ghostty and over SSH, with and without tmux where available:
+
+1. Select the second row. Check contrast and the `>` pointer with and without color.
+2. Open it, press `e`, browse to `CHANGELOG.md` and press Enter. Resize below 56 columns and back. Check the active file and selection.
+3. Search for Quit in Ctrl+P, cancel with Escape and return with `b`. Check the original inbox row.
+4. Click, double-click, scroll over Files and drag a divider. Toggle capture with `m` and try native text selection. Quit and check the shell cursor and input.
+
 - [Reviewer experience and command palette](docs/experience.md)
 - [Visual design and terminal interaction](docs/interaction.md)
 - [Rust architecture and functional programming principles](docs/architecture.md)

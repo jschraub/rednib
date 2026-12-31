@@ -10,6 +10,9 @@ import tempfile
 import termios
 import time
 import fcntl
+import json
+import signal
+from contextlib import contextmanager
 
 
 def receive(fd, marker):
@@ -22,25 +25,36 @@ def receive(fd, marker):
     return bytes(data)
 
 
-def check(binary, interrupt):
+FRAME = b"\x1b[?25l"
+DOWN, UP = b"\x1b[B", b"\x1b[A"
+CLICK = b"\x1b[<0;5;4M"
+
+
+def step(master, keys):
+    os.write(master, keys)
+    return receive(master, FRAME)
+
+
+@contextmanager
+def session(command, home, width=120, mono=False, failure=False):
     master, slave = pty.openpty()
     before = termios.tcgetattr(slave)
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 120, 0, 0))
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, width, 0, 0))
+    env = {"HOME": str(home), "TERM": "xterm-256color", "PATH": str(home)}
+    if mono:
+        env["NO_COLOR"] = "1"
     try:
-        with tempfile.TemporaryDirectory() as home, subprocess.Popen(
-            [binary], stdin=slave, stdout=slave, stderr=slave, cwd=home,
-            env={"HOME": home, "TERM": "xterm-256color", "PATH": home}
+        with subprocess.Popen(
+            command, stdin=slave, stdout=slave, stderr=slave, cwd=home, env=env
         ) as process:
             try:
-                data = receive(master, b"Preserve")
+                data = receive(master, b"\x1b[?1049l" if failure else FRAME)
                 assert b"\x1b[?1049h" in data
-                if interrupt:
-                    process.terminate()
-                else:
-                    os.write(master, b"q")
+                yield master, process, data
+                if not failure:
+                    data = receive(master, b"\x1b[?1049l\x1b[?25h")
                 assert process.wait(timeout=5) == 0
-                data = receive(master, b"\x1b[?25h")
-                assert b"\x1b[?1049l" in data
+                assert b"\x1b[?1006l" in data and b"\x1b[?25h" in data
                 assert termios.tcgetattr(slave) == before
             finally:
                 if process.poll() is None:
@@ -50,7 +64,126 @@ def check(binary, interrupt):
         os.close(slave)
 
 
+def config(home, text):
+    file = home / ".config/rednib/config.toml"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+    return file
+
+
+def round_trip(binary, home, vim):
+    if vim:
+        original = 'mouse=false\n[keyboard]\npreset="vim"\n[keyboard.inbox]\nOpen=["o"]\n"Toggle preview"=[]\n'
+        file = config(home, original)
+    with session([binary], home, 64 if vim else 120, vim) as (fd, process, start):
+        assert b"Preserve" in start and b"RedNib" in start
+        step(fd, b"\x1b[200~q\x1b[201~")
+        if vim:
+            assert b"?1006h" not in start and b"38;5;" not in start
+            for key in [CLICK, b"\r", b"p"]:
+                assert b"src/" not in step(fd, key)
+            file.write_text(original + 'Quit=["o"]\n')
+            assert b"Conflicting" in step(fd, b"\x1b[15~")
+            file.write_text(original)
+            step(fd, b"\x1b[15~")
+        assert b"#407" in step(fd, b"j" if vim else DOWN)
+        assert b"sync.rs" in step(fd, b"o" if vim else b"\r")
+        step(fd, b"h" if vim else b"e")
+        assert b"CHANGELOG" in step(fd, b"j" if vim else DOWN)
+        assert b"CHANGELOG" in step(fd, b"\r")
+        assert b"Commands" in step(fd, b"\x10")
+        for key in b"quit":
+            step(fd, bytes([key]))
+        step(fd, b"\x1b")
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 18, 48, 0, 0))
+        process.send_signal(signal.SIGWINCH)
+        assert b"CHANGELOG" in receive(fd, FRAME)
+        assert b"#407" in step(fd, b"b")
+        step(fd, b"\x1b")
+        step(fd, b"\x1b")
+        os.write(fd, b"q")
+    if vim:
+        assert file.read_text() == original
+
+
+def mouse(binary, home):
+    with session([binary], home) as (fd, _, start):
+        assert b"?1006h" in start
+        assert b"#407" in step(fd, CLICK)
+        assert b"sync.rs" in step(fd, CLICK)
+        step(fd, CLICK)
+        assert b"CHANGELOG" in step(fd, CLICK)
+        step(fd, b"b")
+        step(fd, b"\x1b[<0;67;8M")
+        step(fd, b"\x1b[<32;61;8M")
+        step(fd, b"\x1b[<0;61;8m")
+        step(fd, b"\x14")
+        step(fd, b"\x10")
+        for key in b"hide footer":
+            step(fd, bytes([key]))
+        step(fd, b"\r")
+        os.write(fd, b"q")
+    with session([binary], home) as (_, process, start):
+        assert b"Quit" not in start and b"48;2;66;66;66" in start
+        assert "│".encode() in start
+        state = (home / ".local/state/rednib/interface.toml").read_text()
+        assert "inbox = 50" in state
+        process.terminate()
+
+
+def resize(binary, home):
+    config(home, 'theme="ascii"\n')
+    with session([binary], home) as (fd, process, start):
+        assert start.isascii()
+        assert b"editor.rs" in step(fd, b"\x1b[<0;4;36M")
+        step(fd, b"b")
+        step(fd, b"\x10")
+        for key in b"back":
+            step(fd, bytes([key]))
+        step(fd, b"\r")
+        step(fd, b"\x1b")
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 50, 0, 0))
+        process.send_signal(signal.SIGWINCH)
+        receive(fd, FRAME)
+        assert b"editor.rs" not in step(fd, b"\x1b[<0;4;36M")
+        assert b"editor.rs" in step(fd, b"\x1b[<0;4;16M")
+        os.write(fd, b"q")
+
+
+def measure(binary, home):
+    with session([binary], home) as (fd, _, _):
+        for label in ("preview", "stationary"):
+            samples = []
+            for key in [DOWN, UP] * 50:
+                begin = time.perf_counter_ns()
+                data = step(fd, key)
+                samples.append(((time.perf_counter_ns()-begin)/1e6, len(data)))
+                assert b"#407" in data
+            ms, sizes = map(sorted, zip(*samples))
+            print(label, "100 samples, median/p95/max ms:", *(round(ms[i], 3) for i in (49,94,99)),
+                  "p95 bytes:", sizes[94])
+            if label == "stationary":
+                assert sizes[94] <= 1024
+            step(fd, b"p")
+        os.write(fd, b"q")
+
+
 if __name__ == "__main__":
-    for interrupted in [False, True]:
-        check(Path(sys.argv[1]).resolve(), interrupted)
-    print("Terminal restored on quit and SIGTERM")
+    binary = Path(sys.argv[1]).resolve()
+    for vim in [False, True]:
+        with tempfile.TemporaryDirectory() as home:
+            round_trip(binary, Path(home), vim)
+    with tempfile.TemporaryDirectory() as home:
+        mouse(binary, Path(home))
+    with tempfile.TemporaryDirectory() as home:
+        resize(binary, Path(home))
+    artifacts = subprocess.check_output([
+        "cargo", "test", "--locked", "--no-run", "--bin", "rednib", "--message-format=json"
+    ])
+    test = next(obj["executable"] for obj in map(json.loads, artifacts.splitlines()) if obj.get("executable"))
+    with tempfile.TemporaryDirectory() as home:
+        with session([test, "--ignored", "--exact", "failed_draw"], home, failure=True):
+            pass
+    with tempfile.TemporaryDirectory() as home:
+        measure(binary, home)
+    print("PTY round trips, mouse, resize, restart, SIGTERM and render failure passed")

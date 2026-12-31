@@ -32,6 +32,7 @@ impl Drop for Screen {
         let _ = execute!(
             io::stdout(),
             event::DisableMouseCapture,
+            event::DisableBracketedPaste,
             LeaveAlternateScreen,
             Show
         );
@@ -40,6 +41,16 @@ impl Drop for Screen {
 }
 
 fn main() -> io::Result<()> {
+    run(|term, app, controls, hits| {
+        term.draw(|frame| ui::draw(frame, app, controls, hits))?;
+        Ok(())
+    })
+}
+
+type ScreenTerminal = Terminal<CrosstermBackend<io::Stdout>>;
+fn run(
+    mut draw: impl FnMut(&mut ScreenTerminal, &App, &Controls, &mut mouse::Hits) -> io::Result<()>,
+) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("RedNib needs an interactive terminal"));
     }
@@ -65,7 +76,11 @@ fn main() -> io::Result<()> {
     let mut saved = controls.prefs;
     terminal::enable_raw_mode()?;
     let _screen = Screen;
-    execute!(io::stdout(), EnterAlternateScreen)?;
+    execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        event::EnableBracketedPaste
+    )?;
     let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut pointer = mouse::Pointer::default();
     let mut captured = false;
@@ -88,7 +103,7 @@ fn main() -> io::Result<()> {
             captured = controls.prefs.mouse;
         }
         let mut hits = mouse::Hits::default();
-        term.draw(|frame| ui::draw(frame, &app, &controls, &mut hits))?;
+        draw(&mut term, &app, &controls, &mut hits)?;
         while !event::poll(Duration::from_millis(50))? {
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
@@ -99,6 +114,10 @@ fn main() -> io::Result<()> {
         }
         match event::read()? {
             Event::Mouse(event) if captured => {
+                if term.size()? != term.get_frame().area().as_size() {
+                    pointer = mouse::Pointer::default();
+                    continue;
+                }
                 if pointer
                     .handle(event, &hits, &mut controls, &mut app)
                     .is_break()
@@ -116,4 +135,11 @@ fn main() -> io::Result<()> {
             _ => (),
         }
     }
+}
+
+#[test]
+#[ignore = "run inside checks/terminal.py with a disposable PTY"]
+fn failed_draw() {
+    let err = run(|_, _, _, _| Err(io::Error::other("render failed"))).unwrap_err();
+    assert_eq!(err.to_string(), "render failed");
 }
