@@ -346,14 +346,11 @@ impl Options {
                 let login = s
                     .workspace
                     .github
+                    .as_deref()
                     .ok_or(io::Error::other("Configure github first"))?;
                 rednib_infra::github::Github::authenticate(
-                    &login,
-                    &s.workspace
-                        .credentials
-                        .get(&login)
-                        .cloned()
-                        .unwrap_or_default(),
+                    login,
+                    &s.workspace.credential_for(login),
                 )
                 .map_err(|e| io::Error::other(e.advice()))?;
                 println!("Verified @{login}");

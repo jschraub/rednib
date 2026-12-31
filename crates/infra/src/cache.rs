@@ -129,6 +129,15 @@ impl Cache {
             params![self.login, key],
         )? == 1)
     }
+    // Repository discovery and direct URL opens can succeed without writing a snapshot.
+    pub fn bind_identity(&self, uid: u64) -> rusqlite::Result<bool> {
+        let stored = i64::try_from(uid).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        self.db.execute(
+            "INSERT INTO accounts(login,uid) VALUES(?,?) ON CONFLICT(login) DO NOTHING",
+            params![self.login, stored],
+        )?;
+        Ok(self.identity()?.is_some_and(|(id, _)| id == uid))
+    }
     pub fn identity(&self) -> rusqlite::Result<Option<(u64, Option<String>)>> {
         self.db
             .query_row(
@@ -227,6 +236,19 @@ impl Drop for Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identity_survives_without_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(
+            Cache::open(home.path(), "Sam")
+                .unwrap()
+                .bind_identity(7)
+                .unwrap()
+        );
+        let next = Cache::open(home.path(), "sam").unwrap();
+        assert!(!next.bind_identity(8).unwrap());
+        assert_eq!(next.identity().unwrap(), Some((7, None)));
+    }
     #[test]
     fn takeover_fences_old_commit() {
         let home = tempfile::tempdir().unwrap();

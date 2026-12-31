@@ -109,6 +109,13 @@ impl Default for Schedule {
     }
 }
 impl Workspace {
+    pub fn credential_for(&self, login: &str) -> Credential {
+        self.credentials
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(login))
+            .map(|(_, source)| source.clone())
+            .unwrap_or_default()
+    }
     pub fn fetch_for(&self, repo: &str) -> &crate::strategy::Fetch {
         self.overrides
             .get(repo)
@@ -326,6 +333,13 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
     })
 }
 fn validate(w: &Workspace) -> Result<(), String> {
+    let mut accounts = std::collections::HashSet::new();
+    if w.credentials
+        .keys()
+        .any(|login| !accounts.insert(login.to_ascii_lowercase()))
+    {
+        return Err("Duplicate GitHub credential sources. Account names ignore case.".into());
+    }
     for a in
         std::iter::once(&w.alerts).chain(w.overrides.values().filter_map(|o| o.alerts.as_ref()))
     {
@@ -414,6 +428,25 @@ mod tests {
             resolve(&f, Some("work"), None).unwrap().workspace.id,
             original
         );
+    }
+    #[test]
+    fn reject_ambiguous_github_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "[workspace.credentials]\nsam='gh'\nSam={environment='SAM_TOKEN'}",
+        )
+        .unwrap();
+        assert!(resolve(&path, None, None).is_err());
+        fs::write(
+            &path,
+            "[workspace.credentials]\nSam={environment='SAM_TOKEN'}",
+        )
+        .unwrap();
+        let w = resolve(&path, None, None).unwrap().workspace;
+        assert!(matches!(w.credential_for("sam"),Credential::Environment(key) if key=="SAM_TOKEN"));
+        assert!(matches!(w.credential_for("ren"), Credential::Gh));
     }
     #[test]
     fn accent_inherits_and_rejects_invalid_colors() {

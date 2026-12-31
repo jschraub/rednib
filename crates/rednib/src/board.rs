@@ -617,6 +617,10 @@ impl Controls {
             let result = access
                 .publication_client()
                 .and_then(|api| db.submit(&mut s, &data, &plan, &api, &flag));
+            // Submission errors include credential rejection on an independent client.
+            if result.is_err() {
+                access.reads.invalidate();
+            }
             let _ = tx.send((db, s, result));
         });
         Ok("Submitting / Esc stops future writes only".into())
