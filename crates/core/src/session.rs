@@ -122,3 +122,11 @@ pub struct Session {
     pub source: Change,
     pub work: Work,
 }
+impl Work {
+    pub fn published(&self, n: usize) -> bool {
+        self.records.iter().any(|r| {
+            matches!(r.outcome, crate::publication::Outcome::Published(_))
+                && r.action.items.contains(&n)
+        })
+    }
+}

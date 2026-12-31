@@ -578,6 +578,32 @@ pub fn verify(records: &mut [Record], d: &Discussion) {
     }
 }
 
+/// Accept only changes attributable to already receipted replies in this batch.
+pub fn unchanged(expected: &Discussion, current: &Discussion, done: &[Record]) -> bool {
+    let mut actual = current.clone();
+    for record in done {
+        let Outcome::Published(id) = &record.outcome else {
+            return false;
+        };
+        if let Operation::Reply { thread, .. } = &record.action.op {
+            for t in &mut actual.threads {
+                if &t.id == thread {
+                    t.messages.retain(|m| &m.id != id)
+                }
+            }
+            actual.reviews.retain(|r| {
+                !(r.viewer_did_author
+                    && r.body.is_empty()
+                    && r.state.as_deref() == Some("COMMENTED")
+                    && !expected.reviews.iter().any(|old| old.id == r.id)
+                    && current.threads.iter().flat_map(|t| &t.messages).any(|m| {
+                        m.id == *id && m.pull_request_review.as_ref().is_some_and(|v| v.id == r.id)
+                    }))
+            });
+        }
+    }
+    &actual == expected
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -650,4 +676,48 @@ mod tests {
         d.permission.clear();
         assert!(blocked(&s, &d));
     }
+}
+#[test]
+fn verify_lost_reply_once_and_stop_on_push() {
+    use crate::discussion::{Message, Thread};
+    let mut d = Discussion::default();
+    let mut r = Record {
+        started: 1,
+        prior: vec![],
+        node: String::new(),
+        reviewer: 0,
+        head: String::new(),
+        outcome: Outcome::InFlight,
+        action: Action {
+            items: vec![1],
+            op: Operation::Reply {
+                thread: "thread".into(),
+                body: "done".into(),
+            },
+        },
+    };
+    d.threads.push(Thread {
+        id: "thread".into(),
+        messages: vec![Default::default()],
+        ..Default::default()
+    });
+    let before = d.clone();
+    let msg = Message {
+        id: "result".into(),
+        created_at: "1970-01-01T00:00:01Z".into(),
+        viewer_did_author: true,
+        body: "done".into(),
+        state: Some("SUBMITTED".into()),
+        ..Default::default()
+    };
+    d.threads[0].messages.push(msg.clone());
+    let mut ambiguous = d.clone();
+    ambiguous.threads[0].messages.push(msg);
+    verify(std::slice::from_mut(&mut r), &ambiguous);
+    assert_eq!(r.outcome, Outcome::Uncertain);
+    verify(std::slice::from_mut(&mut r), &d);
+    assert_eq!(r.outcome, Outcome::Published("result".into()));
+    assert!(unchanged(&before, &d, std::slice::from_ref(&r)));
+    d.head = "push".into();
+    assert!(!unchanged(&before, &d, &[r]));
 }
