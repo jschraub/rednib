@@ -305,7 +305,8 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) 
                 Color::Magenta
             }),
             format!(
-                "  Synthetic workspace  /  {}",
+                "  {}  /  {}",
+                safe(&controls.workspace),
                 if app.state.review.is_some() {
                     format!("#{}", app.state.selected.unwrap_or_default())
                 } else {

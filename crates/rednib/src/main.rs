@@ -4,6 +4,7 @@ use crossterm::{
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
+mod live;
 mod mouse;
 mod ui;
 use ratatui::{Terminal, backend::CrosstermBackend};
@@ -60,6 +61,7 @@ fn run(
     }
     let mut app = App::load(&Demo);
     let mut controls = Controls::default();
+    let mut live = live::Live::start(&mut app, &mut controls)?;
     let mut path =
         settings::location("XDG_STATE_HOME", ".local/state").map(|p| p.join("interface.toml"));
     let loaded = path.as_ref().map(|p| settings::restore(p)).transpose();
@@ -85,6 +87,9 @@ fn run(
     let mut pointer = mouse::Pointer::default();
     let mut captured = false;
     loop {
+        if let Some(live) = &mut live {
+            live.poll(&mut controls);
+        }
         controls.prefs.preview_hidden = app.state.preview_hidden;
         if saved != controls.prefs
             && let Some(file) = &path
@@ -108,9 +113,15 @@ fn run(
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
             }
+            if live.as_mut().is_some_and(|l| l.poll(&mut controls)) {
+                break;
+            }
         }
         if stop.load(Ordering::Relaxed) {
             return Ok(());
+        }
+        if !event::poll(Duration::ZERO)? {
+            continue;
         }
         match event::read()? {
             Event::Mouse(event) if captured => {
@@ -126,6 +137,13 @@ fn run(
                 }
             }
             Event::Key(key) if key.kind != KeyEventKind::Release => {
+                if controls.dialog.is_none()
+                    && let Some(l) = &mut live
+                    && key.code == event::KeyCode::Char('r')
+                {
+                    l.refresh(&mut controls);
+                    continue;
+                }
                 pointer = mouse::Pointer::default();
                 if controls.key(&mut app, key).is_break() {
                     return Ok(());
