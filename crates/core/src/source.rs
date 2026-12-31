@@ -146,7 +146,10 @@ impl Review {
             .lines
             .get(self.origin.unwrap_or(self.line))?
             .number(side)?;
-        let comparison = change.comparison.as_ref();
+        let comparison = change
+            .comparison
+            .as_ref()
+            .filter(|_| change.tree_revision.is_none());
         let path = match side {
             Side::Before => comparison
                 .and_then(|c| c.files.get(self.open))
@@ -159,7 +162,11 @@ impl Review {
             Side::After => c.pins.head.id(),
         });
         Some(Anchor {
-            revision,
+            revision: change
+                .tree_revision
+                .as_ref()
+                .map(|rev| rev.id())
+                .or(revision),
             path,
             side,
             first: start.min(current),

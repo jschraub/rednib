@@ -55,12 +55,13 @@ struct Transport {
 }
 impl Transport {
     fn get(&self, path: &str) -> Result<reqwest::blocking::Response, Failure> {
-        self.request(path, None)
+        self.request(path, None, false)
     }
     fn request(
         &self,
         path: &str,
         etag: Option<&str>,
+        raw: bool,
     ) -> Result<reqwest::blocking::Response, Failure> {
         use std::sync::atomic::Ordering::Relaxed;
         if self.cancelled.load(Relaxed) {
@@ -73,6 +74,9 @@ impl Transport {
             .client
             .get(format!("{}{path}", self.base))
             .bearer_auth(&self.token);
+        if raw {
+            request = request.header("Accept", "application/vnd.github.raw+json");
+        }
         if let Some(tag) = etag {
             request = request.header("If-None-Match", tag);
         }
@@ -306,6 +310,7 @@ impl Github {
                     .as_ref()
                     .map(|p| p.tag.as_str())
                     .filter(|s| !s.is_empty()),
+                false,
             )?;
             let entry = if response.status().as_u16() == 304 {
                 Cached {
@@ -635,6 +640,59 @@ impl Remote {
     }
 }
 
+#[derive(Clone, Deserialize, serde::Serialize, Debug)]
+pub struct Entry {
+    pub path: String,
+    pub sha: rednib_core::comparison::Commit,
+    pub mode: String,
+    pub size: Option<u64>,
+}
+#[derive(Deserialize, serde::Serialize, Debug, Clone)]
+pub struct Listing {
+    pub tree: Vec<Entry>,
+    pub truncated: bool,
+}
+impl Github {
+    pub fn tree(
+        &self,
+        repo: &str,
+        revision: &rednib_core::comparison::Commit,
+    ) -> Result<Listing, Failure> {
+        if !repository(repo) {
+            return Err(Failure::Invalid);
+        }
+        let mut listing: Listing = self
+            .transport
+            .get(&format!(
+                "/repos/{repo}/git/trees/{}?recursive=1",
+                revision.id()
+            ))?
+            .json()
+            .map_err(|_| Failure::Invalid)?;
+        listing.tree.retain(|item| item.mode != "040000");
+        Ok(listing)
+    }
+    pub fn blob(&self, repo: &str, entry: &Entry, limit: u64) -> Result<Vec<u8>, Failure> {
+        use std::io::Read;
+        if !repository(repo) || entry.mode == "160000" || entry.size.is_some_and(|n| n > limit) {
+            return Err(Failure::Invalid);
+        }
+        let mut bytes = Vec::new();
+        self.transport
+            .request(
+                &format!("/repos/{repo}/git/blobs/{}", entry.sha.id()),
+                None,
+                true,
+            )?
+            .take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Failure::Offline)?;
+        if bytes.len() as u64 > limit || entry.size.is_some_and(|s| s != bytes.len() as u64) {
+            return Err(Failure::Invalid);
+        }
+        Ok(bytes)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

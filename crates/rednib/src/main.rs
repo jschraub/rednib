@@ -5,6 +5,7 @@ use crossterm::{
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 mod cli;
+mod explore;
 mod live;
 mod mouse;
 mod ui;
@@ -139,11 +140,10 @@ fn run(
                     controls.prefs.diff = controls.diff;
                     controls.notice = "Saved diff preferences".into();
                 } else if !controls.diff.toggle(&action) {
-                    controls.notice = v
-                        .tree_action(&app.changes[index], &action)
-                        .err()
-                        .unwrap_or_default()
-                        .into();
+                    controls.notice = controls
+                        .explorer
+                        .action(&mut app.changes[index], v, &action)
+                        .unwrap_or_else(|e| e);
                 }
             }
             if let Some(action) = controls.submitted.as_deref()
@@ -169,6 +169,13 @@ fn run(
                 live.after_input(&mut app, &mut controls);
                 live.poll(&mut app, &mut controls);
             }
+            if app.state.review.is_none() {
+                controls.explorer = Default::default();
+            } else if !controls.overlay()
+                && let Some(note) = controls.explorer.poll(&mut app)
+            {
+                controls.notice = note;
+            }
             controls.prefs.preview_hidden = app.state.preview_hidden;
             if saved != controls.prefs
                 && let Some(file) = &path
@@ -189,12 +196,24 @@ fn run(
             let mut hits = mouse::Hits::default();
             if let Some(v) = &mut app.state.review {
                 v.options = controls.diff;
-                v.split = controls.diff.split && term.size()?.width >= 80;
+                v.split = controls.diff.split
+                    && term.size()?.width >= 80
+                    && app
+                        .changes
+                        .iter()
+                        .find(|c| Some(c.id) == app.state.selected)
+                        .is_some_and(|c| c.tree_revision.is_none());
             }
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
                 if stop.load(Ordering::Relaxed) {
                     return Ok(());
+                }
+                if !controls.overlay()
+                    && let Some(note) = controls.explorer.poll(&mut app)
+                {
+                    controls.notice = note;
+                    break;
                 }
                 if live
                     .as_mut()
