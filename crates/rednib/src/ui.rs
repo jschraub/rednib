@@ -416,34 +416,56 @@ fn reader(
     hits.add(area, Target::Text(first));
 }
 
+#[derive(Clone, Copy)]
+struct Gutter {
+    digits: usize,
+    side: Option<rednib_core::source::Side>,
+}
+impl Gutter {
+    fn width(self) -> u16 {
+        // Pointer, one or two number columns, change marker and spaces.
+        let columns = if self.side.is_some() { 1 } else { 2 };
+        (3 + columns * (self.digits + 1)) as u16
+    }
+    fn label(self, line: &rednib_core::source::SourceLine, continuation: u16) -> String {
+        if continuation > 0 {
+            return format!("{:>width$}", ": ", width = usize::from(self.width()));
+        }
+        let digits = self.digits;
+        let marker = line.marker();
+        let number = |v: Option<usize>| v.map(|n| n.to_string()).unwrap_or_default();
+        match self.side {
+            Some(side) => format!(" {:>digits$} {marker} ", number(line.number(side))),
+            None => format!(
+                " {:>digits$} {:>digits$} {marker} ",
+                number(line.before),
+                number(line.after)
+            ),
+        }
+    }
+}
+
 fn code_line(
     frame: &mut Frame,
     area: Rect,
     file: &rednib_core::Diff,
-    index: usize,
-    continuation: u16,
+    (index, continuation): (usize, u16),
+    gutter: Gutter,
     view: &Review,
     highlight: Option<Theme>,
 ) {
     let line = &file.lines[index];
-    let number = |v: Option<usize>| v.map(|n| n.to_string()).unwrap_or_default();
     let marker = line.marker();
     let color = match marker {
         '+' => Color::Green,
         '-' => Color::Red,
         _ => Color::DarkGray,
     };
-    let gutter = if continuation > 0 {
-        "           : ".into()
-    } else {
-        format!(
-            " {:>4} {:>4} {marker} ",
-            number(line.before),
-            number(line.after)
-        )
-    };
-    let [prefix, body] = Layout::horizontal([Length(gutter.len() as u16), Fill(1)]).areas(area);
-    frame.render_widget(Span::styled(gutter, Style::new().fg(color)), prefix);
+    let [prefix, body] = Layout::horizontal([Length(gutter.width()), Fill(1)]).areas(area);
+    frame.render_widget(
+        Span::styled(gutter.label(line, continuation), Style::new().fg(color)),
+        prefix,
+    );
     let text = source_text(&line.text);
     let mut spans = Vec::new();
     let other = line.peer.map(|p| source_text(&file.lines[p].text));
@@ -815,14 +837,17 @@ fn review(
     if view.options.hidden(file, view.line) {
         labels.push_str(" (cursor retained)")
     }
-    let width = columns
+    let pane_width = columns
         .iter()
         .map(|(r, _)| r.width)
         .min()
-        .unwrap_or_default()
-        .saturating_sub(13);
+        .unwrap_or_default();
+    let mut before = None;
+    let mut after = None;
     let mut rows = vec![[None; 2]; file.lines.len()];
     for (i, l) in file.lines.iter().enumerate() {
+        before = before.max(l.before);
+        after = after.max(l.after);
         if let Some(fold) = view.fold_at(l.aligned) {
             if l.aligned == fold.start && l.peer.is_none_or(|peer| peer > i) {
                 rows[if view.split { l.aligned } else { i }] = [Some(i); 2];
@@ -843,6 +868,17 @@ fn review(
             rows[i][0] = Some(i)
         }
     }
+    let digits = before.max(after).unwrap_or(1).max(1).ilog10() as usize + 1;
+    let gutter = |side| Gutter {
+        digits,
+        side: match (before, after) {
+            _ if view.split => Some(side),
+            (None, _) => Some(After),
+            (_, None) => Some(Before),
+            _ => None,
+        },
+    };
+    let width = pane_width.saturating_sub(gutter(selected).width());
     // Only measure wrapping near the cursor. A source row always occupies
     // at least one terminal row, even when the other side is empty.
     rows.retain(|pair| *pair != [None, None]);
@@ -922,7 +958,7 @@ fn review(
     } else if let (Some(g), Some(work)) = (opened, work)
         && lines.height >= 5
     {
-        annotations::height(g, work, width + 13)
+        annotations::height(g, work, pane_width)
     } else {
         groups
             .as_ref()
@@ -1014,7 +1050,15 @@ fn review(
             } else {
                 c.prefs.theme
             };
-            code_line(frame, rect, file, i, *n, view, highlighted.then_some(theme));
+            code_line(
+                frame,
+                rect,
+                file,
+                (i, *n),
+                gutter(side),
+                view,
+                highlighted.then_some(theme),
+            );
             if *n == 0
                 && !highlighted
                 && !rect.is_empty()
@@ -2396,6 +2440,11 @@ mod tests {
                     }
                 }
                 assert_eq!(buf[(if split { 83 } else { 25 }, 8)].symbol(), "▶");
+                if key == Some(KeyCode::Esc) {
+                    let x = if split { 85 } else { 27 };
+                    assert_eq!(buf[(x, 9)].symbol(), "[");
+                    assert!(!buf[(x, 9)].modifier.contains(Modifier::BOLD));
+                }
                 for y in 3..8 {
                     assert_eq!(
                         buf[(if split { 83 } else { 25 }, y)].symbol() == "┃",
@@ -2550,8 +2599,9 @@ mod tests {
             term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
                 .unwrap();
             let after = term.backend().buffer();
-            assert_eq!(after[(38, 3)].fg, Color::Cyan);
-            for x in 38..120 {
+            let start = (25..120).find(|&x| after[(x, 3)].symbol() == "l").unwrap();
+            assert_eq!(after[(start, 3)].fg, Color::Cyan);
+            for x in start..120 {
                 let (a, b) = (&before[(x, 3)], &after[(x, 3)]);
                 assert_eq!((a.fg, a.modifier), (b.fg, b.modifier));
                 assert_ne!(a.bg, b.bg);
@@ -2559,6 +2609,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn split_gutter_uses_only_its_side_and_aligns_continuations() {
+        use rednib_core::source::Side;
+        let file = rednib_core::Diff::parse("lib.rs".into(), "@@ -12345 +23456 @@\n same");
+        for (side, expected) in [(Side::Before, " 12345   "), (Side::After, " 23456   ")] {
+            let gutter = Gutter {
+                side: Some(side),
+                digits: 5,
+            };
+            assert_eq!(gutter.label(&file.lines[0], 0), expected);
+            assert_eq!(gutter.label(&file.lines[0], 1), "       : ");
+            assert_eq!(usize::from(gutter.width()), expected.len());
+        }
+    }
     #[test]
     fn selected_gutter_keeps_change_colors_beside_the_pointer() {
         let mut app = App::load(&Demo);
@@ -2579,8 +2643,25 @@ mod tests {
             assert_eq!(buf[(25, y)].symbol(), "▶");
             assert_eq!(buf[(25, y)].fg, Color::Rgb(255, 145, 200));
             assert_eq!(buf[(26, y)].bg, color);
-            assert_eq!(buf[(36, y)].bg, color);
-            assert_eq!(buf[(38, y)].bg, Color::Rgb(66, 66, 66));
+            assert_eq!(buf[(31, y)].bg, color);
+            assert_eq!(buf[(32, y)].bg, Color::Rgb(66, 66, 66));
+        }
+        app.changes[0].files[0] =
+            rednib_core::Diff::parse("src/editor.rs".into(), "@@ -0,0 +1,2 @@\n+first\n+second");
+        for (split, x) in [(true, 83), (false, 25)] {
+            let view = app.state.review.as_mut().unwrap();
+            view.line = 0;
+            view.split = split;
+            let mut term = Terminal::new(TestBackend::new(140, 24)).unwrap();
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let buf = term.backend().buffer();
+            assert_eq!(
+                (x..x + 10)
+                    .map(|i| buf[(i, 3)].symbol())
+                    .collect::<String>(),
+                "▶1 + first"
+            );
         }
     }
 
