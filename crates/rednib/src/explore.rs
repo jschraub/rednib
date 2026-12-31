@@ -15,6 +15,8 @@ use std::sync::{
 };
 #[derive(Clone)]
 pub struct Access {
+    pub store: rednib_infra::repository::Store,
+    pub policy: rednib_infra::strategy::Fetch,
     pub login: String,
     pub uid: u64,
     pub credential: Credential,
@@ -38,6 +40,7 @@ struct Snapshot {
     listing: Option<Listing>,
 }
 enum Response {
+    Note(String),
     Tree(Commit, Side, Listing),
     File(usize, Diff),
 }
@@ -131,6 +134,19 @@ impl Explorer {
         v: &mut Review,
         action: &str,
     ) -> Result<String, String> {
+        if let Some(command) = action.strip_prefix("repo ") {
+            let access = self.access.clone().ok_or("Select a connected repository")?;
+            let pins = c.comparison.as_ref().map(|d| d.pins.clone());
+            let command = command.to_owned();
+            self.start(v, move |stop| {
+                access
+                    .policy
+                    .command(&access.store, &command, pins.as_ref(), &stop)
+                    .map(Response::Note)
+                    .map_err(|e| e.to_string())
+            });
+            return Ok("Repository operation / Esc Cancel".into());
+        }
         if action == "forward" {
             let s = self.forward.pop().ok_or("No forward position")?;
             let old = self.swap(c, v, s);
@@ -222,6 +238,7 @@ impl Explorer {
         self.job = None;
         Some(match result {
             Err(e) => e,
+            Ok(Response::Note(note)) => note,
             Ok(Response::Tree(rev, side, listing)) => {
                 if listing.tree.is_empty() {
                     return Some("Empty or unavailable tree".into());

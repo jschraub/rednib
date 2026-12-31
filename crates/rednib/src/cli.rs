@@ -44,6 +44,49 @@ impl Options {
         })
     }
     pub fn offline(&self) -> io::Result<bool> {
+        if self.args.first().is_some_and(|arg| arg == "repo") {
+            let resolved = config::resolve(&self.file, self.workspace.as_deref(), None)
+                .map_err(io::Error::other)?;
+            let root = settings::location("XDG_STATE_HOME", ".local/state")
+                .ok_or(io::Error::other("Missing state directory"))?;
+            let id = rednib_infra::workspaces::storage(&root, &self.file, &resolved)?;
+            let workspace = &resolved.workspace;
+            let login = self
+                .args
+                .windows(2)
+                .find(|a| a[0] == "--github")
+                .map(|a| &a[1])
+                .or(workspace.github.as_ref())
+                .ok_or(io::Error::other("Specify --github LOGIN"))?;
+            let mut action = self.args.get(1).cloned().unwrap_or_else(|| "status".into());
+            if self.args.iter().any(|a| a == "--confirm") {
+                action.push_str(" --confirm")
+            }
+            let repos = self
+                .args
+                .get(2)
+                .filter(|a| !a.starts_with('-'))
+                .map(std::slice::from_ref)
+                .unwrap_or(&workspace.repositories);
+            if repos.is_empty() {
+                return Err(io::Error::other(
+                    "Specify OWNER/REPO or configure repositories",
+                ));
+            }
+            for repo in repos {
+                let store = rednib_infra::repository::Store::new(&root, &id, login, repo)?;
+                println!(
+                    "{}",
+                    workspace.fetch_for(repo).command(
+                        &store,
+                        &action,
+                        None,
+                        &Default::default()
+                    )?
+                );
+            }
+            return Ok(true);
+        }
         if self.args.first().is_some_and(|a| a == "doctor") {
             let s = config::resolve(&self.file, self.workspace.as_deref(), None)
                 .map_err(io::Error::other)?;
