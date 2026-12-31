@@ -1,0 +1,9 @@
+[package]
+name = "rednib-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+proptest = "1"
