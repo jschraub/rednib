@@ -929,6 +929,7 @@ impl Controls {
         self.board.visible
             || self.findings.open
             || self.preference.is_some()
+            || self.local.tabs.is_some()
             || self.local.editor.is_some()
             || self.dialog.is_some()
             || self.inspect

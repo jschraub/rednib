@@ -430,8 +430,16 @@ def review_navigation(binary, home):
 
 def remember_split(binary, home):
     args = [binary, "--demo"]
-    with session(args, home) as (fd, _, _):
+    with session(args, home) as (fd, _, data):
+        headers[fd]=bytearray(data)
+        assert header(data).rstrip().endswith("[Ctrl+P] Commands")
+        assert b"Commands" in step(fd,b"\x1b[<0;116;1M")
+        step(fd,b"\x1b")
         step(fd, b"\r")
+        palette_action(fd,b"list review tabs")
+        assert any("No unfinished reviews" in header(headers[fd],target=y) for y in range(1,37))
+        step(fd,b"\x1b")
+        del headers[fd]
         step(fd, b"c")
         paste(fd, b"unified draft")
         step(fd, b"\x13")
@@ -447,6 +455,23 @@ def remember_split(binary, home):
     with session(other, home) as (fd, _, data):
         headers[fd]=bytearray(data)
         assert "[<] Local 2* / #407 [>]" in header(data),header(data)
+        def rows():
+            return [header(headers[fd], target=y) for y in range(1,37)]
+        palette_action(fd,b"list review tabs")
+        assert any("Review tabs" in line for line in rows())
+        assert any("▶" in line and "#407" in line and "current" in line for line in rows())
+        step(fd,b"x")
+        assert any("No matching" in line for line in rows())
+        step(fd,b"\x1b")
+        assert "Local 2" in header(headers[fd])
+        palette_action(fd,b"list review tabs")
+        for key in (b"4",b"1",b"8",b"\r"):
+            step(fd,key)
+        assert "Local 1" in header(headers[fd])
+        palette_action(fd,b"list review tabs")
+        y,line=next((y,line) for y,line in enumerate(rows(),1) if "#407" in line and y>1)
+        step(fd,f"\x1b[<0;{line.index('#407')+1};{y}M".encode())
+        assert "Local 2" in header(headers[fd])
         for key, expected in [(b"<","Local 1"),(b">","Local 2"),(b"\x02","Local 1"),(b"\x0e","Local 2")]:
             step(fd,key)
             assert expected in header(headers[fd]),header(headers[fd])
@@ -851,6 +876,10 @@ def inbox_agent_review(binary, home):
         assert "Reviewing" in row(1) and "[Enter] Open" in row(36)
         while "2 findings" not in row(1):
             receive(fd, FRAME)
+        assert row(1).rstrip().endswith("2 findings  [Ctrl+P] Commands"),row(1)
+        step(fd,f"\x1b[<0;{row(1).index('Commands')+1};1M".encode())
+        assert any("Commands" in row(y) for y in range(3,30))
+        step(fd,b"\x1b")
         assert "patches" not in row(2) and "findings" not in row(2)
         step(fd, f"\x1b[<0;{row(1).index('2 findings')+1};1M".encode())
         assert "Review overview" in row(13),row(13)

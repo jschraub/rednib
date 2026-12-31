@@ -153,6 +153,9 @@ def scenario(test, mode):
             host.process = process
             if b"TestReview" not in initial:
                 initial += receive(fd, b"TestReview")
+            # A styled preview can span multiple PTY reads. Compare complete frames.
+            if FRAME not in initial.split(b"TestReview", 1)[1]:
+                initial += receive(fd, FRAME)
             if mode == "opening":
                 identities = host.identities
                 try:

@@ -407,6 +407,11 @@ fn run(
             loop {
                 match event {
                     Event::Key(key)
+                        if controls.local.tabs.is_some() && key.kind != KeyEventKind::Release =>
+                    {
+                        controls.tabs_key(key)
+                    }
+                    Event::Key(key)
                         if controls.findings.open && key.kind != KeyEventKind::Release =>
                     {
                         controls.findings_key(&app, key.code)

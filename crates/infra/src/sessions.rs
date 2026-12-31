@@ -108,9 +108,19 @@ impl Journal {
     pub fn unfinished(&self, reviewer: &str, c: &Change) -> io::Result<Option<i64>> {
         self.db.query_row("SELECT id FROM reviews WHERE reviewer=? AND repo=? AND proposal=? AND state IN ('open','paused')",params![reviewer,c.project,c.id.to_string()],|r|r.get(0)).optional().map_err(Error::other)
     }
-    pub fn tabs(&self) -> io::Result<Vec<(i64, String)>> {
-        let mut q=self.db.prepare("SELECT id, repo || ' #' || json_extract(source,'$.number') || CASE WHEN json_array_length(work,'$.items')+json_array_length(work,'$.unfinished')>0 THEN '*' ELSE '' END FROM reviews WHERE state IN ('open','paused') ORDER BY coalesce(json_extract(work,'$.tab'),0),id").map_err(Error::other)?;
-        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+    pub fn tabs(
+        &self,
+        active: Option<i64>,
+        reviewer: Option<&str>,
+    ) -> io::Result<Vec<(i64, String)>> {
+        let mut q=self.db.prepare("SELECT id, repo || ' #' || json_extract(source,'$.number')
+            || CASE WHEN json_array_length(work,'$.items')+json_array_length(work,'$.unfinished')>0 THEN '*' ELSE '' END
+            || CASE WHEN state='paused' THEN '  (paused)' ELSE '' END
+            || '  ' || coalesce(json_extract(source,'$.title'),'')
+            FROM reviews WHERE state IN ('open','paused')
+            AND reviewer=CASE WHEN ?1 IS NULL THEN ?2 ELSE (SELECT reviewer FROM reviews WHERE id=?1) END
+            ORDER BY coalesce(json_extract(work,'$.tab'),0),id").map_err(Error::other)?;
+        q.query_map(params![active, reviewer], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(Error::other)?
             .collect::<Result<_, _>>()
             .map_err(Error::other)
@@ -419,6 +429,27 @@ mod tests {
             )],
             ..Default::default()
         }
+    }
+    #[test]
+    fn review_tabs_follow_the_current_reviewer_even_after_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Journal::shared(dir.path()).unwrap();
+        let a = db
+            .start("github:7", &fixture(), &Review::default())
+            .unwrap();
+        let b = db
+            .start("github:8", &fixture(), &Review::default())
+            .unwrap();
+        let ids = |active, reviewer| {
+            db.tabs(active, reviewer)
+                .unwrap()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Some(a.id), None), vec![a.id]);
+        assert_eq!(ids(None, Some("github:8")), vec![b.id]);
+        assert!(ids(None, None).is_empty());
     }
     #[test]
     fn startup_prefers_open_order_within_the_current_account() {
