@@ -251,7 +251,7 @@ fn run(
             {
                 if action == "remember" {
                     controls.prefs.diff = controls.diff;
-                    controls.notice = "Saved diff preferences".into();
+                    controls.confirm_action("Diff preferences saved");
                 } else if !controls.diff.toggle(&action) {
                     controls.notice = controls
                         .local_action(&mut app.changes[index], v, &action)
@@ -354,10 +354,12 @@ fn run(
             controls.selected_pin = live.as_ref().and_then(|l| l.selected_pin(&app));
             controls.refresh_status = live.as_ref().and_then(live::Live::refresh_status);
             controls.poll_findings(&app);
+            controls.expire_confirmation();
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
                 controls.heartbeat();
-                if controls.poll_findings(&app)
+                if controls.expire_confirmation()
+                    || controls.poll_findings(&app)
                     || controls.readiness_poll()
                     || controls.context_poll()
                     || controls.board_poll()

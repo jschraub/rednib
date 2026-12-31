@@ -45,7 +45,7 @@ pub(super) fn height(g: &Groups, work: &Work, width: u16) -> u16 {
         .ordered()
         .map(|key| {
             if key.0 == FINDINGS {
-                return 9;
+                return 12;
             }
             let (_, item) = g.item(work, key);
             let lines = Paragraph::new(description_lines(&item.text).take(7).collect::<Vec<_>>())
@@ -166,12 +166,15 @@ fn tabs(frame: &mut Frame, area: Rect, hits: &mut Hits, g: &Groups) {
     let (active, _) = g.active();
     let mut x = area.x + 1;
     let labels = ["Drafts", "Notes", "Instructions", "Findings"];
-    let compact = g
+    let required = g
         .types()
         .map(|(i, n)| labels[i].len() + 3 + n.to_string().len())
         .sum::<usize>()
-        + 2
-        > usize::from(area.width);
+        + 2;
+    let compact = required > usize::from(area.width);
+    let gap = u16::from(required + g.types().count() <= usize::from(area.width));
+    let single = g.types().count() == 1;
+    let end = area.right().saturating_sub(1);
     for (group, n) in g.types() {
         let label = if compact {
             ["Draft", "Note", "Ask", "Finding"][group]
@@ -179,12 +182,12 @@ fn tabs(frame: &mut Frame, area: Rect, hits: &mut Hits, g: &Groups) {
             labels[group]
         };
         let text = format!(" {label} {n} ");
-        let rect = Rect::new(x, area.y, text.len() as u16, 1).intersection(area);
-        let style = Style::new().fg(ink(group));
+        let rect = Rect::new(x, area.y, (text.len() as u16).min(end.saturating_sub(x)), 1);
+        let style = Style::new().fg(Color::Reset);
         frame.render_widget(
             Span::styled(
                 text,
-                if group == active {
+                if group == active && !single {
                     style.reversed()
                 } else {
                     style
@@ -193,8 +196,51 @@ fn tabs(frame: &mut Frame, area: Rect, hits: &mut Hits, g: &Groups) {
             rect,
         );
         hits.add(rect, Target::Annotation(group, None));
-        x += rect.width;
+        x += rect.width + gap;
     }
+}
+
+pub(super) fn finding_lines(f: &rednib_core::findings::Finding, width: u16) -> Vec<Line<'static>> {
+    let mut lines = description_lines(&f.message)
+        .map(|l| l.bold())
+        .collect::<Vec<_>>();
+    let mut location = format!("{:?} {}", f.side, f.first);
+    if f.last != f.first {
+        location.push_str(&format!("-{}", f.last));
+    }
+    let fields = [
+        ("Severity", format!("{:?}", f.severity)),
+        ("Confidence", format!("{:?}", f.confidence)),
+        ("Category", safe(&f.category)),
+        ("Location", location),
+    ];
+    let columns = fields
+        .map(|(label, value)| Line::from(vec![format!("{label:<12}").dim(), Span::raw(value)]));
+    let left = columns[0].width().max(columns[2].width()) + 4;
+    lines.push(Line::default());
+    if left + columns[1].width().max(columns[3].width()) <= usize::from(width) {
+        let [a, b, c, d] = columns;
+        for [mut a, b] in [[a, b], [c, d]] {
+            a.push_span(" ".repeat(left - a.width()));
+            a.spans.extend(b.spans);
+            lines.push(a);
+        }
+    } else {
+        lines.extend(columns);
+    }
+    for (label, text) in [("Evidence", &f.evidence), ("Proposed remedy", &f.remedy)] {
+        lines.push(Line::default());
+        lines.push(label.fg(ink(FINDINGS)).into());
+        lines.extend(description_lines(text));
+    }
+    if !f.limitations.is_empty() {
+        lines.push(Line::default());
+        lines.push("Limitations".fg(ink(FINDINGS)).into());
+        for limit in &f.limitations {
+            lines.extend(description_lines(limit));
+        }
+    }
+    lines
 }
 
 pub(super) fn panel(
@@ -223,35 +269,10 @@ pub(super) fn panel(
     let [heading, body] =
         Layout::vertical([Length(u16::from(inner.height > 1)), Fill(1)]).areas(inner);
     if let Some(f) = g.finding() {
-        let range = if f.first == f.last {
-            f.first.to_string()
-        } else {
-            format!("{}-{}", f.first, f.last)
-        };
-        clipped(
-            frame,
-            heading,
-            Line::from(format!("Finding {}/{n}  {:?} {range}", pos + 1, f.side))
-                .fg(ink(group))
-                .bold(),
-            theme == Theme::Ascii,
-        );
-        let mut lines = vec![
-            Line::from(safe(&f.message)).bold(),
-            Line::from(format!(
-                "{:?} severity / {:?} confidence / {}",
-                f.severity,
-                f.confidence,
-                safe(&f.category)
-            ))
-            .dim(),
-        ];
-        for (label, text) in [("Evidence", &f.evidence), ("Proposed remedy", &f.remedy)] {
-            lines.push(label.fg(ink(group)).into());
-            lines.extend(description_lines(text));
-        }
-        for limit in &f.limitations {
-            lines.extend(description_lines(limit).map(|line| line.dim()))
+        let body = inner;
+        let mut lines = finding_lines(f, body.width);
+        if n > 1 {
+            lines.insert(0, format!("Finding {} of {n}", pos + 1).dim().into());
         }
         let text = Paragraph::new(lines).wrap(Wrap { trim: false });
         let last = text

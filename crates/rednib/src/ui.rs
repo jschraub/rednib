@@ -634,6 +634,7 @@ fn reader(
 
 #[derive(Clone, Copy)]
 struct Gutter {
+    markers_only: bool,
     signs: bool,
     digits: usize,
     side: Option<rednib_core::source::Side>,
@@ -642,7 +643,10 @@ impl Gutter {
     fn width(self) -> u16 {
         // Pointer, one or two number columns, change marker and spaces.
         let columns = if self.side.is_some() { 1 } else { 2 };
-        (1 + columns * (self.digits + 1)) as u16 + if self.signs { 2 } else { 0 }
+        self.tag_width() + (columns * (self.digits + 1)) as u16 + if self.signs { 2 } else { 0 }
+    }
+    fn tag_width(self) -> u16 {
+        if self.markers_only { 5 } else { 3 }
     }
     fn label(self, line: &rednib_core::source::SourceLine, continuation: u16) -> String {
         if continuation > 0 {
@@ -650,10 +654,11 @@ impl Gutter {
         }
         let digits = self.digits;
         let number = |v: Option<usize>| v.map(|n| n.to_string()).unwrap_or_default();
+        let tag = " ".repeat(self.tag_width().into());
         let mut label = match self.side {
-            Some(side) => format!(" {:>digits$} ", number(line.number(side))),
+            Some(side) => format!("{tag}{:>digits$} ", number(line.number(side))),
             None => format!(
-                " {:>digits$} {:>digits$} ",
+                "{tag}{:>digits$} {:>digits$} ",
                 number(line.before),
                 number(line.after)
             ),
@@ -737,18 +742,19 @@ fn code_line(
         if continuation == 0 {
             frame.buffer_mut().set_style(
                 Rect {
-                    x: prefix.x + 1,
-                    width: prefix.width.saturating_sub(1),
+                    x: prefix.x + gutter.tag_width(),
+                    width: prefix.width.saturating_sub(gutter.tag_width()),
                     ..prefix
                 },
                 Style::new().bg(color).fg(Color::Black),
             );
         }
+        let tag = area.inner(ratatui::layout::Margin::new(1, 0));
         if index == view.line && continuation == 0 {
-            draw_pointer(frame, area)
+            draw_pointer(frame, tag)
         } else if index != view.line {
             let marker = if theme == Theme::Ascii { "|" } else { "┃" };
-            frame.render_widget(marker.fg(ACCENT), area);
+            frame.render_widget(marker.fg(ACCENT), tag);
         }
     }
 }
@@ -1090,7 +1096,10 @@ fn review(
         }
     }
     let digits = before.max(after).unwrap_or(1).max(1).ilog10() as usize + 1;
+    let mode = c.prefs.annotation_hints;
+    let markers_only = mode == rednib_infra::settings::AnnotationHints::MarkersOnly;
     let gutter = |side| Gutter {
+        markers_only,
         signs: c.prefs.diff_signs || c.plain || matches!(c.prefs.theme, Theme::Mono | Theme::Ascii),
         digits,
         side: match (before, after) {
@@ -1117,8 +1126,6 @@ fn review(
     let start = page(center, lines.height).saturating_sub(height);
     let mut visual = vec![];
     let opened = c.local.groups.as_ref().filter(|g| !g.all);
-    let mode = c.prefs.annotation_hints;
-    let markers_only = mode == rednib_infra::settings::AnnotationHints::MarkersOnly;
     let mut groups = if !markers_only
         && c.local.editor.is_none()
         && c.local.groups.is_none()
@@ -1364,7 +1371,7 @@ fn review(
             );
             if *n == 0
                 && (!highlighted || markers_only)
-                && !rect.is_empty()
+                && rect.width >= gutter(side).tag_width()
                 && c.explorer.preview.is_none()
                 && !c.local.reading
             {
@@ -1395,11 +1402,7 @@ fn review(
                 }
                 if let Some((marked_side, color)) = mark {
                     let cell = Rect {
-                        x: if highlighted {
-                            rect.x + gutter(side).width().min(rect.width) - 1
-                        } else {
-                            rect.x
-                        },
+                        x: rect.x + gutter(side).tag_width() - 2,
                         width: 1,
                         ..rect
                     };
@@ -1652,7 +1655,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     let [header, body, footer] = Layout::vertical([
         Length(
             if frame.area().height < 5
-                && controls.notice.is_empty()
+                && controls.feedback().is_empty()
                 && controls.refresh_status.is_none()
             {
                 1
@@ -1686,7 +1689,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                 .map_or_else(|| safe(&row.project), |n| format!("#{n}"))
         },
     );
-    let tag = controls
+    let session = controls
         .local
         .active
         .as_ref()
@@ -1707,17 +1710,44 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             } else {
                 "*"
             };
-            let label = format!(" {access} {}{dirty} ", s.id);
-            if header.width >= 92 && !modal {
-                format!("[<]{label}[>]  ")
-            } else {
-                label
-            }
-        })
-        .unwrap_or_default();
-    let width = (tag.len() as u16).min(header.width);
-    let left = header.width - width;
-    let logo = if left >= 47 || current.is_none() {
+            format!("{access} {}{dirty}", s.id)
+        });
+    let progress = app
+        .state
+        .index(&app.changes)
+        .filter(|_| controls.explorer.preview.is_none() && controls.inbox_label != "Repositories")
+        .and_then(|i| {
+            controls.findings.overview(
+                controls.storage.as_deref().unwrap_or("default"),
+                &app.changes[i],
+                controls.prefs.reveal,
+            )
+        });
+    let indicator = progress
+        .as_ref()
+        .map_or_else(String::new, |s| format!(" {} ", s.indicator()));
+    let badge_width = (Span::raw(&indicator).width() as u16).min(header.width);
+    let left = header.width - badge_width;
+    let shortcut = |action| {
+        if session.is_none() || modal || left < 56 {
+            return String::new();
+        }
+        controls
+            .binding(app, Command::Explore(action))
+            .keys
+            .first()
+            .map_or_else(String::new, |key| format!("[{key}]"))
+    };
+    let prev = shortcut("tab previous");
+    let next = shortcut("tab next");
+    let identity = if let Some(label) = &session {
+        format!("{label} / {identity}")
+    } else {
+        identity
+    };
+    let nav_width =
+        prev.len() + next.len() + usize::from(!prev.is_empty()) + usize::from(!next.is_empty());
+    let logo = if left >= 47 || (current.is_none() && progress.is_none()) {
         logo
     } else {
         ""
@@ -1726,7 +1756,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     let mut commands = format!(" [{}] Commands", keys.join(", "));
     let room = left
         .saturating_sub(logo_width)
-        .saturating_sub(Span::raw(&identity).width() as u16 + 2);
+        .saturating_sub((Span::raw(&identity).width() + nav_width + 2) as u16);
     if commands.len() > room as usize {
         commands = format!(" [{}]", keys[0])
     }
@@ -1735,9 +1765,8 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     }
     let command_rect = Rect::new(header.x + logo_width, header.y, commands.len() as u16, 1);
     hits.add(command_rect, Target::Shortcut(Palette));
-    let full = format!("  {}  /  {}", safe(&controls.workspace), identity);
-    let fits = Span::raw(&full).width() + commands.len() + logo_width as usize <= left as usize;
-    let title = if fits { full } else { format!("  {identity}") };
+    let workspace = format!("{}  /  ", safe(&controls.workspace));
+    let fits = Span::raw(&workspace).width() + commands.len() <= usize::from(room);
     let mut heading = hotkeys(&commands);
     heading.spans.insert(
         0,
@@ -1745,7 +1774,27 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             .bold()
             .fg(if mono { Color::Reset } else { Color::Red }),
     );
-    heading.spans.push(title.into());
+    heading.push_span("  ");
+    if fits && !(session.is_some() && controls.workspace.starts_with("Local review ")) {
+        heading.push_span(workspace);
+    }
+    if !prev.is_empty() {
+        hits.add(
+            Rect::new(heading.width() as u16, header.y, prev.len() as u16, 1).intersection(header),
+            Target::Shortcut(Command::Explore("tab previous")),
+        );
+        heading.push_span(prev.as_str().fg(ACCENT));
+        heading.push_span(" ");
+    }
+    heading.push_span(identity);
+    if !next.is_empty() {
+        heading.push_span(" ");
+        hits.add(
+            Rect::new(heading.width() as u16, header.y, next.len() as u16, 1).intersection(header),
+            Target::Shortcut(Command::Explore("tab next")),
+        );
+        heading.push_span(next.as_str().fg(ACCENT));
+    }
     frame.render_widget(
         heading,
         Rect {
@@ -1753,26 +1802,13 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             ..header
         },
     );
-    let rect = Rect::new(header.x + left, header.y, width, 1);
-    if tag.starts_with("[<]") {
-        for (x, action) in [(rect.x, "tab previous"), (rect.right() - 5, "tab next")] {
-            hits.add(
-                Rect::new(x, rect.y, 3, 1),
-                Target::Shortcut(Command::Explore(action)),
-            )
+    let badge = Rect::new(header.x + left, header.y, badge_width, 1);
+    if !badge.is_empty() {
+        frame.render_widget(indicator.fg(ACCENT), badge);
+        if !controls.overlay() {
+            hits.add(badge, Target::Shortcut(Command::Overview));
         }
     }
-    frame.render_widget(hotkeys(&tag), rect);
-    let selected_change = app.state.index(&app.changes).map(|i| &app.changes[i]);
-    let progress = selected_change
-        .filter(|_| controls.explorer.preview.is_none())
-        .and_then(|change| {
-            controls.findings.summary(
-                controls.storage.as_deref().unwrap_or("default"),
-                change,
-                controls.prefs.reveal,
-            )
-        });
     let agent_hint = if progress.is_some() {
         Command::Findings
     } else {
@@ -1780,11 +1816,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     };
     let show_agent = controls.findings.demo && controls.explorer.preview.is_none();
     if header.height > 1 {
-        let notice = [safe(&controls.notice), progress.unwrap_or_default()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("  /  ");
+        let notice = safe(controls.feedback());
         let status = if let Some(refresh) = &controls.refresh_status {
             let mut spans = vec![Span::raw(refresh.as_str()).bold()];
             if !notice.is_empty() {
@@ -2197,12 +2229,16 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
     let p = &mut c.findings;
     let area = if p.full {
         frame.area()
+    } else if p.overview {
+        frame.area().centered(Max(46), Max(13))
     } else {
         frame.area().centered(Max(86), Max(21))
     };
     clear_overlay(frame, area);
     let title = if p.launch.is_some() {
         " Start demo review "
+    } else if p.overview {
+        " Review overview "
     } else {
         " Review findings "
     };
@@ -2221,78 +2257,104 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
         };
         let change = &app.changes[i];
         let workspace = c.storage.as_deref().unwrap_or("default");
-        lines.push(Line::from(
-            p.summary(workspace, change, c.prefs.reveal)
-                .unwrap_or_else(|| "No run for this comparison".into()),
-        ));
-        lines.push(Line::from(vec![
-            Span::raw("[v]").fg(ACCENT),
-            Span::raw(format!(" Reveal: {:?}   ", c.prefs.reveal)),
-            Span::raw("[r]").fg(ACCENT),
-            Span::raw(" Reveal now"),
-        ]));
-        lines.push(Line::default());
-        if let Some(report) = p.visible(workspace, change, c.prefs.reveal) {
-            if p.details {
-                lines.push("Reported coverage".bold().into());
-                lines.extend(report.covered.iter().map(|s| Line::from(safe(s))));
-                let tools = &report.tools;
-                if tools.reads + tools.failed == 0 {
-                    lines.push("Tools: none".dim().into());
+        let overview = p.overview(workspace, change, c.prefs.reveal);
+        if p.overview {
+            use rednib_core::findings::Status;
+            let field = |name: &str, value: String| {
+                let space = usize::from(body.width)
+                    .saturating_sub(name.len() + value.len())
+                    .max(1);
+                Line::from(vec![
+                    name.to_owned().dim(),
+                    Span::raw(" ".repeat(space)),
+                    value.into(),
+                ])
+            };
+            if let Some(o) = overview {
+                let state = match o.status {
+                    Status::Running => "Running",
+                    Status::Incomplete => "Incomplete",
+                    _ => "Finished",
+                };
+                lines.push(field("Demo review", state.into()));
+                lines.push(Line::default());
+                lines.push("Coverage".bold().into());
+                lines.push(field(
+                    "Patches covered",
+                    format!("{} / {}", o.covered, o.approved),
+                ));
+                lines.push(field("Omitted", o.omitted.to_string()));
+                lines.push(Line::default());
+                lines.push("Findings".bold().into());
+                if let Some(n) = o.findings {
+                    lines.push(field("Unassessed", n.to_string()));
                 } else {
+                    lines.push("Findings hidden".dim().into());
+                }
+            } else {
+                lines.push("No run for this comparison".into());
+            }
+            hits.add(
+                Rect {
+                    width: hints.width.min(16),
+                    ..hints
+                },
+                Target::Shortcut(Command::Findings),
+            );
+            "[Enter] Findings  [Esc] Back"
+        } else {
+            lines.push(Line::from(overview.map_or_else(
+                || "No run for this comparison".into(),
+                |o| o.indicator(),
+            )));
+            lines.push(Line::from(vec![
+                Span::raw("[v]").fg(ACCENT),
+                Span::raw(format!(" Reveal: {:?}   ", c.prefs.reveal)),
+                Span::raw("[r]").fg(ACCENT),
+                Span::raw(" Reveal now"),
+            ]));
+            lines.push(Line::default());
+            if let Some(report) = p.visible(workspace, change, c.prefs.reveal) {
+                if p.details {
+                    lines.push("Reported coverage".bold().into());
+                    lines.extend(report.covered.iter().map(|s| Line::from(safe(s))));
+                    let tools = &report.tools;
+                    if tools.reads + tools.failed == 0 {
+                        lines.push("Tools: none".dim().into());
+                    } else {
+                        lines.push(
+                            format!(
+                                "Pinned reads: {} complete / {} failed",
+                                tools.reads, tools.failed
+                            )
+                            .dim()
+                            .into(),
+                        );
+                    }
+                    for gap in &report.limitations {
+                        lines.extend(description_lines(gap))
+                    }
+                    for fragment in &report.fragments {
+                        lines.push(
+                            format!("Attempt {} / {}", fragment.attempt, fragment.reason).into(),
+                        );
+                        lines.extend(description_lines(&fragment.text));
+                    }
+                } else if let Some(f) = report.findings.get(p.selected) {
                     lines.push(
                         format!(
-                            "Pinned reads: {} complete / {} failed",
-                            tools.reads, tools.failed
+                            "Finding {}/{}   {}",
+                            p.selected + 1,
+                            report.findings.len(),
+                            safe(&f.path)
                         )
-                        .dim()
                         .into(),
                     );
-                }
-                for gap in &report.limitations {
-                    lines.extend(description_lines(gap))
-                }
-                for fragment in &report.fragments {
-                    lines
-                        .push(format!("Attempt {} / {}", fragment.attempt, fragment.reason).into());
-                    lines.extend(description_lines(&fragment.text));
-                }
-            } else if let Some(f) = report.findings.get(p.selected) {
-                lines.push(
-                    format!(
-                        "Finding {}/{}   {}   {:?} {}–{}",
-                        p.selected + 1,
-                        report.findings.len(),
-                        safe(&f.path),
-                        f.side,
-                        f.first,
-                        f.last
-                    )
-                    .into(),
-                );
-                lines.push(
-                    format!(
-                        "{:?} severity / {:?} confidence / {}",
-                        f.severity,
-                        f.confidence,
-                        safe(&f.category)
-                    )
-                    .dim()
-                    .into(),
-                );
-                lines.push(Line::default());
-                lines.extend(description_lines(&f.message));
-                for (label, text) in [("Evidence", &f.evidence), ("Proposed remedy", &f.remedy)] {
-                    lines.push(Line::default());
-                    lines.push(label.bold().into());
-                    lines.extend(description_lines(text));
-                }
-                for limit in &f.limitations {
-                    lines.push(safe(limit).dim().into())
+                    lines.extend(annotations::finding_lines(f, body.width));
                 }
             }
+            "[Up/Down] Finding  [Tab] Coverage  [F3] Size  [Esc] Back"
         }
-        "[Up/Down] Finding  [Tab] Coverage  [F3] Size  [Esc] Back"
     };
     let content = Paragraph::new(lines).wrap(Wrap { trim: false });
     p.scroll.last = content
@@ -3384,7 +3446,7 @@ mod tests {
         for split in [true, false] {
             app.state.review.as_mut().unwrap().split = split;
             let mut term = Terminal::new(TestBackend::new(140, 24)).unwrap();
-            let x = if split { 83 } else { 25 };
+            let x = if split { 84 } else { 26 };
             for icons in [false, true] {
                 c.prefs.icons = icons;
                 term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
@@ -3392,6 +3454,8 @@ mod tests {
                 let buf = term.backend().buffer();
                 assert_eq!(buf[(x, 3)].symbol(), " ");
                 for y in 4..8 {
+                    assert_eq!(buf[(x - 1, y)].symbol(), " ");
+                    assert_eq!(buf[(x + 1, y)].symbol(), " ");
                     assert_eq!(buf[(x, y)].symbol(), if icons { "●" } else { "*" });
                     assert_eq!(
                         buf[(x, y)].fg,
@@ -3431,17 +3495,14 @@ mod tests {
                         assert_ne!(buf[(81, y)].bg, Color::Rgb(66, 66, 66));
                     }
                 }
-                assert_eq!(buf[(if split { 83 } else { 25 }, 8)].symbol(), "▶");
+                assert_eq!(buf[(x, 8)].symbol(), "▶");
                 if key == Some(KeyCode::Esc) {
                     let x = if split { 85 } else { 27 };
                     assert_eq!(buf[(x, 9)].symbol(), "[");
                     assert!(!buf[(x, 9)].modifier.contains(Modifier::BOLD));
                 }
                 for y in 3..8 {
-                    assert_eq!(
-                        buf[(if split { 83 } else { 25 }, y)].symbol() == "┃",
-                        y >= start
-                    );
+                    assert_eq!(buf[(x, y)].symbol() == "┃", y >= start);
                 }
             }
         }
@@ -3475,7 +3536,7 @@ mod tests {
                         y as usize <= last - 9,
                         "split={split}, row={y}, last={last}"
                     );
-                    let x = if split { 83 } else { 25 };
+                    let x = if split { 84 } else { 26 };
                     assert_eq!(buf[(x, y)].symbol() == "▶", y as usize == last - 9);
                     if (y as usize) < last - 9 {
                         assert_eq!(buf[(x, y)].symbol(), "┃");
@@ -3503,8 +3564,8 @@ mod tests {
             term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
                 .unwrap();
             let buf = term.backend().buffer();
-            assert_eq!(buf[(25, 3)].symbol(), "▶");
-            assert_eq!(buf[(25, 5)].symbol(), "┃");
+            assert_eq!(buf[(26, 3)].symbol(), "▶");
+            assert_eq!(buf[(26, 5)].symbol(), "┃");
             for y in 3..=5 {
                 assert_eq!(buf[(81, y)].bg == Color::Rgb(66, 66, 66), y != 4);
                 if split {
@@ -3514,7 +3575,7 @@ mod tests {
             c.prefs.theme = Theme::Ascii;
             term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
                 .unwrap();
-            assert_eq!(term.backend().buffer()[(25, 5)].symbol(), "|");
+            assert_eq!(term.backend().buffer()[(26, 5)].symbol(), "|");
             c.prefs.theme = Theme::Mono;
             term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
                 .unwrap();
@@ -3555,8 +3616,8 @@ mod tests {
             term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
                 .unwrap();
             let buf = term.backend().buffer();
-            assert_eq!(buf[(25, 3)].fg, expected);
-            assert_eq!(buf[(25, 4)].fg, expected);
+            assert_eq!(buf[(26, 3)].fg, expected);
+            assert_eq!(buf[(26, 4)].fg, expected);
             for y in [0, 23] {
                 let x = (0..120).find(|&x| buf[(x, y)].symbol() == "[").unwrap();
                 assert_eq!(buf[(x + 1, y)].fg, expected);
@@ -3605,14 +3666,15 @@ mod tests {
     fn split_gutter_uses_only_its_side_and_aligns_continuations() {
         use rednib_core::source::Side;
         let file = rednib_core::Diff::parse("lib.rs".into(), "@@ -12345 +23456 @@\n same");
-        for (side, expected) in [(Side::Before, " 12345   "), (Side::After, " 23456   ")] {
+        for (side, expected) in [(Side::Before, "   12345   "), (Side::After, "   23456   ")] {
             let gutter = Gutter {
+                markers_only: false,
                 signs: true,
                 side: Some(side),
                 digits: 5,
             };
             assert_eq!(gutter.label(&file.lines[0], 0), expected);
-            assert_eq!(gutter.label(&file.lines[0], 1), "       : ");
+            assert_eq!(gutter.label(&file.lines[0], 1), "         : ");
             assert_eq!(usize::from(gutter.width()), expected.len());
         }
     }
@@ -3635,23 +3697,23 @@ mod tests {
                     .map(|i| buf[(i, y)].symbol())
                     .collect::<String>()
             };
-            assert_eq!(buf[(26, 4)].fg, Color::Red);
+            assert_eq!(buf[(28, 4)].fg, Color::Red);
             if split {
-                assert_eq!(text(25, 4, 6), " 2 old");
-                assert_eq!(text(83, 4, 6), " 2 new");
-                assert_eq!(buf[(84, 4)].fg, Color::Green);
+                assert_eq!(text(25, 4, 8), "   2 old");
+                assert_eq!(text(83, 4, 8), "   2 new");
+                assert_eq!(buf[(86, 4)].fg, Color::Green);
             } else {
-                assert_eq!(text(25, 4, 8), " 2   old");
-                assert_eq!(text(25, 5, 8), "   2 new");
-                assert_eq!(buf[(28, 5)].fg, Color::Green);
+                assert_eq!(text(25, 4, 10), "   2   old");
+                assert_eq!(text(25, 5, 10), "     2 new");
+                assert_eq!(buf[(30, 5)].fg, Color::Green);
             }
         }
         c.plain = true;
         term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
             .unwrap();
         let buf = term.backend().buffer();
-        assert_eq!(buf[(28, 4)].symbol(), "-");
-        assert_eq!(buf[(86, 4)].symbol(), "+");
+        assert_eq!(buf[(30, 4)].symbol(), "-");
+        assert_eq!(buf[(88, 4)].symbol(), "+");
     }
     #[test]
     fn selected_gutter_keeps_change_colors_beside_the_pointer() {
@@ -3670,11 +3732,11 @@ mod tests {
                 .unwrap();
             let buf = term.backend().buffer();
             let y = 3 + i as u16;
-            assert_eq!(buf[(25, y)].symbol(), "▶");
-            assert_eq!(buf[(25, y)].fg, Color::Rgb(255, 145, 200));
-            assert_eq!(buf[(26, y)].bg, color);
-            assert_eq!(buf[(31, y)].bg, color);
-            assert_eq!(buf[(32, y)].bg, Color::Rgb(66, 66, 66));
+            assert_eq!(buf[(26, y)].symbol(), "▶");
+            assert_eq!(buf[(26, y)].fg, Color::Rgb(255, 145, 200));
+            assert_eq!(buf[(28, y)].bg, color);
+            assert_eq!(buf[(33, y)].bg, color);
+            assert_eq!(buf[(34, y)].bg, Color::Rgb(66, 66, 66));
         }
         app.changes[0].files[0] =
             rednib_core::Diff::parse("src/editor.rs".into(), "@@ -0,0 +1,2 @@\n+first\n+second");
@@ -3687,10 +3749,10 @@ mod tests {
                 .unwrap();
             let buf = term.backend().buffer();
             assert_eq!(
-                (x..x + 10)
+                (x..x + 12)
                     .map(|i| buf[(i, 3)].symbol())
                     .collect::<String>(),
-                "▶1 + first"
+                " ▶ 1 + first"
             );
         }
     }
@@ -3707,10 +3769,10 @@ mod tests {
             term.draw(|f| draw(f, &app, &mut controls, &mut Hits::default()))
                 .unwrap();
             let buf = term.backend().buffer();
-            assert_eq!(buf[(25, 3)].symbol(), symbol);
-            assert_eq!(buf[(25, 3)].fg, Color::Rgb(255, 145, 200));
-            assert_eq!(buf[(25, 3)].bg, Color::Rgb(66, 66, 66));
-            assert_eq!(buf[(26, 3)].bg, Color::DarkGray);
+            assert_eq!(buf[(26, 3)].symbol(), symbol);
+            assert_eq!(buf[(26, 3)].fg, Color::Rgb(255, 145, 200));
+            assert_eq!(buf[(26, 3)].bg, Color::Rgb(66, 66, 66));
+            assert_eq!(buf[(28, 3)].bg, Color::DarkGray);
             let text: String = buf.content.iter().map(|cell| cell.symbol()).collect();
             assert!(text.contains("if a > b {"));
         }

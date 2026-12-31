@@ -84,7 +84,12 @@ In `--demo`, highlight a PR in the inbox or open its diff. Press **A**
 or choose **Ctrl+P → Start agent review**.
 Press `c` to inspect context or Enter to confirm. The demo replays two
 delayed responses against selected patches without starting OpenCode.
-Keep browsing or editing while it runs. Findings appear beneath the affected
+Keep browsing or editing while it runs. Click the header’s review indicator
+or choose **Ctrl+P → Review overview** to see patch coverage, omissions and
+unassessed findings. Enter opens findings, and Esc returns to the overview.
+Manual reveal keeps counts hidden until you reveal the results.
+
+Findings appear beneath the affected
 lines. Press **Enter** on a flagged line or click the summary to inspect
 the inline **Findings** tab. Left/Right switches between drafts, notes,
 instructions and findings. Up/Down cycles through items in a tab.
@@ -113,7 +118,7 @@ Open a comparison and press `c` on a line or range. The editor opens just below 
 | Edit | Ctrl+S saves locally. Esc keeps unfinished text, Ctrl+D cancels the edit. Ctrl+Z/Y undo and redo. F2 previews, F3 expands, Ctrl+E opens the configured editor. |
 | Suggest a replacement | `S` starts from selected source. In F2 preview, `a` toggles inclusion. Return with F2 and save. Editing clears approval. |
 | Inspect | Click a summary or press Enter on a covered line. Left/Right switches tabs, Up/Down cycles items and PgUp/PgDn scrolls. Enter edits, Esc returns to the code. Use **All annotations** for the whole review or **Toggle reading mode** to hide summaries. |
-| Switch reviews | `:tabs TEXT` filters unfinished reviews. `:tab ID`, Ctrl+N and Ctrl+B open local sessions. `:pause` saves and leaves the review. |
+| Switch reviews | `<` or Ctrl+B opens the previous review. `>` or Ctrl+N opens the next. Click either shortcut beside the local review and PR number. `:tabs TEXT` filters unfinished reviews. `:tab ID` opens a session. `:pause` saves and leaves the review. |
 | Finish | `:complete --confirm` ends a local round. `:discard --confirm` makes it eligible for cleanup after 30 days. Neither changes the host. |
 
 Diff gutters show `+` and `-` by default. Use **Ctrl+P → Hide diff signs** to rely on red and green line numbers in both layouts. RedNib remembers the choice. Monochrome and ASCII modes always show the signs.
