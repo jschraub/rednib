@@ -275,7 +275,7 @@ def cached_inbox(binary, home):
         while "Choose repository" not in header(headers[fd]):
             receive(fd, FRAME)
         os.write(fd, b"P")
-        receive(fd, "📌".encode())
+        receive(fd, b"Pinned")
         os.write(fd, b"\r")
         receive(fd, b"Fix2")
         row = header(headers[fd], target=4)
@@ -290,12 +290,22 @@ def cached_inbox(binary, home):
         headers[fd] = bytearray(data)
         os.write(fd, b"\x1b")
         receive(fd, b"Cannot list")
-        row = header(headers[fd], target=3)
-        assert 0 < row.find("org/ui") < row.find("📌"), row
+        assert "Search repositories" in header(headers[fd], target=3)
+        assert not header(headers[fd], target=4).strip()
+        assert "Pinned" in header(headers[fd], target=5)
+        row = header(headers[fd], target=6)
+        assert 0 < row.find("ui") < row.find("org") < row.find("1000"), row
+        assert "📌" not in row
         palette_action(fd, b"unpin repository")
-        assert "📌".encode() in step(fd, b"P")
+        assert "Recently opened" in header(headers[fd],target=5)
+        step(fd,b"/")
+        step(fd,b"z")
+        assert "No matching" in header(headers[fd],target=4)
+        step(fd,b"\x1b")
+        step(fd,b"P")
+        assert "Pinned" in header(headers[fd],target=5)
         palette_action(fd, b"hide icons")
-        assert "Pin" in header(headers[fd], target=3)
+        assert "Pinned" in header(headers[fd], target=5)
         del headers[fd]
         os.write(fd, b"q")
     with session(args, home) as (fd, _, data):

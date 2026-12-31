@@ -147,6 +147,18 @@ impl Rules {
             .collect()
     }
 }
+pub fn push_age(timestamp: &str, now: i64) -> Option<String> {
+    let pushed =
+        time::OffsetDateTime::parse(timestamp, &time::format_description::well_known::Rfc3339)
+            .ok()?;
+    let seconds = (now - pushed.unix_timestamp()).max(0);
+    Some(match seconds {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86400),
+    })
+}
 impl Pull {
     pub fn age(&self, now: i64) -> Option<i64> {
         let date = time::OffsetDateTime::parse(
@@ -175,11 +187,8 @@ impl Pull {
             inbox_row: Some(Row {
                 author: format!("@{}", self.author),
                 age,
-                badges: if self.draft {
-                    "[Draft] ".into()
-                } else {
-                    String::new()
-                },
+                draft: self.draft,
+                badges: String::new(),
                 ..Default::default()
             }),
             status,
@@ -198,6 +207,7 @@ impl Pull {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Row {
+    pub draft: bool,
     pub author: String,
     pub age: String,
     pub badges: String,

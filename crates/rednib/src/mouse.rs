@@ -10,6 +10,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
+    Owner(usize),
     Reveal(usize),
     Divider(Rect, bool),
     List(Option<Pane>, usize),
@@ -139,6 +140,13 @@ impl Pointer {
         };
         let invoke = |app: &mut App, c: &mut Controls, a| c.invoke(app, Command::Review(a));
         match target {
+            Target::Owner(index) => {
+                if let Some(direction) = wheel {
+                    invoke(app, c, direction)?
+                } else {
+                    c.picker.toggle(app, index)
+                }
+            }
             Target::Annotation(group, position) => {
                 if let Some(direction) = wheel {
                     c.group_key(if direction == Action::Up {

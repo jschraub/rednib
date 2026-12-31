@@ -13,6 +13,7 @@ mod groups;
 mod live;
 mod local;
 mod mouse;
+mod picker;
 mod ui;
 use ratatui::{Terminal, backend::CrosstermBackend};
 use rednib_app::App;
@@ -394,6 +395,11 @@ fn run(
                             .push_str(&text.split_whitespace().collect::<Vec<_>>().join(" "));
                         dialog.selected = 0;
                     }
+                    Event::Paste(text)
+                        if controls.inbox_label == "Repositories" && !controls.overlay() =>
+                    {
+                        controls.picker.append(&mut app, &text);
+                    }
                     Event::Paste(text) if controls.argument.is_some() => {
                         if let Some(query) = &mut controls.prompt {
                             query.extend(text.chars().filter(|ch| !ch.is_control()));
@@ -500,7 +506,16 @@ fn run(
                         }
                     }
                     Event::Key(key) if key.kind != KeyEventKind::Release => {
-                        if controls.prompt.is_some() || controls.inspect {
+                        if controls.prompt.is_some()
+                            || controls.inspect
+                            || (controls.inbox_label == "Repositories"
+                                && controls.picker.searching
+                                && controls.dialog.is_none()
+                                && matches!(
+                                    key.code,
+                                    event::KeyCode::Esc | event::KeyCode::Char('w')
+                                ))
+                        {
                             let _ = controls.key(&mut app, key);
                             continue 'frames;
                         }
