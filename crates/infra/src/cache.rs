@@ -61,6 +61,20 @@ impl Cache {
             login: login.to_ascii_lowercase(),
         })
     }
+    pub fn open_counts(&self) -> rusqlite::Result<std::collections::HashMap<u64, usize>> {
+        self.db
+            .prepare(
+                "SELECT json_extract(p.value,'$.repo_id'), count(*)
+            FROM snapshots s, json_each(s.payload) p
+            WHERE s.login=? AND s.repo=json_extract(p.value,'$.repo')
+              AND json_extract(p.value,'$.outcome') IS NULL
+            GROUP BY s.repo",
+            )?
+            .query_map([&self.login], |r| {
+                Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as usize))
+            })?
+            .collect()
+    }
     pub fn repository_pins(&self) -> rusqlite::Result<std::collections::BTreeSet<u64>> {
         self.db
             .prepare("SELECT repo_id FROM repository_pins WHERE login=?")?

@@ -493,6 +493,7 @@ impl Live {
         let pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
         app.changes = source.rows(&pulls, &decisions);
         app.state = State::initial(&app.changes);
+        c.picker = Default::default();
         source.navigation(c);
         let mut live = Self {
             comparison: None,
@@ -776,7 +777,16 @@ impl Live {
         } else {
             &self.repositories
         };
-        app.changes = repository_rows(repos, &self.repository_pins);
+        let recent = self
+            .cache
+            .local::<Vec<u64>>("recent-repositories")
+            .unwrap_or_default();
+        c.picker.load(
+            app,
+            repository_rows(repos, &self.repository_pins),
+            recent,
+            self.cache.open_counts().unwrap_or_default(),
+        );
     }
 
     fn show_repositories(&mut self, app: &mut App, c: &mut Controls) {
@@ -796,6 +806,7 @@ impl Live {
             Some(Repo {
                 id: repo_id,
                 full_name: repo.clone(),
+                pushed_at: None,
             }),
         );
         app.state.selected = app.changes.iter().find(|r| r.project == repo).map(|r| r.id);
@@ -841,6 +852,7 @@ impl Live {
             let restored = app.changes.first().map(|row| Repo {
                 id: row.id,
                 full_name: row.project.clone(),
+                pushed_at: None,
             });
             self.render_repositories(app, c, restored);
             return;
@@ -1108,6 +1120,22 @@ impl Live {
         };
         self.leave_scope();
         c.notice.clear();
+        if self.source.repo.is_none()
+            && let Some(id) = app.state.selected.filter(|id| *id != 0)
+        {
+            let mut recent = self
+                .cache
+                .local::<Vec<u64>>("recent-repositories")
+                .unwrap_or_default();
+            recent.retain(|v| *v != id);
+            recent.insert(0, id);
+            recent.truncate(5);
+            if self.cache.save("recent-repositories", &recent).is_err() {
+                c.notice = "Cannot save recent repositories".into()
+            }
+        }
+        c.picker.searching = false;
+        c.picker.query.clear();
         self.updated = snapshot.as_ref().map(|s| s.updated);
         self.pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
         self.source.target = None;
@@ -1471,7 +1499,7 @@ fn repository_rows(repos: &[Repo], pins: &std::collections::BTreeSet<u64>) -> Ve
             project: repo.full_name.clone(),
             pinned: pins.contains(&repo.id),
             title: repo.full_name.clone(),
-            status: "Enter to browse pull requests".into(),
+            status: repo.pushed_at.clone().unwrap_or_default(),
             ..Default::default()
         })
         .collect();
@@ -1495,6 +1523,7 @@ fn repository_groups_follow_owners_even_when_the_host_interleaves_them() {
         .map(|(i, path)| Repo {
             id: i as u64,
             full_name: path.into(),
+            pushed_at: None,
         })
         .collect::<Vec<_>>();
     let grouped = repository_rows(&repos, &[3, 4].into());
@@ -1511,6 +1540,7 @@ fn repository_pins_follow_ids_and_preserve_listing_order() {
     let repos = [3, 1, 4, 2].map(|id| Repo {
         id,
         full_name: format!("org/repo{id}"),
+        pushed_at: None,
     });
     cache.set_repository_pin(2, true).unwrap();
     cache.set_repository_pin(1, true).unwrap();

@@ -170,9 +170,10 @@ fn pull_list(
         .len()
         .clamp(3, 10) as u16
         + 3;
-    let [pointer, number, repo, title, author, age, pin] = Layout::horizontal([
+    let [pointer, number, draft, repo, title, author, age, pin] = Layout::horizontal([
         Length(2),
         Length(number_width),
+        Length(2),
         Length(if show_repo { (w / 5).clamp(13, 26) } else { 0 }),
         Fill(1),
         Length(if detailed { author_width } else { 0 }),
@@ -232,6 +233,16 @@ fn pull_list(
             Line::styled(id, secondary),
             ascii,
         );
+        if data.draft {
+            frame.render_widget(
+                if controls.prefs.show_icons() {
+                    "○"
+                } else {
+                    "D"
+                },
+                cell(draft),
+            );
+        }
         let project = safe(&c.project);
         if show_repo {
             clipped(
@@ -281,30 +292,86 @@ fn repository_list(
     list: Rect,
     index: usize,
 ) {
-    use rednib_core::Change;
+    use crate::picker::owner;
     if list.is_empty() {
         return;
     }
-    fn owner(r: &Change) -> &str {
-        r.project.split_once('/').map_or("", |p| p.0)
+    let w = list.width.min(100);
+    let ascii = c.prefs.theme == Theme::Ascii;
+    let [search, list] = Layout::vertical([
+        Length(u16::from(
+            list.height >= 4 || (c.picker.searching && list.height >= 2),
+        )),
+        Fill(1),
+    ])
+    .areas(Rect { width: w, ..list });
+    let [name, account, count, age] = Layout::horizontal([
+        Fill(1),
+        Length(if w >= 50 && list.height > 1 {
+            (w / 4).min(26)
+        } else {
+            0
+        }),
+        Length(if w >= 50 { 13 } else { 0 }),
+        Length(if w >= 36 { 9 } else { 0 }),
+    ])
+    .areas(Rect {
+        height: 1,
+        ..search
+    });
+    if search.height > 0 {
+        let prompt = if c.picker.searching {
+            format!("  / {}_", c.picker.query)
+        } else {
+            "  [/] Search repositories".into()
+        };
+        clipped(
+            frame,
+            Rect {
+                width: w.saturating_sub(count.width + age.width),
+                ..search
+            },
+            hotkeys(&prompt),
+            ascii,
+        );
+        hits.add(search, Target::Shortcut(Command::SearchRepositories));
+        frame.render_widget(Line::from("Cached PRs  ").right_aligned().dim(), count);
+        frame.render_widget(Line::from("Pushed  ").right_aligned().dim(), age);
+    }
+    if app.changes.is_empty() {
+        frame.render_widget(
+            if c.picker.query.is_empty() {
+                "  No repositories"
+            } else {
+                "  No matching repositories"
+            },
+            list,
+        );
+        return;
     }
     enum Row<'a> {
         Space,
-        Heading(&'a str, usize),
+        Heading(&'a str, usize, usize),
         Repository(usize),
     }
     let height = usize::from(list.height);
     let mut page_rows = Vec::new();
     let mut start = 0;
     'groups: for group in app.changes.chunk_by(|a, b| {
-        a.pinned == b.pinned && (a.pinned || owner(a).eq_ignore_ascii_case(owner(b)))
+        c.picker.section(a) == c.picker.section(b)
+            && (c.picker.section(a).is_some() || owner(a).eq_ignore_ascii_case(owner(b)))
     }) {
         let first = &group[0];
-        let label = if first.pinned { "Pinned" } else { owner(first) };
+        let label = c.picker.section(first).unwrap_or_else(|| owner(first));
+        let folded = c.picker.collapsed(first).is_some();
         for offset in 0..group.len() {
             let i = start + offset;
             // Keep each heading with a repository. Repeat it on continuation pages.
-            let needed = if offset == 0 { height.min(3) } else { 1 };
+            let needed = if offset == 0 {
+                height.min(if folded { 2 } else { 3 })
+            } else {
+                1
+            };
             if page_rows.len() + needed > height {
                 if i > index {
                     break 'groups;
@@ -312,10 +379,12 @@ fn repository_list(
                 page_rows.clear();
             }
             if height > 1 && (offset == 0 || page_rows.is_empty()) {
-                if height >= 3 {
+                if height >= 3 || folded {
                     page_rows.push(Row::Space);
                 }
-                page_rows.push(Row::Heading(label, group.len()));
+                if !folded {
+                    page_rows.push(Row::Heading(label, group.len(), i));
+                }
             }
             page_rows.push(Row::Repository(i));
         }
@@ -327,41 +396,91 @@ fn repository_list(
             Row::Space => (),
             Row::Repository(i) => {
                 let repo = &app.changes[i];
-                let name = if repo.pinned || height == 1 {
+                let active = !c.overlay() && index == i;
+                if active {
+                    frame
+                        .buffer_mut()
+                        .set_style(area, Style::new().reversed().bold());
+                    draw_pointer(frame, area);
+                }
+                if let Some(n) = c.picker.collapsed(repo) {
+                    clipped(
+                        frame,
+                        Rect {
+                            x: area.x + 2,
+                            width: area.width.saturating_sub(2),
+                            ..area
+                        },
+                        Line::from(format!("+ {} ({n})", safe(owner(repo)))).bold(),
+                        ascii,
+                    );
+                    hits.add(area, Target::Owner(i));
+                    continue;
+                }
+                let cell = |r: Rect| Rect { y: area.y, ..r };
+                let special = c.picker.section(repo).is_some();
+                let full = height == 1 || (special && account.width == 0);
+                let title = if full {
                     &repo.project
                 } else {
                     repo.project
                         .split_once('/')
                         .map_or(repo.project.as_str(), |p| p.1)
                 };
-                let marker = match (repo.pinned, c.prefs.show_icons()) {
-                    (false, _) => "",
-                    (true, true) => "📌",
-                    (true, false) => "Pin",
+                let secondary = if active {
+                    Style::default()
+                } else {
+                    Style::default().dim()
                 };
-                marked_row(
+                clipped(
                     frame,
-                    area,
-                    0,
-                    &format!("  {name}"),
-                    !c.overlay() && index == i,
-                    marker,
+                    Rect {
+                        x: name.x + 4,
+                        width: (if special {
+                            name.width
+                        } else {
+                            name.width + account.width
+                        })
+                        .saturating_sub(6),
+                        ..cell(name)
+                    },
+                    Line::from(safe(title)),
+                    ascii,
                 );
+                if special && !full {
+                    clipped(
+                        frame,
+                        Rect {
+                            width: account.width.saturating_sub(2),
+                            ..cell(account)
+                        },
+                        Line::styled(safe(owner(repo)), secondary),
+                        ascii,
+                    );
+                }
+                if let Some(n) = c.picker.counts.get(&repo.id) {
+                    frame.render_widget(
+                        Line::styled(format!("{n}  "), secondary).right_aligned(),
+                        cell(count),
+                    );
+                }
+                if let Some(time) = rednib_core::inbox::push_age(&repo.status, crate::live::now()) {
+                    frame.render_widget(
+                        Line::styled(format!("{time}  "), secondary).right_aligned(),
+                        cell(age),
+                    );
+                }
                 hits.add(area, Target::List(None, i));
             }
-            Row::Heading(label, count) => {
-                let mut title = Line::from(vec![
-                    Span::raw(format!("  {}", safe(label))).bold(),
-                    Span::raw(format!("  {count}  ")).dark_gray(),
-                ]);
-                let rule = if c.prefs.theme == Theme::Ascii {
-                    "-"
-                } else {
-                    "─"
-                };
-                let length = usize::from(area.width).saturating_sub(title.width() + 1);
-                title.push_span(rule.repeat(length).dark_gray());
-                clipped(frame, area, title, c.prefs.theme == Theme::Ascii);
+            Row::Heading(label, count, i) => {
+                let mut title = Line::from(format!("  {}", safe(label))).bold().dim();
+                if c.picker.section(&app.changes[i]).is_none() {
+                    title.push_span(format!("  ({count})").not_bold());
+                    if c.picker.query.is_empty() {
+                        hits.add(area, Target::Owner(i))
+                    }
+                }
+                clipped(frame, area, title, ascii);
             }
         }
     }
@@ -374,6 +493,17 @@ fn inbox(
     hits: &mut Hits,
     controls: &mut Controls,
 ) -> Rect {
+    if controls.inbox_label == "Repositories" {
+        repository_list(
+            frame,
+            app,
+            controls,
+            hits,
+            area,
+            app.state.index(&app.changes).unwrap_or_default(),
+        );
+        return area;
+    }
     if controls.preview_id != app.state.selected {
         controls.preview_id = app.state.selected;
         controls.preview_offset = 0;
@@ -443,10 +573,6 @@ fn inbox(
         frame.render_widget(text.scroll((controls.preview_offset, 0)), inner);
         list
     };
-    if controls.inbox_label == "Repositories" {
-        repository_list(frame, app, controls, hits, list, index);
-        return list;
-    }
     if let Some(meta) = &app.changes[index].inbox_row {
         pull_list(frame, app, controls, hits, list, index, meta);
         return list;
@@ -1579,6 +1705,11 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                 }
             },
         )
+    } else if controls.inbox_label == "Repositories" {
+        (
+            inbox(frame, app, body, hits, controls),
+            [Review(Open), Command::TogglePin, Palette],
+        )
     } else {
         (
             inbox(frame, app, body, hits, controls),
@@ -2121,7 +2252,11 @@ mod tests {
             .unwrap();
             let buf = term.backend().buffer();
             let text = |y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>();
-            assert!(text(2).contains("#10001  [Draft] Review changes"));
+            assert!(text(2).contains("#10001  ○ Review changes"));
+            let title = text(0).find("Title").unwrap() as u16;
+            assert_eq!(buf[(title, 1)].symbol(), "界");
+            assert_eq!(buf[(title, 2)].symbol(), "R");
+            assert_eq!(buf[(title - 2, 1)].symbol(), " ");
             assert_eq!(buf[(width - 3, 1)].symbol(), "📌");
             assert!(text(1).contains('…'));
             if width >= 72 {
@@ -2131,6 +2266,13 @@ mod tests {
             } else {
                 assert!(!text(0).contains("Author"));
             }
+            let mut c = Controls::default();
+            c.prefs.icons = false;
+            term.draw(|f| {
+                inbox(f, &app, f.area(), &mut Hits::default(), &mut c);
+            })
+            .unwrap();
+            assert_eq!(term.backend().buffer()[(title - 2, 2)].symbol(), "D");
         }
     }
 
@@ -2152,7 +2294,9 @@ mod tests {
         app.state.preview_hidden = true;
         let mut c = Controls::default();
         c.inbox_label = "Repositories";
-        let mut term = Terminal::new(TestBackend::new(50, 11)).unwrap();
+        let mut term = Terminal::new(TestBackend::new(50, 12)).unwrap();
+        let rows = std::mem::take(&mut app.changes);
+        c.picker.load(&mut app, rows, vec![], [(0, 4)].into());
         let mut hits = Hits::default();
         term.draw(|f| {
             inbox(f, &app, f.area(), &mut hits, &mut c);
@@ -2160,28 +2304,24 @@ mod tests {
         .unwrap();
         let buf = term.backend().buffer();
         let line = |y: u16| (0..50).map(|x| buf[(x, y)].symbol()).collect::<String>();
-        for y in [0, 3, 8] {
+        for y in [1, 4, 9] {
             assert!(line(y).trim().is_empty());
         }
-        assert!(line(1).starts_with("  Pinned  1"));
-        assert!(line(2).contains("studio/site") && line(2).contains("📌"));
-        assert!(line(4).starts_with("  lab  3"));
-        assert_eq!(line(5).trim(), "api");
-        assert!(line(9).starts_with("  team  1"));
+        assert!(line(2).starts_with("  Pinned"));
+        assert!(line(3).contains("site") && line(3).contains("studio") && line(3).contains('4'));
+        assert!(line(5).starts_with("  lab  (3)"));
+        assert_eq!(line(6).trim(), "api");
+        assert!(line(10).starts_with("  team  (1)"));
         c.prefs.theme = Theme::Ascii;
         term.draw(|f| {
             inbox(f, &app, f.area(), &mut hits, &mut c);
         })
         .unwrap();
         let buf = term.backend().buffer();
-        assert_eq!(buf[(16, 1)].symbol(), "-");
-        assert_eq!(
-            (46..49).map(|x| buf[(x, 2)].symbol()).collect::<String>(),
-            "Pin"
-        );
+        assert_eq!(buf[(16, 2)].symbol(), " ");
         c.prefs.theme = Theme::Dark;
         let mut pointer = crate::mouse::Pointer::default();
-        for (row, expected) in [(3, 0), (4, 0), (6, 2), (10, 4)] {
+        for (row, expected) in [(4, 0), (7, 2), (11, 4), (5, 1)] {
             let event = MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column: 5,
@@ -2191,6 +2331,10 @@ mod tests {
             let _ = pointer.handle(event, &hits, &mut c, &mut app);
             assert_eq!(app.state.selected, Some(expected));
         }
+        assert_eq!(app.changes.len(), 3);
+        let _ = c.invoke(&mut app, Command::Review(Action::Open));
+        assert_eq!(app.changes.len(), 5);
+        assert!(app.state.review.is_none());
         for height in 1..=8 {
             for i in 0..app.changes.len() {
                 app.state.selected = Some(i as u64);

@@ -671,6 +671,7 @@ pub fn parse_url(url: &str) -> Option<(String, u64)> {
 pub struct Repo {
     pub id: u64,
     pub full_name: String,
+    pub pushed_at: Option<String>,
 }
 #[derive(Deserialize)]
 struct Person {

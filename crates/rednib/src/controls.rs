@@ -26,6 +26,8 @@ pub enum Command {
     Inspect,
     Queue,
     TogglePin,
+    SearchRepositories,
+    ToggleOwner,
     Refresh,
     Mouse,
     Footer,
@@ -70,7 +72,11 @@ impl Binding {
         match self.command {
             Task(t) => t.category(),
             Modal(_) => "Editing",
-            TogglePin | Refresh | Review(Action::TogglePreview) => "Inbox",
+            SearchRepositories
+            | ToggleOwner
+            | TogglePin
+            | Refresh
+            | Review(Action::TogglePreview) => "Inbox",
             Find | FindChange | FindRepo | Next | Previous => "Search",
             Fold | Split | DiffSigns => "Diff",
             Explore("threads") => "Discussions",
@@ -120,6 +126,8 @@ impl Binding {
             Inspect => "Inspect the active settings and where they came from.",
             Queue => "Enter a command directly.",
             TogglePin => "Pin or unpin the highlighted repository or pull request.",
+            SearchRepositories => "Filter by owner or repository name. Esc clears the filter.",
+            ToggleOwner => "Collapse or expand the selected owner with Left or Right.",
             Refresh => "Check GitHub for updates.",
             Mouse => "Switch between app controls and terminal text selection.",
             Footer => "Show or hide keyboard hints.",
@@ -183,6 +191,33 @@ impl Binding {
     pub fn disabled(&self, app: &App, controls: &Controls) -> Option<&'static str> {
         use Action::*;
         let pane = app.state.review.as_ref().map(|v| v.focus);
+        if controls.inbox_label == "Repositories" {
+            let row = app.state.index(&app.changes).map(|i| &app.changes[i]);
+            match self.command {
+                Command::Review(TogglePreview)
+                | Command::Zoom
+                | Command::Grow
+                | Command::Shrink
+                | Command::Collapse => return Some("Repositories use one pane"),
+                Command::TogglePin
+                    if row.is_some_and(|r| controls.picker.collapsed(r).is_some()) =>
+                {
+                    return Some("Expand the owner first");
+                }
+                Command::ToggleOwner
+                    if !controls.picker.query.is_empty()
+                        || row.is_none_or(|r| controls.picker.section(r).is_some()) =>
+                {
+                    return Some("Select an owner outside search");
+                }
+                _ => (),
+            }
+        } else if matches!(
+            self.command,
+            Command::SearchRepositories | Command::ToggleOwner
+        ) {
+            return Some("Open Repositories first");
+        }
         match self.command {
             Command::Icons if controls.prefs.theme == settings::Theme::Ascii => {
                 Some("Switch from the ASCII theme to use icons")
@@ -262,6 +297,18 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
     use Action::*;
     use Command::*;
     let mut entries = vec![
+        (
+            SearchRepositories,
+            "Search repositories",
+            "filter owner name",
+            "",
+        ),
+        (
+            ToggleOwner,
+            "Toggle owner group",
+            "collapse expand repositories",
+            "",
+        ),
         (Find, "Find in file", "search symbol line", "Ctrl+F"),
         (FindChange, "Find in change", "search path", "Ctrl+Alt+F"),
         (
@@ -560,6 +607,7 @@ impl Reader {
 }
 
 pub struct Controls {
+    pub picker: crate::picker::Picker,
     pub board: crate::board::Board,
     pub local: crate::local::Local,
     pub review_info: bool,
@@ -611,6 +659,7 @@ impl Default for Controls {
             configuration: Reader::default(),
             inbox_back: None,
             inbox_label: "Inbox",
+            picker: Default::default(),
             map: Keymap::resolve(&settings::Keyboard::default()).unwrap(),
             workspace: "Synthetic workspace".into(),
             storage: None,
@@ -826,6 +875,14 @@ impl Controls {
             .available(app)
             .iter()
             .filter(|b| {
+                if self.inbox_label != "Repositories"
+                    && matches!(
+                        b.command,
+                        Command::SearchRepositories | Command::ToggleOwner
+                    )
+                {
+                    return false;
+                }
                 if b.command == Command::Queue && !dialog.help {
                     return false;
                 }
@@ -901,6 +958,22 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
+            Command::SearchRepositories => self.picker.append(app, ""),
+            Command::ToggleOwner => {
+                if let Some(i) = app.state.index(&app.changes) {
+                    self.picker.toggle(app, i)
+                }
+            }
+            Command::Review(Action::Open)
+                if self.inbox_label == "Repositories"
+                    && app
+                        .state
+                        .index(&app.changes)
+                        .is_some_and(|i| self.picker.collapsed(&app.changes[i]).is_some()) =>
+            {
+                self.picker
+                    .toggle(app, app.state.index(&app.changes).unwrap());
+            }
             Command::Task(task) => task.start(self),
             Command::Modal(_) => unreachable!(),
             Command::Explore(action) => self.submitted = Some(action.into()),
@@ -1184,6 +1257,8 @@ impl Controls {
                 } else {
                     8
                 });
+        } else if self.inbox_label == "Repositories" && self.repository_key(app, key) {
+            return ControlFlow::Continue(());
         } else if let Some(name) = key_name(key) {
             if key.code == KeyCode::Esc && (!self.sequence.is_empty() || self.count > 0) {
                 self.sequence.clear();
@@ -1224,6 +1299,38 @@ impl Controls {
             }
         }
         ControlFlow::Continue(())
+    }
+    fn repository_key(&mut self, app: &mut App, key: KeyEvent) -> bool {
+        if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+            return false;
+        }
+        match key.code {
+            KeyCode::Esc | KeyCode::Backspace if self.picker.searching => {
+                self.picker.erase(app, key.code == KeyCode::Esc)
+            }
+            KeyCode::Left | KeyCode::Right => {
+                if let Some(i) = app.state.index(&app.changes)
+                    && self.picker.collapsed(&app.changes[i]).is_some()
+                        == (key.code == KeyCode::Right)
+                {
+                    self.picker.toggle(app, i);
+                }
+            }
+            KeyCode::Char('/') if !self.picker.searching => self.picker.append(app, ""),
+            KeyCode::Char(ch)
+                if ch.is_ascii_graphic()
+                    && (self.picker.searching
+                        || (!matches!(ch, 'q' | 'r' | 'P' | ':' | '?')
+                            && !self.map.vim
+                            && !self.map.for_view(app).iter().any(|b| {
+                                b.disabled(app, self).is_none() && b.keys.contains(&ch.to_string())
+                            }))) =>
+            {
+                self.picker.append(app, &ch.to_string())
+            }
+            _ => return false,
+        }
+        true
     }
 }
 
