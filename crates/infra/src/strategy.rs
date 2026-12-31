@@ -78,6 +78,15 @@ impl Fetch {
         if self.strategy == Strategy::Remote {
             return Err(io::Error::other("Remote only: Git transfers disabled"));
         }
+        if action == "verify" {
+            store.verify(stop).map_err(|e| {
+                io::Error::other(format!("Verification failed: {e}. Use repo repair"))
+            })?;
+            return store.status();
+        }
+        if action == "repair" {
+            return store.repair(stop);
+        }
         if let Some(args) = action.strip_prefix("worktree ") {
             return store.worktree(self, args, pins);
         }
@@ -88,7 +97,13 @@ impl Fetch {
             }
             return Ok(format!("Matching clones: {paths:?}"));
         }
-        let confirmed = action == "fetch --confirm";
+        let rebuild = action == "rebuild --confirm";
+        if action == "rebuild" {
+            return Err(io::Error::other(
+                "Unknown download and storage cost; previous generation retained. Use repo rebuild --confirm",
+            ));
+        }
+        let confirmed = action == "fetch --confirm" || rebuild;
         if !confirmed && action != "fetch" {
             return Err(io::Error::other(
                 "Use repo status, discover or fetch [--confirm]",
@@ -98,10 +113,21 @@ impl Fetch {
         let pins = match pins {
             Some(p) => p,
             None => {
-                last = store.last_pins()?;
+                last = if rebuild {
+                    store.cached_pins().or_else(|_| store.last_pins())?
+                } else {
+                    store.last_pins()?
+                };
                 &last
             }
         };
+        if !rebuild
+            && store.cached_pins().as_ref().is_ok_and(|p| p == pins)
+            && store.verify(stop).is_ok()
+            && (self.strategy != Strategy::Full || store.status()?.ends_with("/ 0 missing objects"))
+        {
+            return store.status();
+        }
         if let Some(seed) = &self.seed
             && let Ok(n) = store.seed(pins, seed, stop)
         {
