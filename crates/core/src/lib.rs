@@ -247,3 +247,5 @@ pub mod alerts;
 pub mod inbox;
 pub mod queue;
 pub mod view;
+
+pub mod search;

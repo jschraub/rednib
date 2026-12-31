@@ -135,6 +135,76 @@ pub struct Store {
     pub repo: String,
 }
 impl Store {
+    pub fn search(
+        &self,
+        revision: &Commit,
+        query: &str,
+        stop: &Stop,
+    ) -> io::Result<Vec<rednib_core::Diff>> {
+        use std::io::{BufRead, BufReader, Read};
+        let dir = self.current()?;
+        let mut child = git(&dir)
+            .args([
+                "grep",
+                "--no-textconv",
+                "--no-color",
+                "-n",
+                "-z",
+                "-I",
+                "-F",
+                "-e",
+                query,
+                revision.id(),
+                "--",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let result = (|| {
+            let mut input = BufReader::new(child.stdout.take().unwrap().take(8_000_000));
+            let mut files: Vec<rednib_core::Diff> = vec![];
+            for _ in 0..10000 {
+                check(stop)?;
+                let mut take = |sep| -> io::Result<String> {
+                    let mut bytes = vec![];
+                    input.read_until(sep, &mut bytes)?;
+                    if bytes.pop() != Some(sep) {
+                        return Ok(String::new());
+                    }
+                    String::from_utf8(bytes).map_err(|_| io::Error::other("Non-UTF8 search result"))
+                };
+                let name = take(0)?;
+                let Some((_, path)) = name.split_once(':') else {
+                    break;
+                };
+                let Ok(number) = take(0)?.parse::<usize>() else {
+                    break;
+                };
+                let text = take(b'\n')?;
+                if !text.contains(query) {
+                    continue;
+                }
+                if files.last().is_none_or(|f| f.path != path) {
+                    files.push(rednib_core::Diff {
+                        path: path.into(),
+                        lines: vec![],
+                    })
+                }
+                let lines = &mut files.last_mut().unwrap().lines;
+                lines.push(rednib_core::source::SourceLine {
+                    before: None,
+                    after: Some(number),
+                    hunk: number,
+                    text,
+                    peer: None,
+                    aligned: lines.len(),
+                });
+            }
+            Ok(files)
+        })();
+        let _ = child.kill();
+        child.wait()?;
+        result
+    }
     pub fn remember(&self, pins: &Pins) -> io::Result<()> {
         fs::create_dir_all(&self.root)?;
         let path = self.root.join(nonce());
@@ -442,6 +512,10 @@ mod tests {
         fs::remove_dir_all(dev).unwrap();
         store.verify(&stop).unwrap();
         assert_eq!(store.read(&pins.head, "file", 50).unwrap(), b"original\n");
+        assert_eq!(
+            store.search(&pins.head, "original", &stop).unwrap()[0].lines[0].after,
+            Some(1)
+        );
     }
     #[test]
     fn only_verified_generations_become_current() {

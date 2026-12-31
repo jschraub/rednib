@@ -69,6 +69,7 @@ struct Snapshot {
     listing: Option<Listing>,
 }
 enum Response {
+    Matches(Commit, Vec<Diff>, String),
     Source(Commit, Side, Diff, usize),
     Note(String),
     Tree(Commit, Side, Listing),
@@ -86,6 +87,7 @@ impl Drop for Job {
 }
 #[derive(Default)]
 pub struct Explorer {
+    matches: Option<rednib_core::search::Matches>,
     pub access: Option<Access>,
     back: Vec<Snapshot>,
     forward: Vec<Snapshot>,
@@ -135,6 +137,7 @@ impl Explorer {
         });
     }
     fn swap(&mut self, c: &mut Change, v: &mut Review, mut s: Snapshot) -> Snapshot {
+        self.matches = None;
         std::mem::swap(&mut c.files, &mut s.files);
         std::mem::swap(&mut c.tree_revision, &mut s.revision);
         std::mem::swap(v, &mut s.view);
@@ -143,6 +146,10 @@ impl Explorer {
     }
     pub fn back(&mut self, app: &mut App) -> bool {
         if self.job.take().is_some() {
+            return true;
+        }
+        if let Some(m) = self.matches.take() {
+            app.state.review = Some(m.original);
             return true;
         }
         let Some(i) = app.state.index(&app.changes) else {
@@ -164,6 +171,45 @@ impl Explorer {
         v: &mut Review,
         action: &str,
     ) -> Result<String, String> {
+        if matches!(action, "next" | "previous") {
+            return Ok(self.matches.as_mut().ok_or("Search first")?.jump(
+                c,
+                v,
+                if action == "next" { 1 } else { -1 },
+            ));
+        }
+        if let Some(query) = action
+            .strip_prefix("find ")
+            .or_else(|| action.strip_prefix("change "))
+        {
+            let mut hits =
+                rednib_core::search::Matches::find(c, v, query, action.starts_with("change "))?;
+            let note = hits.jump(c, v, 0);
+            self.matches = Some(hits);
+            return Ok(note);
+        }
+        if let Some(query) = action.strip_prefix("search ").filter(|s| !s.is_empty()) {
+            let access = self.access.clone().ok_or("No repository cache")?;
+            if access.policy.strategy == rednib_infra::strategy::Strategy::Remote {
+                return Err("Remote only: use change search".into());
+            }
+            let rev = c
+                .comparison
+                .as_ref()
+                .ok_or("Missing pins")?
+                .pins
+                .head
+                .clone();
+            let query = query.to_string();
+            self.start(v, move |stop| {
+                let matches = access
+                    .store
+                    .search(&rev, &query, &stop)
+                    .map_err(|_| "Cached search unavailable / use repo fetch")?;
+                Ok(Response::Matches(rev, matches, query))
+            });
+            return Ok("Searching cached head / partial coverage / Esc Cancel".into());
+        }
         if action.starts_with("fold") || action == "reveal all" {
             v.fold(&c.files[v.open], action)?;
             return Ok("Z Fold or reveal / :reveal all".into());
@@ -356,6 +402,32 @@ impl Explorer {
         Some(match result {
             Err(e) => e,
             Ok(Response::Note(note)) => note,
+            Ok(Response::Matches(rev, files, query)) => {
+                if files.is_empty() {
+                    return Some(
+                        "No cached results / missing objects or incomplete coverage possible"
+                            .into(),
+                    );
+                }
+                let label = format!(
+                    "{} paths / {} cached only / {query} / partial",
+                    files.len(),
+                    rev.short()
+                );
+                let old = self.swap(
+                    c,
+                    v,
+                    Snapshot {
+                        files,
+                        revision: Some(rev),
+                        listing: None,
+                        view: Review::default(),
+                    },
+                );
+                self.back.push(old);
+                self.forward.clear();
+                label
+            }
             Ok(Response::Source(rev, side, file, line)) => {
                 let label = format!(
                     "{side:?} / {} / {} source lines / Back to return",
