@@ -15,6 +15,7 @@ pub enum Target {
     List(Option<Pane>, usize),
     Result(usize),
     Category,
+    Annotation(usize, Option<usize>),
     Text(u16),
     Preview,
     Source(usize, rednib_core::source::Side),
@@ -131,6 +132,22 @@ impl Pointer {
         };
         let invoke = |app: &mut App, c: &mut Controls, a| c.invoke(app, Command::Review(a));
         match target {
+            Target::Annotation(group, position) => {
+                if let Some(direction) = wheel {
+                    c.group_key(if direction == Action::Up {
+                        crossterm::event::KeyCode::Up
+                    } else {
+                        crossterm::event::KeyCode::Down
+                    });
+                } else {
+                    if c.local.groups.is_none() {
+                        invoke(app, c, Action::Open)?;
+                    }
+                    if let Some(groups) = &mut c.local.groups {
+                        groups.select(group, position);
+                    }
+                }
+            }
             Target::Category => c.cycle_category(app, wheel == Some(Action::Up)),
             Target::Shortcut(Command::Explore(action @ ("tab next" | "tab previous")))
                 if event

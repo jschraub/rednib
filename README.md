@@ -51,7 +51,7 @@ Open a comparison and press `c` on a line or range. The editor opens just below 
 | After submission | `:after inbox` (default), `:after stay`, `:after next` or `:after host`. `:after waiting` flags a comment-only review for follow-up. |
 | Edit | Ctrl+S saves locally. Esc keeps unfinished text, Ctrl+D cancels the edit. Ctrl+Z/Y undo and redo. F2 previews, F3 expands, Ctrl+E opens the configured editor. |
 | Suggest a replacement | `S` starts from selected source. In F2 preview, `a` toggles inclusion. Return with F2 and save. Editing clears approval. |
-| Inspect | Enter on an annotated line opens its groups. `:items` lists all annotations. `:reading` hides inline summaries. `:edit 1` edits a saved item, `:draft 1` resumes unfinished text. |
+| Inspect | Click a summary or press Enter on a covered line. Left/Right switches tabs, Up/Down cycles items and PgUp/PgDn scrolls. Enter edits, Esc returns to the code. Use **All annotations** for the whole review or **Toggle reading mode** to hide summaries. |
 | Switch reviews | `:tabs TEXT` filters unfinished reviews. `:tab ID`, Ctrl+N and Ctrl+B open local sessions. `:pause` saves and leaves the review. |
 | Finish | `:complete --confirm` ends a local round. `:discard --confirm` makes it eligible for cleanup after 30 days. Neither changes the host. |
 

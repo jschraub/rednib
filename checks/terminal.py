@@ -453,7 +453,8 @@ def split_annotations(binary, home):
             assert (line.index(label) > divider) == right, line
             assert (line.index("[Enter]") > divider) == right, line
             step(fd, f"\x1b[<0;{line.index(label)+1};5M".encode())
-            assert any("local text" in header(headers[fd], 140, i) for i in range(12, 24))
+            assert "local text" in header(headers[fd], 140, 7)
+            assert (header(headers[fd],140,7).index("local text") > divider) == right
             step(fd, b"\x1b")
             step(fd, b"\x1b[D")
         del headers[fd]
@@ -481,8 +482,8 @@ def editor_navigation(binary, home):
         click(11, "Return")
         click(11, "Save")
         step(fd, b"\r")
-        assert "1 review draft " in header(headers[fd], 40, 13)
-        click(24, "Back")
+        assert "Review draft" in header(headers[fd], 40, 7)
+        click(9, "Back")
         del headers[fd]
         os.write(fd, b"q")
     with session([binary, "resume", "1"], home) as (fd, _, data):
@@ -492,6 +493,36 @@ def editor_navigation(binary, home):
         step(fd, b"\x1b")
         step(fd, b"\r")
         assert header(headers[fd], target=3) == before
+        del headers[fd]
+        os.write(fd, b"q")
+
+
+def inline_groups(binary, home):
+    with session([binary, "--demo"], home, 140) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        step(fd, b"\r")
+        step(fd, b"D")
+        def line(y):
+            return header(headers[fd], 140, y)
+        def click(y, label):
+            step(fd, f"\x1b[<0;{line(y).index(label)+1};{y}M".encode())
+        for key, text in [(b"c", b"public"), (b"A", b"first"), (b"A", b"second")]:
+            step(fd, key)
+            paste(fd, text)
+            step(fd, b"\x13")
+        click(7, "second")
+        assert "[Notes 2]" in line(5) and "2/2" in line(6) and "second" in line(7), line(5)
+        assert "first" in line(8) and "public" in line(9)
+        click(5, "Draft")
+        assert "public" in line(7)
+        step(fd, b"\x1b[C")
+        assert "second" in line(7)
+        step(fd, DOWN)
+        assert "first" in line(7)
+        click(8, "second")
+        assert "second" in line(7)
+        step(fd, b"\x1b")
+        assert "Prepare" in line(4) and "second" in line(7)
         del headers[fd]
         os.write(fd, b"q")
 
@@ -681,7 +712,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [split_annotations, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
+    for test_case in [split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:
