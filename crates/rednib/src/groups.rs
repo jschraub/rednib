@@ -10,6 +10,13 @@ pub struct Groups {
     pub scroll: u16,
 }
 impl Groups {
+    pub fn index(destination: Destination) -> usize {
+        match destination {
+            Destination::Comment => 0,
+            Destination::Note => 1,
+            Destination::Instruction => 2,
+        }
+    }
     pub fn collect(w: &Work, c: &Change, v: &Review, all: bool) -> Option<Self> {
         let a = v.anchor(c);
         let mut groups = Self {
@@ -46,12 +53,7 @@ impl Groups {
             {
                 continue;
             }
-            groups.rows[match item.destination {
-                Destination::Comment => 0,
-                Destination::Note => 1,
-                Destination::Instruction => 2,
-            }]
-            .push((draft, i));
+            groups.rows[Self::index(item.destination)].push((draft, i));
         }
         groups.group = groups.rows.iter().position(|r| !r.is_empty())?;
         Some(groups)
