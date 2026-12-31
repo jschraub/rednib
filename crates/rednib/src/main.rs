@@ -130,6 +130,16 @@ fn run(
         let mut pointer = mouse::Pointer::default();
         let mut captured = false;
         loop {
+            if let Some(index) = app.state.index(&app.changes)
+                && let Some(v) = &mut app.state.review
+                && let Some(action) = controls.submitted.take()
+            {
+                controls.notice = v
+                    .tree_action(&app.changes[index], &action)
+                    .err()
+                    .unwrap_or_default()
+                    .into();
+            }
             if let Some(action) = controls.submitted.as_deref()
                 && let Some(login) = action.strip_prefix("connect ")
             {
