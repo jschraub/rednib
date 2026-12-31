@@ -50,6 +50,16 @@ impl Drop for Screen {
     }
 }
 
+fn authenticate(
+    login: &str,
+    source: &rednib_infra::config::Credential,
+) -> Result<rednib_infra::github::Github, rednib_infra::github::Failure> {
+    #[cfg(test)]
+    if let Ok(port) = std::env::var("REDNIB_TEST_PORT") {
+        return rednib_infra::github::Github::simulated(port.parse().unwrap());
+    }
+    rednib_infra::github::Github::authenticate(login, source)
+}
 fn main() -> io::Result<()> {
     if cli::Options::read()?.offline()? {
         return Ok(());
@@ -72,6 +82,10 @@ fn run(
         flag::register(signal, stop.clone())?;
     }
     let mut options = cli::Options::read()?;
+    #[cfg(test)]
+    if std::env::var_os("REDNIB_TEST_PORT").is_some() {
+        options.args = vec!["--github".into(), "sam".into(), "org/ui".into()]
+    }
     'workspace: loop {
         let mut app = App::load(&Demo);
         let mut controls = Controls::default();
@@ -339,6 +353,8 @@ fn run(
                         if controls.board.visible
                             && controls.prompt.is_none()
                             && controls.local.editor.is_none()
+                            && controls.local.groups.is_none()
+                            && controls.dialog.is_none()
                             && key.kind != KeyEventKind::Release =>
                     {
                         controls.board_key(key.code)
@@ -508,4 +524,14 @@ fn run(
 fn failed_draw() {
     let err = run(|_, _, _, _| Err(io::Error::other("render failed"))).unwrap_err();
     assert_eq!(err.to_string(), "render failed");
+}
+#[test]
+#[ignore = "PTY with a loopback recording service"]
+fn manual_review() {
+    assert!(std::env::var_os("REDNIB_TEST_PORT").is_some());
+    run(|term, app, c, hits| {
+        term.draw(|f| ui::draw(f, app, c, hits))?;
+        Ok(())
+    })
+    .unwrap()
 }

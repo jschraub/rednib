@@ -510,17 +510,21 @@ impl Preview {
                 .map_or(String::new(), |c| c.pins.label()),
             self.excluded
         );
-        out += &format!(
-            "Verdict {:?} / blocking {:?} / {} unfinished / {} unreviewed files / merge requirements unknown\n:approve / :comment-only / :changes / :summary TEXT\n",
-            s.work.selection.verdict,
-            s.work.selection.blocking,
-            s.work.unfinished.len(),
-            s.source
-                .files
-                .iter()
-                .filter(|f| s.work.progress.label(f) != "[x] ")
-                .count()
-        );
+        if self.intent == Intent::Review {
+            out += &format!(
+                "Verdict {:?} / blocking {:?} / {} unfinished / {} unreviewed files / merge requirements unknown\n:approve / :comment-only / :changes / :summary TEXT\n",
+                s.work.selection.verdict,
+                s.work.selection.blocking,
+                s.work.unfinished.len(),
+                s.source
+                    .files
+                    .iter()
+                    .filter(|f| s.work.progress.label(f) != "[x] ")
+                    .count()
+            );
+        } else {
+            out += "Single action / review stays open\n";
+        }
         for e in &self.problems {
             out += &format!("Blocked: {e}\n")
         }

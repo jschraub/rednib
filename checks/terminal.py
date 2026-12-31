@@ -64,11 +64,13 @@ def step(master, keys):
 
 
 @contextmanager
-def session(command, home, width=120, mono=False, failure=False):
+def session(command, home, width=120, mono=False, failure=False, port=None, crash=False):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, width, 0, 0))
     before = termios.tcgetattr(slave)
     env = {"HOME": str(home), "TERM": "xterm-256color", "PATH": str(home)}
+    if port:
+        env["REDNIB_TEST_PORT"] = str(port)
     if mono:
         env["NO_COLOR"] = "1"
     try:
@@ -80,6 +82,9 @@ def session(command, home, width=120, mono=False, failure=False):
                 data = receive(master, b"\x1b[?1049l" if failure else FRAME)
                 assert b"\x1b[?1049h" in data
                 yield master, process, data
+                if crash:
+                    assert process.wait(timeout=5) == -signal.SIGKILL
+                    return
                 if not failure:
                     data = receive(master, b"\x1b[?1049l\x1b[?25h")
                 assert process.wait(timeout=5) == 0
@@ -589,6 +594,8 @@ if __name__ == "__main__":
         "cargo", "test", "--locked", "--no-run", "--bin", "rednib", "--message-format=json"
     ])
     test = next(obj["executable"] for obj in map(json.loads, artifacts.splitlines()) if obj.get("executable"))
+    from publication import workflow
+    workflow(test)
     with tempfile.TemporaryDirectory() as home:
         with session([test, "--ignored", "--exact", "failed_draw"], home, failure=True):
             pass

@@ -4,7 +4,7 @@ use rednib_core::alerts::{self, Detail, Event};
 use rednib_core::queue::Decisions;
 use rednib_core::view::Section;
 use rednib_core::{Change, State, inbox::Pull};
-use rednib_infra::github::{Discovery, Failure, Github, Repo, name, repository};
+use rednib_infra::github::{Discovery, Failure, Repo, name, repository};
 use rednib_infra::{cache::Cache, settings};
 use std::{
     io,
@@ -106,6 +106,16 @@ impl Source {
                 if let Some(trigger) = &local.hidden {
                     row.description = format!("Hidden until {trigger:?} / {}", row.description);
                 }
+                if let Some(label) = &local.reviewed {
+                    let state = if local.seen.as_ref() != Some(&p.revision) {
+                        "New commits"
+                    } else if local.updated != p.updated {
+                        "New activity"
+                    } else {
+                        label
+                    };
+                    row.title.insert_str(0, &format!("[{state}] "));
+                }
                 if local.followed {
                     row.title.insert_str(0, "[Follow] ");
                 }
@@ -153,7 +163,7 @@ impl Source {
         rows.into_iter().map(|r| r.1).collect()
     }
     fn read(&self, previous: Vec<Pull>) -> Result<Page, Failure> {
-        let mut api = Github::authenticate(&self.login, &self.credential)?;
+        let mut api = crate::authenticate(&self.login, &self.credential)?;
         api.cancel_when(self.cancelled.clone());
         api.pages = self.pages.clone();
         if self.uid.is_some_and(|id| id != api.account.id) {
@@ -290,7 +300,7 @@ impl ComparisonRequest {
         let (login, credential, uid) =
             (source.login.clone(), source.credential.clone(), source.uid);
         thread::spawn(move || {
-            let response = Github::authenticate(&login, &credential).and_then(|mut api| {
+            let response = crate::authenticate(&login, &credential).and_then(|mut api| {
                 if uid != Some(api.account.id) {
                     return Err(Failure::Mismatch);
                 }
@@ -381,7 +391,10 @@ impl Live {
         {
             args = vec!["--github".into(), login.clone()];
         }
-        if args.is_empty() || args == ["--demo"] || cfg!(test) {
+        if args.is_empty()
+            || args == ["--demo"]
+            || (cfg!(test) && std::env::var_os("REDNIB_TEST_PORT").is_none())
+        {
             return Ok(None);
         }
         if c.resolved.is_none() {
@@ -832,7 +845,72 @@ impl Live {
         }
         self.render(app);
     }
+    fn published(&mut self, app: &mut App, c: &mut Controls) {
+        let Some((verdict, count)) = c.board.completed.take() else {
+            return;
+        };
+        let Some(session) = &c.local.active else {
+            return;
+        };
+        let mut note = format!(
+            "Published {} / {count} items / review {}",
+            verdict.event(),
+            session.id
+        );
+        let mut next = self.decisions.clone();
+        if let Some(p) = self.pulls.iter().find(|p| p.id == session.source.id) {
+            let entry = next.entry(p.id).or_default();
+            if session
+                .source
+                .comparison
+                .as_ref()
+                .is_some_and(|d| d.pins.head.id() == p.revision)
+            {
+                entry.mark(p);
+                entry.reviewed = Some(
+                    if c.board.waiting || verdict == rednib_core::publication::Verdict::Changes {
+                        "Waiting"
+                    } else {
+                        "Reviewed"
+                    }
+                    .into(),
+                );
+                if self.cache.update_queue(&self.decisions, &next).is_ok() {
+                    self.decisions = next
+                } else {
+                    note += " / queue changed"
+                }
+            }
+        }
+        use crate::board::After;
+        if c.board.after == After::Host {
+            let url = format!(
+                "https://github.com/{}/pull/{}",
+                session.source.project,
+                session.source.number.unwrap_or_default()
+            );
+            let program = if cfg!(target_os = "macos") {
+                "open"
+            } else {
+                "xdg-open"
+            };
+            std::thread::spawn(move || {
+                let _ = std::process::Command::new(program).arg(url).output();
+            });
+        }
+        if c.board.after != After::Stay {
+            self.opened = None;
+            self.comparison = None;
+            app.state.review = None;
+            self.render(app);
+            if c.board.after == After::Next {
+                let _ = app.dispatch(rednib_core::Action::Down);
+            }
+        }
+        c.notice = note;
+    }
     pub fn after_input(&mut self, app: &mut App, c: &mut Controls) {
+        self.published(app, c);
         self.source.navigation(c);
         if app.state.review.is_none() {
             if self.opened.take().is_some() {

@@ -16,6 +16,7 @@ impl Journal {
         }
         let mut work = s.work.clone();
         let start = work.records.len();
+        work.final_batch = (plan.intent == Intent::Review).then_some(start);
         work.records.extend(records);
         let _guard = self
             .reserve(s, d.reviewer, work)

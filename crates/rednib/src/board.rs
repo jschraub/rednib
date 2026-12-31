@@ -3,8 +3,20 @@ use crossterm::event::KeyCode;
 use rednib_core::publication::Intent;
 use rednib_core::{Change, Review, discussion::Discussion};
 use std::sync::mpsc::{self, Receiver};
+#[derive(Default, PartialEq, Debug)]
+pub enum After {
+    #[default]
+    Inbox,
+    Stay,
+    Next,
+    Host,
+}
 #[derive(Default)]
 pub struct Board {
+    rendered: Option<(i64, i64, Preview)>,
+    pub after: After,
+    pub waiting: bool,
+    pub completed: Option<(rednib_core::publication::Verdict, usize)>,
     intent: Intent,
     sending: Option<Sending>,
     pub fresh: bool,
@@ -23,6 +35,25 @@ impl Controls {
         v: &mut Review,
         action: &str,
     ) -> Option<Result<String, String>> {
+        if let Some(arg) = action.strip_prefix("after ") {
+            match arg {
+                "stay" => self.board.after = After::Stay,
+                "inbox" => self.board.after = After::Inbox,
+                "next" => self.board.after = After::Next,
+                "host" => self.board.after = After::Host,
+                "waiting" => self.board.waiting = true,
+                "reviewed" => self.board.waiting = false,
+                _ => {
+                    return Some(Err(
+                        "Use after inbox, stay, next, host, waiting or reviewed".into(),
+                    ));
+                }
+            }
+            return Some(Ok(format!(
+                "After submission: {:?} / waiting {}",
+                self.board.after, self.board.waiting
+            )));
+        }
         if let Some(arg) = action.strip_prefix("retry ") {
             return Some(self.retry_record(arg));
         }
@@ -185,12 +216,9 @@ impl Controls {
         Ok("Retry enabled / :submit to review again".into())
     }
     pub fn recover_publication(&mut self, c: &Change) {
-        if self
-            .local
-            .active
-            .as_ref()
-            .is_some_and(|s| s.work.records.iter().any(|r| r.needs_check()))
-        {
+        if self.local.active.as_ref().is_some_and(|s| {
+            s.work.confirmed_review().is_some() || s.work.records.iter().any(|r| r.needs_check())
+        }) {
             self.notice = self.threads(c, false).unwrap_or_else(|e| e);
             self.board.receipts = true;
         }
@@ -436,6 +464,12 @@ impl Controls {
                     next.discussion = Some(data.clone());
                     if db.save_work(s, next).is_err() {
                         self.notice = "Discussions loaded / cache save failed".into()
+                    } else if let Some(done) = s.work.confirmed_review() {
+                        if db.finish(s, false).is_ok() {
+                            self.board.completed = Some(done);
+                        } else {
+                            self.notice = "Verified / local completion failed".into();
+                        }
                     }
                 }
                 self.board.data = Some(data)
@@ -444,7 +478,8 @@ impl Controls {
         }
         true
     }
-    pub fn board_text(&self) -> String {
+    pub fn board_text(&mut self) -> String {
+        self.board.rendered = None;
         if self.sending() {
             return "Submitting / Esc stops subsequent operations. Published feedback stays public."
                 .into();
@@ -473,23 +508,21 @@ impl Controls {
         if self.board.preview
             && let (Some(s), Some(d)) = (&self.local.active, &self.board.data)
         {
-            return rednib_core::publication::Preview::prepare(s, d, &self.board.intent)
-                .render(s, d);
+            let plan = Preview::prepare(s, d, &self.board.intent);
+            let text = plan.render(s, d);
+            if self.board.fresh && self.prompt.is_none() {
+                self.board.rendered = Some((s.id, s.version, plan));
+            }
+            return text;
         }
         self.board.data.as_ref().map_or_else(
             || "No cached discussions".into(),
-            |d|{
- let mut text=d.text(self.board.unresolved);
- if let Some(s)=&self.local.active{
- for (i,item) in s.work.items.iter().enumerate(){
- if !s.work.published(i+1)&&let Some(rednib_core::discussion::Link::Reply(id))=&item.link && item.destination==rednib_core::annotation::Destination::Comment && item.placement.is_none(){
- let label=d.threads.iter().position(|t|t.id==*id).map_or("unavailable".into(),|i|(i+1).to_string());
- text+=&format!("\nUnpublished reply to thread {label} / :edit {} / :discard-item {}\n{}\n",i+1,i+1,item.text);
- }
- }
- }
- text+"\n:reply N adds a local reply"
- },
+            |d| {
+                d.with_replies(
+                    self.board.unresolved,
+                    self.local.active.as_ref().map(|s| &s.work),
+                ) + "\n:reply N adds a local reply"
+            },
         )
     }
     pub fn board_key(&mut self, key: KeyCode) {
@@ -553,7 +586,14 @@ impl Controls {
             .clone()
             .ok_or("Read GitHub discussions first")?;
         let session = self.local.active.clone().ok_or("No review")?;
-        let plan = Preview::prepare(&session, &data, &self.board.intent);
+        let (id, version, plan) = self
+            .board
+            .rendered
+            .take()
+            .ok_or("Inspect the refreshed preview first")?;
+        if (id, version) != (session.id, session.version) || plan.intent != self.board.intent {
+            return Err("Review changed / inspect the refreshed preview".into());
+        }
         plan.confirm(&session, &data)?;
         let mut db = self.local.db.take().ok_or("No review writer")?;
         let stop = Arc::<AtomicBool>::default();
@@ -578,7 +618,19 @@ impl Controls {
             return false;
         };
         match job.rx.try_recv() {
-            Ok((db, s, result)) => {
+            Ok((mut db, mut s, mut result)) => {
+                if result.is_ok()
+                    && self.board.intent == Intent::Review
+                    && let Some(done) = s.work.confirmed_review()
+                {
+                    if db.finish(&mut s, false).is_ok() {
+                        self.board.completed = Some(done)
+                    } else {
+                        result =
+                            Err("Published / local completion failed / inspect :receipts".into())
+                    }
+                }
+
                 self.local.db = Some(db);
                 self.local.active = Some(s);
                 self.notice = result

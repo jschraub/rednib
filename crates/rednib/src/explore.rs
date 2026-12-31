@@ -62,8 +62,7 @@ impl Access {
         if self.archive.is_some() {
             return Err("Offline review".into());
         }
-        let mut api =
-            Github::authenticate(&self.login, &self.credential).map_err(|e| e.advice())?;
+        let mut api = crate::authenticate(&self.login, &self.credential).map_err(|e| e.advice())?;
         if api.account.id != self.uid {
             return Err("Account changed".into());
         }

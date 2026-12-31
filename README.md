@@ -1,6 +1,6 @@
 # RedNib
 
-RedNib is a Rust terminal application for reviewing proposed changes on Linux and macOS. The current build supports a read-only GitHub.com inbox, pinned comparisons, repository exploration and local review sessions. Feedback submission and agent assistance are planned.
+RedNib is a Rust terminal application for reviewing proposed changes on Linux and macOS. It supports a GitHub.com inbox, pinned comparisons, repository exploration and local review sessions. GitHub publication is experimental. The automated tests use a simulated host. Live publication remains unverified.
 
 Start with a queue of review requests, read the diff, and submit feedback from the terminal. Reviewers can ask an agent to check a change against their usual criteria and instructions specific to that review. The reviewer controls what gets published. Manual review works independently of agent setup.
 
@@ -37,6 +37,12 @@ Open a comparison and press `c` on a line or range. This starts a local review. 
 | --- | --- |
 | Record progress | `R` marks a file. `:review hunk`, `:review next` and `:undo mark` adjust coverage. |
 | Write | `c` or Alt-click for a public draft, `A` for a private note, `I` for a saved instruction. `:comment change` writes a summary. Tab changes destination. |
+| Discuss | `:threads`, `:unresolved`, `:reply N`. Inspect existing browser drafts with `:pending`. `:import N` keeps an excluded local copy. |
+| Preview | `:submit`, `:exclude N`, `:include N`, `:summary TEXT`, `:approve`, `:comment-only`, `:changes`. `:block N` flags a concern. Approval then requires `:acknowledge`. |
+| Publish | **F8 sends the displayed GitHub action.** Esc stops future requests. `:receipts` shows outcomes. Reopen the connected review to verify an interrupted submission. |
+| Single action | `:post N`, `:reply-now N` and `:reply-resolve N` take a local item number. `:resolve N` and `:reopen N` take a thread number. Each opens a confirmation preview. |
+| Correct feedback | `:revise g1 TEXT` edits general comment 1. Use `r1` for a review summary or `1.2` for the second message in thread 1. `:delete g1` and `:withdraw r1 REASON` also require confirmation. |
+| After submission | `:after inbox` (default), `:after stay`, `:after next` or `:after host`. `:after waiting` flags a comment-only review for follow-up. |
 | Edit | Ctrl+S saves locally. Esc keeps unfinished text, Ctrl+D cancels the edit. Ctrl+Z/Y undo and redo. F2 previews, F3 expands, Ctrl+E opens the configured editor. |
 | Suggest a replacement | `S` starts from selected source. In F2 preview, `a` toggles inclusion. Return with F2 and save. Editing clears approval. |
 | Inspect | Enter on an annotated line opens its groups. `:items` lists all annotations. `:reading` hides inline summaries. `:edit 1` edits a saved item, `:draft 1` resumes unfinished text. |

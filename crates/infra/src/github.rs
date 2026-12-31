@@ -210,6 +210,15 @@ impl Github {
         }
         Ok(p)
     }
+    /// Loopback integration harness. Never accepts installed credentials.
+    #[doc(hidden)]
+    pub fn simulated(port: u16) -> Result<Self, Failure> {
+        Self::with_token(
+            "sam",
+            "synthetic".into(),
+            &format!("http://127.0.0.1:{port}"),
+        )
+    }
     pub fn authenticate(login: &str, source: &crate::config::Credential) -> Result<Self, Failure> {
         use crate::config::Credential::*;
         let mut command = match source {

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Work {
+    pub final_batch: Option<usize>,
     pub records: Vec<crate::publication::Record>,
     pub selection: crate::publication::Selection,
     pub discussion: Option<crate::discussion::Discussion>,
@@ -123,6 +124,23 @@ pub struct Session {
     pub work: Work,
 }
 impl Work {
+    pub fn confirmed_review(&self) -> Option<(crate::publication::Verdict, usize)> {
+        use crate::publication::{Operation, Outcome};
+        let batch = self.records.get(self.final_batch?..)?;
+        let Operation::Review { verdict, .. } = &batch.last()?.action.op else {
+            return None;
+        };
+        if !batch
+            .iter()
+            .all(|r| matches!(r.outcome, Outcome::Published(_)))
+        {
+            return None;
+        }
+        Some((
+            verdict.clone()?,
+            batch.iter().map(|r| r.action.items.len()).sum(),
+        ))
+    }
     pub fn published(&self, n: usize) -> bool {
         self.records.iter().any(|r| {
             matches!(r.outcome, crate::publication::Outcome::Published(_))
