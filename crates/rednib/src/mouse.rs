@@ -10,6 +10,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
+    Startup(usize),
     Owner(usize),
     Reveal(usize),
     Divider(Rect, bool),
@@ -140,6 +141,11 @@ impl Pointer {
         };
         let invoke = |app: &mut App, c: &mut Controls, a| c.invoke(app, Command::Review(a));
         match target {
+            Target::Startup(index) => {
+                if wheel.is_none() {
+                    c.choose_startup(index)
+                }
+            }
             Target::Owner(index) => {
                 if let Some(direction) = wheel {
                     invoke(app, c, direction)?

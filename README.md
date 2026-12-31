@@ -10,6 +10,14 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` to return from pull request details to the inbox, then again to choose another repository. The Vim preset also accepts `b` for Back. On an unconfigured launch, open **Commands** with Ctrl+P and choose **Connect GitHub account**. No Git checkout of the reviewed repository is needed.
 
+**Ctrl+P → Startup preferences** selects the starting screen for this workspace. Use Up/Down and Enter to save, or Esc to cancel.
+
+- **Repositories** (default) opens the picker. Choose **Monitored inbox** in Commands for the combined queue.
+- **Last repository** opens the last repository inbox for this account.
+- **Last review** resumes the most recently opened active review locally. Paused, completed and discarded reviews stay closed.
+
+Connected launches fall back to Repositories when there is nothing to restore. Explicit repositories, pull request URLs, `resume`, `offline` and `--demo` take precedence.
+
 **Repositories** shows pins first, then up to five recently opened repositories, then the rest by owner. Each repository appears once. Press **Shift+P** or choose **Pin repository** in Commands to pin or unpin. Pins and recent selections stay local to this workspace and account. Repository pins leave pull request priorities unchanged.
 
 Type to filter by owner or repository. Use `/` to start with a shortcut character or in Vim mode. Esc restores your selection. Press **Space** to toggle the current group, including Pinned and Recently opened. Left collapses, Right expands. You can also click the heading or choose **Toggle repository group** in Commands. RedNib remembers each choice per workspace and account. Search includes collapsed groups without changing those choices.
@@ -79,7 +87,7 @@ In a connected review, `:revisions` checks GitHub. Inspect `:delta`, `:since sta
 
 ### Recover and export offline
 
-Use `rednib sessions` to find an ID. Add `--workspace NAME` for a named workspace. Set `restore_review = true` in a workspace to open the most recently saved active review locally on startup. Paused reviews stay out of automatic restoration.
+Use `rednib sessions` to find an ID. Add `--workspace NAME` for a named workspace. Existing `restore_review = true` settings select **Last review** until you save a local startup preference.
 
 ```sh
 rednib resume 1

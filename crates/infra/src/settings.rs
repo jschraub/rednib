@@ -56,9 +56,29 @@ pub enum Theme {
     Ascii,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Startup {
+    #[default]
+    Repositories,
+    LastRepository,
+    LastReview,
+}
+impl Startup {
+    pub const CHOICES: [Self; 3] = [Self::Repositories, Self::LastRepository, Self::LastReview];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Repositories => "Repositories",
+            Self::LastRepository => "Last repository",
+            Self::LastReview => "Last review",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
+    pub startup: Option<Startup>,
     pub diff: rednib_core::presentation::Options,
     pub footer: bool,
     pub icons: bool,
@@ -73,6 +93,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            startup: None,
             diff: Default::default(),
             footer: true,
             icons: true,

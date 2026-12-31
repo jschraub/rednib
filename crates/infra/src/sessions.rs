@@ -53,10 +53,24 @@ impl Journal {
         Ok((version, status))
     }
     pub fn latest_open(&self) -> io::Result<Option<i64>> {
+        self.last_review(None)
+    }
+    pub fn remember_open(&self, id: i64) -> io::Result<()> {
+        self.db
+            .execute(
+                "INSERT OR REPLACE INTO review_visits(review_id) VALUES(?)",
+                [id],
+            )
+            .map_err(Error::other)?;
+        Ok(())
+    }
+    pub fn last_review(&self, reviewer: Option<&str>) -> io::Result<Option<i64>> {
         self.db
             .query_row(
-                "SELECT id FROM reviews WHERE state='open' ORDER BY updated DESC,id DESC LIMIT 1",
-                [],
+                "SELECT id FROM reviews LEFT JOIN review_visits ON reviews.id=review_visits.review_id
+                 WHERE state='open' AND (?1 IS NULL OR reviewer=?1)
+                 ORDER BY visit DESC, updated DESC,id DESC LIMIT 1",
+                [reviewer],
                 |r| r.get(0),
             )
             .optional()
@@ -129,6 +143,7 @@ impl Journal {
     CREATE UNIQUE INDEX IF NOT EXISTS unfinished ON reviews(reviewer,repo,proposal) WHERE state IN ('open','paused');").map_err(Error::other)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS writers(id INTEGER PRIMARY KEY, owner TEXT, generation INTEGER NOT NULL, expires INTEGER, submitting INTEGER NOT NULL DEFAULT 0); PRAGMA user_version=1;").map_err(Error::other)?;
         }
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS review_visits(visit INTEGER PRIMARY KEY,review_id INTEGER UNIQUE NOT NULL REFERENCES reviews(id) ON DELETE CASCADE);").map_err(Error::other)?;
         tx.prepare(
             "SELECT id,reviewer,repo,proposal,source,work,version,state,updated FROM reviews",
         )
@@ -404,6 +419,31 @@ mod tests {
             )],
             ..Default::default()
         }
+    }
+    #[test]
+    fn startup_prefers_open_order_within_the_current_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Journal::shared(dir.path()).unwrap();
+        let a = db
+            .start("github:7", &fixture(), &Review::default())
+            .unwrap();
+        let other = Change {
+            id: 10,
+            ..fixture()
+        };
+        let b = db.start("github:7", &other, &Review::default()).unwrap();
+        let c = db
+            .start("github:8", &fixture(), &Review::default())
+            .unwrap();
+        for id in [b.id, a.id, c.id] {
+            db.remember_open(id).unwrap();
+        }
+        assert_eq!(db.last_review(Some("github:7")).unwrap(), Some(a.id));
+        assert_eq!(db.last_review(Some("github:9")).unwrap(), None);
+        let mut a = db.claim(a.id, false).unwrap();
+        a.work.paused = true;
+        db.save(&mut a).unwrap();
+        assert_eq!(db.last_review(Some("github:7")).unwrap(), Some(b.id));
     }
     #[test]
     fn shared_editors_fence_submission_reconciliation_and_completion() {

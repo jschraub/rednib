@@ -89,6 +89,7 @@ fn run(
     if std::env::var_os("REDNIB_TEST_PORT").is_some() {
         options.args = vec!["--github".into(), "sam".into(), "org/ui".into()]
     }
+    let mut back_to_picker = false;
     'workspace: loop {
         let mut app = App::load(&Demo);
         let mut controls = Controls::default();
@@ -141,27 +142,45 @@ fn run(
         }
         controls.plain = std::env::var_os("NO_COLOR").is_some();
         controls.reload();
-        if options.args.is_empty()
-            && controls
+        let login = match options.args.as_slice() {
+            [] => controls
                 .resolved
                 .as_ref()
-                .is_some_and(|s| s.workspace.restore_review)
+                .and_then(|s| s.workspace.github.clone()),
+            [flag, login] if flag == "--github" && rednib_infra::github::name(login) => {
+                Some(login.clone())
+            }
+            _ => None,
+        };
+        let mut automatic = None;
+        if !std::mem::take(&mut back_to_picker)
+            && (options.args.is_empty() || login.is_some())
+            && controls.startup() == settings::Startup::LastReview
             && let Some(id) = controls.storage.as_deref()
             && let Some(root) = settings::location("XDG_STATE_HOME", ".local/state")
             && root.join(id).join("reviews.sqlite").is_file()
-            && let Some(review) = local::journal(id)?.latest_open()?
         {
-            options.args = vec!["resume".into(), review.to_string()];
+            let db = local::journal(id)?;
+            automatic = if let Some(login) = &login {
+                let cache = rednib_infra::cache::Cache::open(&root.join(id), login)?;
+                if let Some((uid, _)) = cache.identity().map_err(io::Error::other)? {
+                    db.last_review(Some(&format!("github:{uid}")))?
+                } else {
+                    None
+                }
+            } else if controls.prefs.startup.is_none() {
+                db.latest_open()?
+            } else {
+                db.last_review(Some("demo"))?
+            };
         }
-        let resume = options.args.first().is_some_and(|a| a == "resume");
+        let resume = automatic.is_some() || options.args.first().is_some_and(|a| a == "resume");
         let offline = resume || options.args.first().is_some_and(|a| a == "offline");
         let mut live = if resume {
             controls.resume(
                 &mut app,
-                options
-                    .args
-                    .get(1)
-                    .and_then(|s| s.parse().ok())
+                automatic
+                    .or_else(|| options.args.get(1).and_then(|s| s.parse().ok()))
                     .ok_or(io::Error::other("Use resume ID"))?,
             )?;
             None
@@ -196,6 +215,7 @@ fn run(
         let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
         let mut pointer = mouse::Pointer::default();
         let mut captured = false;
+        let mut visited = None;
         'frames: loop {
             controls.heartbeat();
             controls.board_poll();
@@ -267,6 +287,10 @@ fn run(
                 live.poll(&mut app, &mut controls);
             }
             if app.state.review.is_none() {
+                if automatic.is_some() && login.is_some() {
+                    back_to_picker = true;
+                    continue 'workspace;
+                }
                 controls.board = Default::default();
                 if !resume {
                     controls.local = Default::default();
@@ -284,6 +308,14 @@ fn run(
                 controls.notice = note;
             }
             controls.observe_review(&app);
+            let active = controls.local.active.as_ref().map(|s| s.id);
+            if active != visited
+                && let (Some(id), Some(db)) = (active, &controls.local.db)
+                && db.remember_open(id).is_err()
+            {
+                controls.notice = "Cannot remember the last review".into();
+            }
+            visited = active;
             controls.prefs.preview_hidden = app.state.preview_hidden;
             if saved != controls.prefs
                 && let Some(file) = &path
@@ -362,6 +394,12 @@ fn run(
             let mut event = event::read()?;
             loop {
                 match event {
+                    Event::Key(key)
+                        if controls.startup_choice.is_some()
+                            && key.kind != KeyEventKind::Release =>
+                    {
+                        let _ = controls.key(&mut app, key);
+                    }
                     Event::Key(key) if controls.sending() => controls.board_key(key.code),
                     _ if controls.sending() => (),
                     Event::Key(key)
