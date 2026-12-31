@@ -28,6 +28,9 @@ pub enum Pane {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Review {
+    pub origin: Option<usize>,
+    pub visual: bool,
+    pub side: source::Side,
     pub tree: tree::Tree,
     pub horizontal: u16,
     pub focus: Pane,
@@ -47,6 +50,9 @@ impl Review {
             Action::Right => self.focus = Pane::Code,
             Action::Open if self.focus == Pane::Files && self.highlighted < files.len() => {
                 if self.open != self.highlighted {
+                    self.clear_range();
+                    self.horizontal = 0;
+                    self.side = source::Side::After;
                     self.tree.positions.insert(self.open, self.line);
                     self.open = self.highlighted;
                     self.line = self.tree.positions.get(&self.open).copied().unwrap_or(0);
@@ -54,7 +60,7 @@ impl Review {
                 self.focus = Pane::Code;
             }
             Action::Up | Action::Down => {
-                let (index, count) = match self.focus {
+                match self.focus {
                     Pane::Files => {
                         let rows = self.tree.visible(change);
                         let pos = rows
@@ -64,14 +70,17 @@ impl Review {
                         if let Some(&i) = rows.get(step(pos, rows.len(), action)) {
                             self.highlighted = i
                         }
-                        return;
                     }
-                    Pane::Code => (
-                        &mut self.line,
-                        files.get(self.open).map_or(0, |f| f.lines.len()),
-                    ),
+                    Pane::Code => {
+                        if let Some(f) = files.get(self.open) {
+                            if self.visual {
+                                self.extend(f, action == Action::Up)
+                            } else {
+                                self.select(f, step(self.line, f.lines.len(), action), false)
+                            }
+                        }
+                    }
                 };
-                *index = step(*index, count, action);
             }
             Action::Open | Action::Back | Action::Quit | Action::TogglePreview => (),
         }
@@ -127,7 +136,13 @@ impl State {
         let index = self.index(changes).unwrap_or(0);
         next.selected = changes.get(index).map(|c| c.id);
         if action == Action::Back {
-            next.review = None;
+            if let Some(v) = &mut next.review
+                && v.origin.is_some()
+            {
+                v.clear_range()
+            } else {
+                next.review = None;
+            }
         } else if action == Action::Quit {
             return (next, Some(Command::Exit));
         } else if let Some(review) = &mut next.review {

@@ -420,6 +420,30 @@ impl Controls {
                 }
                 _ => (),
             }
+        } else if let Some(i) = app.state.index(&app.changes)
+            && let Some(v) = &mut app.state.review
+            && v.focus == Pane::Code
+            && let Some(file) = app.changes[i].files.get(v.open)
+            && (matches!(key.code, KeyCode::Up | KeyCode::Down)
+                && key.modifiers == KeyModifiers::SHIFT
+                || matches!(key.code, KeyCode::Char('H' | 'V' | 'v')))
+        {
+            match key.code {
+                KeyCode::Char('v') => {
+                    if v.visual {
+                        v.clear_range()
+                    } else if !file.lines.is_empty() {
+                        v.visual = true;
+                        v.origin = Some(v.line)
+                    }
+                }
+                KeyCode::Char(ch) => {
+                    if let Err(e) = v.region(file, ch == 'V') {
+                        self.notice = e.into()
+                    }
+                }
+                _ => v.extend(file, key.code == KeyCode::Up),
+            }
         } else if let Some(v) = &mut app.state.review
             && v.focus == Pane::Code
             && matches!(key.code, KeyCode::Char('[' | ']'))

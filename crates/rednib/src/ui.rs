@@ -254,6 +254,15 @@ fn code_line(
         Paragraph::new(Line::from(spans)).scroll((0, view.horizontal)),
         body,
     );
+    if view
+        .origin
+        .is_some_and(|o| (o.min(view.line)..=o.max(view.line)).contains(&index))
+        && line.number(view.side).is_some()
+    {
+        frame
+            .buffer_mut()
+            .set_style(area, Style::new().underlined());
+    }
     if active {
         frame
             .buffer_mut()
@@ -349,12 +358,23 @@ fn review(
         return tree;
     }
     let [name, lines] = Layout::vertical([Length(1), Fill(1)]).areas(code);
-    frame.render_widget(Line::from(format!("  {}", safe(&file.path))).bold(), name);
+    let title = if let Some(a) = view.anchor(change) {
+        format!(
+            "  {} / {:?} {}-{} {}",
+            safe(a.path),
+            a.side,
+            a.first,
+            a.last,
+            a.revision.map_or("", |id| &id[..8])
+        )
+    } else {
+        format!("  {}", safe(&file.path))
+    };
+    frame.render_widget(Line::from(title).bold(), name);
     if file.lines.is_empty() {
         frame.render_widget("  Diff unavailable", lines);
     }
     let first = page(view.line, lines.height);
-    hits.add(lines, Target::List(Some(Pane::Code), first));
     for (i, _) in file
         .lines
         .iter()
@@ -362,6 +382,10 @@ fn review(
         .skip(first)
         .take(lines.height.into())
     {
+        hits.add(
+            Rect::new(lines.x, lines.y + (i - first) as u16, lines.width, 1),
+            Target::Source(i),
+        );
         code_line(
             frame,
             Rect::new(lines.x, lines.y + (i - first) as u16, lines.width, 1),
