@@ -149,6 +149,9 @@ pub fn bindings() -> Vec<Binding> {
         ),
         (Explore("function"), "Enclosing function", "context", ""),
         (Explore("forward"), "Forward", "history", ""),
+        (Explore("comment"), "Draft comment", "annotate", "c"),
+        (Explore("note"), "Private note", "annotate", "A"),
+        (Explore("instruction"), "Save instruction", "question", "I"),
         (
             Explore("review file"),
             "Mark file reviewed",
@@ -366,7 +369,10 @@ impl Default for Controls {
 
 impl Controls {
     pub fn overlay(&self) -> bool {
-        self.dialog.is_some() || self.inspect || self.prompt.is_some()
+        self.local.editor.is_some()
+            || self.dialog.is_some()
+            || self.inspect
+            || self.prompt.is_some()
     }
 
     pub fn reload(&mut self) {

@@ -5,6 +5,7 @@ use crossterm::{
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 mod cli;
+mod editor;
 mod explore;
 mod live;
 mod local;
@@ -255,6 +256,14 @@ fn run(
                 continue;
             }
             match event::read()? {
+                Event::Paste(text) if controls.local.editor.is_some() => {
+                    controls.local.editor.as_mut().unwrap().insert(&text)
+                }
+                Event::Key(key)
+                    if controls.local.editor.is_some() && key.kind != KeyEventKind::Release =>
+                {
+                    controls.edit_key(key)
+                }
                 Event::Mouse(event) if captured => {
                     if term.size()? != term.get_frame().area().as_size() {
                         pointer = mouse::Pointer::default();
