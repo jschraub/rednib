@@ -171,15 +171,17 @@ impl Pull {
             id: self.id,
             number: Some(self.number),
             project: self.repo.clone(),
-            title: format!(
-                "{} #{} {} {} @{}/{}",
-                self.repo,
-                self.number,
-                if self.draft { "Draft" } else { "Ready" },
-                self.title,
-                self.author,
-                age
-            ),
+            title: self.title.clone(),
+            inbox_row: Some(Row {
+                author: format!("@{}", self.author),
+                age,
+                badges: if self.draft {
+                    "[Draft] ".into()
+                } else {
+                    String::new()
+                },
+                ..Default::default()
+            }),
             status,
             description: if self.outside {
                 format!(
@@ -194,6 +196,15 @@ impl Pull {
         }
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Row {
+    pub author: String,
+    pub age: String,
+    pub badges: String,
+    pub compact: bool,
+    pub show_repo: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

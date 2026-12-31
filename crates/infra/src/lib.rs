@@ -66,6 +66,7 @@ impl Inbox for Demo {
         .map(
             |(id, project, title, status, description, excerpt)| Change {
                 pinned: false,
+                inbox_row: None,
                 comparison: None,
                 target:"main".into(),
                 number:Some(id),

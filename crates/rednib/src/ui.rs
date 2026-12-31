@@ -77,6 +77,163 @@ fn rule(borders: Borders, theme: Theme) -> Block<'static> {
     }
 }
 
+fn clipped(frame: &mut Frame, area: Rect, line: Line, ascii: bool) {
+    if area.is_empty() {
+        return;
+    }
+    if line.width() <= usize::from(area.width) {
+        frame.render_widget(line, area);
+    } else {
+        frame.render_widget(
+            Paragraph::new(line),
+            Rect {
+                width: area.width - 1,
+                ..area
+            },
+        );
+        frame.render_widget(
+            if ascii { "~" } else { "…" },
+            Rect::new(area.right() - 1, area.y, 1, 1),
+        );
+    }
+}
+
+fn pull_list(
+    frame: &mut Frame,
+    app: &App,
+    controls: &Controls,
+    hits: &mut Hits,
+    list: Rect,
+    index: usize,
+    meta: &rednib_core::inbox::Row,
+) {
+    let ascii = controls.prefs.theme == Theme::Ascii;
+    let w = list.width;
+    let show_repo = meta.show_repo && w >= 48;
+    let detailed = !meta.compact && w >= if show_repo { 80 } else { 54 };
+    let [header, rows] =
+        Layout::vertical([Length(u16::from(list.height >= 4)), Fill(1)]).areas(list);
+    let first = page(index, rows.height);
+    let visible = &app.changes[first..(first + usize::from(rows.height)).min(app.changes.len())];
+    let author_width = visible
+        .iter()
+        .filter_map(|c| c.inbox_row.as_ref())
+        .map(|r| Span::raw(&r.author).width() + 2)
+        .max()
+        .unwrap_or(0)
+        .clamp(8, usize::from((w / 5).clamp(12, 22))) as u16;
+    let number_width = visible
+        .iter()
+        .filter_map(|c| c.number)
+        .max()
+        .unwrap_or_default()
+        .to_string()
+        .len()
+        .clamp(3, 10) as u16
+        + 3;
+    let [pointer, number, repo, title, author, age, pin] = Layout::horizontal([
+        Length(2),
+        Length(number_width),
+        Length(if show_repo { (w / 5).clamp(13, 26) } else { 0 }),
+        Fill(1),
+        Length(if detailed { author_width } else { 0 }),
+        Length(if detailed { 6 } else { 0 }),
+        Length(5),
+    ])
+    .areas(Rect { height: 1, ..list });
+    for (area, label) in [
+        (number, "PR"),
+        (repo, "Repository"),
+        (title, "Title"),
+        (author, "Author"),
+    ] {
+        frame.render_widget(
+            label.bold().dim(),
+            Rect {
+                height: header.height,
+                ..area
+            },
+        );
+    }
+    frame.render_widget(
+        Line::from("Age").right_aligned().bold().dim(),
+        Rect {
+            height: header.height,
+            ..age
+        },
+    );
+    hits.add(rows, Target::List(None, first));
+    for (offset, c) in visible.iter().enumerate() {
+        let Some(data) = &c.inbox_row else { continue };
+        let y = rows.y + offset as u16;
+        let active = !controls.overlay() && first + offset == index;
+        let cell = |area: Rect| Rect { y, ..area };
+        let spaced = |area: Rect| Rect {
+            width: area.width.saturating_sub(2),
+            ..cell(area)
+        };
+        let secondary = if active {
+            Style::default()
+        } else {
+            Style::default().dim()
+        };
+        if active {
+            frame
+                .buffer_mut()
+                .set_style(Rect::new(rows.x, y, w, 1), Style::new().reversed().bold());
+            frame.render_widget(">", cell(pointer));
+        }
+        let id = format!("#{}", c.number.unwrap_or_default());
+        clipped(
+            frame,
+            Rect {
+                width: number.width.saturating_sub(1),
+                ..cell(number)
+            },
+            Line::styled(id, secondary),
+            ascii,
+        );
+        let project = safe(&c.project);
+        if show_repo {
+            clipped(
+                frame,
+                spaced(repo),
+                Line::styled(project.clone(), secondary),
+                ascii,
+            );
+        }
+        let mut spans = vec![];
+        if data.show_repo && !show_repo {
+            spans.push(Span::styled(format!("{project} "), secondary));
+        }
+        if !data.badges.is_empty() {
+            spans.push(Span::raw(safe(&data.badges)).bold());
+        }
+        spans.push(Span::raw(safe(&c.title)));
+        clipped(frame, spaced(title), Line::from(spans), ascii);
+        if detailed {
+            clipped(
+                frame,
+                spaced(author),
+                Line::styled(safe(&data.author), secondary),
+                ascii,
+            );
+            frame.render_widget(
+                Line::styled(&data.age, secondary).right_aligned(),
+                cell(age),
+            );
+        }
+        if c.pinned {
+            let marker = if controls.prefs.show_icons() {
+                "📌 "
+            } else {
+                "Pin "
+            };
+            frame.render_widget(Line::from(marker).right_aligned(), cell(pin));
+        }
+    }
+}
+
 fn inbox(
     frame: &mut Frame,
     app: &App,
@@ -131,9 +288,12 @@ fn inbox(
                 format!("{}  #{}", safe(&c.project), c.number.unwrap_or_default())
             })
             .bold(),
-            Line::from(safe(&c.status)).italic(),
-            Line::default(),
         ];
+        if c.inbox_row.is_some() {
+            lines.push(Line::from(safe(&c.title)).bold());
+        }
+        lines.push(Line::from(safe(&c.status)).italic());
+        lines.push(Line::default());
         lines.extend(description_lines(&c.description));
         lines.push(Line::default());
         lines.push(Line::from(format!("+ {}", safe(&c.excerpt))));
@@ -150,6 +310,10 @@ fn inbox(
         frame.render_widget(text.scroll((controls.preview_offset, 0)), inner);
         list
     };
+    if let Some(meta) = &app.changes[index].inbox_row {
+        pull_list(frame, app, controls, hits, list, index, meta);
+        return list;
+    }
     let first = page(index, list.height);
     hits.add(list, Target::List(None, first));
     for (y, c) in app
@@ -1388,6 +1552,58 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect()
+    }
+
+    #[test]
+    fn pull_columns_keep_metadata_separate_from_long_titles() {
+        use rednib_core::inbox::Pull;
+        let mut app = App::load(&Demo);
+        app.changes = [216, 10001]
+            .map(|number| {
+                Pull {
+                    id: number,
+                    number,
+                    repo: "org/ui".into(),
+                    author: "sam".into(),
+                    title: if number == 216 {
+                        "界".repeat(100)
+                    } else {
+                        "Review changes".into()
+                    },
+                    draft: number == 10001,
+                    ..Default::default()
+                }
+                .row(0)
+            })
+            .into();
+        app.changes[0].pinned = true;
+        app.state = rednib_core::State::initial(&app.changes);
+        app.state.preview_hidden = true;
+        for width in [40, 72, 132] {
+            let mut term = Terminal::new(TestBackend::new(width, 12)).unwrap();
+            term.draw(|f| {
+                inbox(
+                    f,
+                    &app,
+                    f.area(),
+                    &mut Hits::default(),
+                    &mut Controls::default(),
+                );
+            })
+            .unwrap();
+            let buf = term.backend().buffer();
+            let text = |y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>();
+            assert!(text(2).contains("#10001  [Draft] Review changes"));
+            assert_eq!(buf[(width - 3, 1)].symbol(), "📌");
+            assert!(text(1).contains('…'));
+            if width >= 72 {
+                let x = text(0).find("Author").unwrap() as u16;
+                assert_eq!(buf[(x, 1)].symbol(), "@");
+                assert_eq!(buf[(x, 2)].symbol(), "@");
+            } else {
+                assert!(!text(0).contains("Author"));
+            }
+        }
     }
 
     #[test]

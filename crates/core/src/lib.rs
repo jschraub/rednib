@@ -16,6 +16,8 @@ pub struct Change {
     pub id: u64,
     #[serde(skip)]
     pub pinned: bool,
+    #[serde(skip)]
+    pub inbox_row: Option<inbox::Row>,
     pub title: String,
     pub project: String,
     pub status: String,

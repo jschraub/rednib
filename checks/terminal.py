@@ -212,6 +212,12 @@ def cached_inbox(binary, home):
     with session(args, home) as (fd, _, data):
         print("Cached 1000-row startup ms:", round((time.monotonic()-started)*1000, 2))
         assert b"Fix1" in data and b"synthetic-private" not in data
+        headings = header(data, target=3)
+        first = header(data, target=4)
+        assert "Title" in headings and "Author" in headings and "Age" in headings, headings
+        assert first.index("Fix1") == headings.index("Title"), first
+        assert first.index("@ren") == headings.index("Author"), first
+        assert "org/ui" not in first[:60] and "Ready" not in first[:60], first
         assert b"Refreshing" in data and b"cached" in data
         if b"credentials" not in data:
             data += receive(fd, b"credentials")
@@ -265,7 +271,7 @@ def cached_inbox(binary, home):
         assert "📌".encode() in step(fd, b"P")
         os.write(fd, b"\r")
         receive(fd, b"Fix2")
-        row = header(headers[fd], target=3)
+        row = header(headers[fd], target=4)
         assert 0 < row.find("Fix2") < row.find("📌"), row
         os.write(fd, b"b")
         while "Choose repository" not in header(headers[fd]):
@@ -286,7 +292,7 @@ def cached_inbox(binary, home):
         os.write(fd, b"q")
     with session(args, home) as (fd, _, data):
         assert "📌".encode() not in data and "✒".encode() not in data
-        assert "Pin" in header(data, target=3)
+        assert "Pin" in header(data, target=4)
         assert "📌".encode() in palette_action(fd, b"show icons")
         os.write(fd, b"q")
 
