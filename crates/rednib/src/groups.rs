@@ -24,7 +24,11 @@ impl Groups {
                     .map(|(i, (_, it))| (true, i, it)),
             )
         {
-            let loc = &item.original;
+            let loc = match &item.placement {
+                Some(rednib_core::reconcile::Placement::At(a)) => a,
+                Some(_) if !all => continue,
+                _ => &item.original,
+            };
             if !all
                 && !loc.path.is_empty()
                 && !a.as_ref().is_some_and(|a| {

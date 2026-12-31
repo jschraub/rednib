@@ -149,6 +149,84 @@ impl Controls {
     ) -> Result<String, String> {
         use rednib_core::annotation::{Destination, Item, Location};
         let (name, scope) = action.split_once(' ').unwrap_or((action, ""));
+        use rednib_core::reconcile::Placement;
+        if matches!(name, "impact" | "update")
+            && self.explorer.preview.is_none()
+            && c.tree_revision.is_none()
+        {
+            let s = self.local.active.as_ref().ok_or("Start the review first")?;
+            let pending = self
+                .explorer
+                .pending
+                .as_ref()
+                .ok_or("Check :revisions first")?;
+            let mut next = s.reconcile(pending, name == "impact" || scope == "--retarget")?;
+            let uncertain = next
+                .work
+                .items
+                .iter()
+                .filter(|it| it.placement == Some(Placement::Uncertain))
+                .count();
+            let label = format!(
+                "{} -> {} / {} files retain progress / {uncertain} uncertain items",
+                s.source.target,
+                pending.target,
+                next.work.progress.marks.len()
+            );
+            if name == "impact" {
+                return Ok(label);
+            }
+            self.local
+                .db
+                .as_mut()
+                .unwrap()
+                .commit(&mut next, true)
+                .map_err(|e| e.to_string())?;
+            *c = next.source.clone();
+            *v = next.work.view.clone();
+            self.local.active = Some(next);
+            let access = self.explorer.access.take();
+            self.explorer = Default::default();
+            self.explorer.access = access;
+            return Ok(format!("Updated / {label}"));
+        }
+        if matches!(name, "relocate" | "general" | "addressed" | "discard-item")
+            && self.explorer.preview.is_none()
+        {
+            let i = scope
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .ok_or("Specify item number")?;
+            let s = self.local.active.as_mut().ok_or("No local review")?;
+            let mut next = s.clone();
+            let item = next.work.items.get_mut(i).ok_or("Unknown item")?;
+            item.placement = Some(match name {
+                "relocate" => Placement::At(Location::capture(c, v, "")?),
+                "general" => Placement::General,
+                "addressed" => Placement::Addressed,
+                _ => Placement::Discarded,
+            });
+            if item.replacement.is_some() {
+                item.replacement = Some(false)
+            }
+            self.local
+                .db
+                .as_mut()
+                .unwrap()
+                .save(&mut next)
+                .map_err(|e| e.to_string())?;
+            *s = next;
+            return Ok("Item updated / original retained".into());
+        }
+        if let Some(s) = &self.local.active {
+            self.explorer.original_head = s
+                .work
+                .history
+                .first()
+                .and_then(|(c, _)| c.comparison.as_ref())
+                .map(|d| d.pins.head.clone())
+        }
         if self.explorer.preview.is_some()
             && !matches!(
                 name,
@@ -187,6 +265,7 @@ impl Controls {
                 text: original.source.clone(),
                 original,
                 copied_from: None,
+                placement: None,
                 replacement: Some(false),
             };
             self.local.editor = Some(crate::editor::Editor::new(item, None));
@@ -256,6 +335,7 @@ impl Controls {
                     original,
                     text: String::new(),
                     copied_from: None,
+                    placement: None,
                 },
                 None,
             ));

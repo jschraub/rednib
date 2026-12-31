@@ -350,6 +350,7 @@ fn editing_invalidates_replacement_approval() {
             text: "new".into(),
             destination: Destination::Comment,
             copied_from: None,
+            placement: None,
             replacement: Some(true),
         },
         None,
