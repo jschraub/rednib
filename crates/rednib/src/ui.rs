@@ -201,6 +201,7 @@ fn code_line(
     area: Rect,
     file: &rednib_core::Diff,
     index: usize,
+    continuation: u16,
     view: &Review,
     active: bool,
 ) {
@@ -212,12 +213,16 @@ fn code_line(
         '-' => Color::Red,
         _ => Color::DarkGray,
     };
-    let gutter = format!(
-        "{}{:>4} {:>4} {marker} ",
-        if active { ">" } else { " " },
-        number(line.before),
-        number(line.after)
-    );
+    let gutter = if continuation > 0 {
+        "           : ".into()
+    } else {
+        format!(
+            "{}{:>4} {:>4} {marker} ",
+            if active { ">" } else { " " },
+            number(line.before),
+            number(line.after)
+        )
+    };
     let [prefix, body] = Layout::horizontal([Length(gutter.len() as u16), Fill(1)]).areas(area);
     frame.render_widget(Span::styled(gutter, Style::new().fg(color)), prefix);
     let text = source_text(&line.text);
@@ -230,7 +235,7 @@ fn code_line(
             .map(|(a, _)| a.len_utf8())
             .sum::<usize>()
     });
-    if let Some(n) = common {
+    if let Some(n) = common.filter(|_| !view.options.plain_words) {
         spans.push(Span::raw(&text[..n]));
         spans.push(Span::raw(&text[n..]).underlined());
     } else if text.len() < 4096
@@ -251,7 +256,13 @@ fn code_line(
         spans.push(Span::raw(&text));
     }
     frame.render_widget(
-        Paragraph::new(Line::from(spans)).scroll((0, view.horizontal)),
+        if view.options.wrap {
+            Paragraph::new(Line::from(spans))
+                .wrap(Wrap { trim: false })
+                .scroll((continuation, 0))
+        } else {
+            Paragraph::new(Line::from(spans)).scroll((0, view.horizontal))
+        },
         body,
     );
     if view
@@ -350,7 +361,11 @@ fn review(
                 frame,
                 tree,
                 pos - first,
-                &view.tree.label(change, i),
+                &if view.options.no_renames {
+                    change.files[i].path.clone()
+                } else {
+                    view.tree.label(change, i)
+                },
                 !c.overlay() && view.focus == Pane::Files && i == view.highlighted,
             );
         }
@@ -375,75 +390,118 @@ fn review(
     if file.lines.is_empty() {
         frame.render_widget("  Diff unavailable", lines);
     }
-    if view.split
-        && let Some(current) = file.lines.get(view.line)
-    {
-        use rednib_core::source::Side::*;
+    use rednib_core::source::Side::*;
+    let Some(current) = file.lines.get(view.line) else {
+        return if view.focus == Pane::Files {
+            tree
+        } else {
+            code
+        };
+    };
+    let selected = current.side(view.side);
+    let mut columns = vec![(code, selected)];
+    if view.split {
         let [before, divider, after] =
             Layout::horizontal([Fill(1), Length(1), Fill(1)]).areas(code);
         frame.render_widget(rule(Borders::LEFT, c.prefs.theme), divider);
-        let first = page(current.aligned, lines.height);
-        for (area, side) in [(before, Before), (after, After)] {
-            let [header, body] = Layout::vertical([Length(1), Fill(1)]).areas(area);
+        columns = vec![(before, Before), (after, After)];
+    }
+    let mut labels = view.options.labels();
+    if view.options.hidden(file, view.line) {
+        labels.push_str(" (cursor retained)")
+    }
+    let width = columns
+        .iter()
+        .map(|(r, _)| r.width)
+        .min()
+        .unwrap_or_default()
+        .saturating_sub(13);
+    let mut rows = vec![[None; 2]; file.lines.len()];
+    for (i, l) in file.lines.iter().enumerate() {
+        if view.options.hidden(file, i) && i != view.line {
+            continue;
+        }
+        if view.split {
+            if l.before.is_some() {
+                rows[l.aligned][0] = Some(i)
+            }
+            if l.after.is_some() {
+                rows[l.aligned][1] = Some(i)
+            }
+        } else {
+            rows[i][0] = Some(i)
+        }
+    }
+    let mut visual = vec![];
+    let mut cursor = 0;
+    for pair in rows {
+        if pair == [None, None] {
+            continue;
+        }
+        if pair.contains(&Some(view.line)) {
+            cursor = visual.len()
+        }
+        let height = if view.options.wrap {
+            pair.iter()
+                .flatten()
+                .map(|&i| {
+                    Paragraph::new(source_text(&file.lines[i].text))
+                        .wrap(Wrap { trim: false })
+                        .line_count(width)
+                })
+                .max()
+                .unwrap_or(1)
+                .clamp(1, 65535)
+        } else {
+            1
+        };
+        for n in 0..height {
+            visual.push((pair, n as u16))
+        }
+    }
+    let first = page(cursor, lines.height);
+    let mut focused = tree;
+    for (col, (area, side)) in columns.into_iter().enumerate() {
+        let [header, body] = Layout::vertical([Length(1), Fill(1)]).areas(area);
+        if view.split || !labels.is_empty() {
+            frame.render_widget(ratatui::widgets::Clear, header);
             frame.render_widget(
-                Line::from(format!("  {side:?} / {}", safe(&file.path))).bold(),
+                Line::from(format!("  {side:?} {labels} / {}", safe(&file.path))).bold(),
                 header,
             );
-            for (i, l) in file.lines.iter().enumerate() {
-                if l.number(side).is_none()
-                    || !(first..first + usize::from(body.height)).contains(&l.aligned)
-                {
-                    continue;
-                }
-                let rect = Rect::new(body.x, body.y + (l.aligned - first) as u16, body.width, 1);
-                hits.add(rect, Target::Source(i, side));
-                code_line(
-                    frame,
-                    rect,
-                    file,
-                    i,
-                    view,
-                    !c.overlay()
-                        && view.focus == Pane::Code
-                        && i == view.line
-                        && current.side(view.side) == side,
-                );
-            }
         }
-        return if view.focus == Pane::Files {
-            tree
-        } else if current.side(view.side) == Before {
-            before
-        } else {
-            after
-        };
+        if view.focus == Pane::Code && side == selected {
+            focused = area
+        }
+        for (y, (pair, n)) in visual
+            .iter()
+            .skip(first)
+            .take(body.height.into())
+            .enumerate()
+        {
+            let Some(i) = pair[col] else { continue };
+            if *n > 0
+                && usize::from(*n)
+                    >= Paragraph::new(source_text(&file.lines[i].text))
+                        .wrap(Wrap { trim: false })
+                        .line_count(width)
+            {
+                continue;
+            }
+            let rect = Rect::new(body.x, body.y + y as u16, body.width, 1);
+            hits.add(rect, Target::Source(i, file.lines[i].side(side)));
+            code_line(
+                frame,
+                rect,
+                file,
+                i,
+                *n,
+                view,
+                !c.overlay() && view.focus == Pane::Code && i == view.line && side == selected,
+            );
+        }
     }
-    let first = page(view.line, lines.height);
-    for (i, _) in file
-        .lines
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(lines.height.into())
-    {
-        hits.add(
-            Rect::new(lines.x, lines.y + (i - first) as u16, lines.width, 1),
-            Target::Source(i, file.lines[i].side(view.side)),
-        );
-        code_line(
-            frame,
-            Rect::new(lines.x, lines.y + (i - first) as u16, lines.width, 1),
-            file,
-            i,
-            view,
-            !c.overlay() && view.focus == Pane::Code && view.line == i,
-        );
-    }
-    if view.focus == Pane::Files {
-        tree
-    } else {
-        code
-    }
+    focused
 }
 
 fn clear_overlay(frame: &mut Frame, area: Rect) {

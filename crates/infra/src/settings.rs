@@ -58,6 +58,7 @@ pub enum Theme {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
+    pub diff: rednib_core::presentation::Options,
     pub footer: bool,
     pub mouse: bool,
     pub theme: Theme,
@@ -69,6 +70,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            diff: Default::default(),
             footer: true,
             mouse: true,
             theme: Theme::Terminal,

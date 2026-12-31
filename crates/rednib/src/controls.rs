@@ -174,7 +174,7 @@ impl Reader {
 }
 
 pub struct Controls {
-    pub split: bool,
+    pub diff: rednib_core::presentation::Options,
     pub preview_id: Option<u64>,
     pub preview_offset: u16,
     pub details: Reader,
@@ -203,7 +203,7 @@ pub struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
-            split: false,
+            diff: Default::default(),
             preview_id: None,
             preview_offset: 0,
             details: Reader::default(),
@@ -310,7 +310,7 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
-            Command::Split => self.split = !self.split,
+            Command::Split => self.diff.split = !self.diff.split,
             Command::Queue => self.prompt = Some(String::new()),
             Command::Mouse => self.prefs.mouse = !self.prefs.mouse,
             Command::Footer => self.prefs.footer = !self.prefs.footer,
