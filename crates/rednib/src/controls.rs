@@ -440,7 +440,7 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
             "show hide inbox",
             "p",
         ),
-        (Review(Back), "Back", "return inbox repositories", "b Esc"),
+        (Review(Back), "Back", "return inbox repositories", "Esc"),
         (Review(Up), "Move up", "previous", "Up"),
         (Review(Down), "Move down", "next", "Down"),
         (Palette, "Commands", "palette search", "Ctrl+P"),
@@ -1067,7 +1067,15 @@ impl Controls {
         }
         if self.inspect {
             match key.code {
-                KeyCode::Esc | KeyCode::Char('b') => self.inspect = false,
+                KeyCode::Esc => self.inspect = false,
+                _ if key_name(key).is_some_and(|name| {
+                    self.binding(app, Command::Review(Action::Back))
+                        .keys
+                        .contains(&name)
+                }) =>
+                {
+                    self.inspect = false
+                }
                 KeyCode::Up | KeyCode::Char('k') => self.configuration.move_by(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.configuration.move_by(1),
                 _ => (),

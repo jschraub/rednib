@@ -8,7 +8,7 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
-Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` or `b` to return from pull request details to the inbox, then again to choose another repository. On an unconfigured launch, open **Commands** with Ctrl+P and choose **Connect GitHub account**. No Git checkout of the reviewed repository is needed.
+Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` to return from pull request details to the inbox, then again to choose another repository. The Vim preset also accepts `b` for Back. On an unconfigured launch, open **Commands** with Ctrl+P and choose **Connect GitHub account**. No Git checkout of the reviewed repository is needed.
 
 In **Repositories**, press **Shift+P** or choose **Pin repository** in Commands. Pinned repositories appear first and stay pinned for this account and workspace across restarts. Press **Shift+P** again to unpin. Repository pins leave pull request priorities unchanged.
 
@@ -177,7 +177,7 @@ For live verification, repeat locally in Ghostty and over SSH, with and without 
 
 1. Select the second row. Check contrast and the `>` pointer with and without color.
 2. Open it, press `e`, browse to `CHANGELOG.md` and press Enter. Resize below 56 columns and back. Check the active file and selection.
-3. Search for Quit in Ctrl+P, cancel with Escape and return with `b`. Check the original inbox row.
+3. Search for Quit in Ctrl+P. Press Esc to close the palette, then Esc again to return to the original inbox row.
 4. Click, double-click, scroll over Files and drag a divider. Toggle capture with `m` and try native text selection. Quit and check the shell cursor and input.
 
 - [Reviewer experience and command palette](docs/experience.md)

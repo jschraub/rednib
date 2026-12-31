@@ -138,8 +138,12 @@ def round_trip(binary, home, vim):
         step(fd, b"\x1b")
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 18, 48, 0, 0))
         process.send_signal(signal.SIGWINCH)
-        assert b"CHANGELOG" in receive(fd, FRAME)
-        assert b"#407" in step(fd, b"b")
+        narrow = receive(fd, FRAME)
+        assert b"CHANGELOG" in narrow
+        assert "[Esc] Back" in header(narrow, width=48, target=18)
+        if not vim:
+            assert b"#407" not in step(fd, b"b")
+        assert b"#407" in step(fd, b"b" if vim else b"\x1b")
         step(fd, b"\x1b")
         step(fd, b"\x1b")
         os.write(fd, b"q")
@@ -154,7 +158,7 @@ def mouse(binary, home):
         assert b"sync.rs" in step(fd, CLICK)
         step(fd, CLICK)
         assert b"CHANGELOG" in step(fd, CLICK)
-        step(fd, b"b")
+        step(fd, b"\x1b")
         step(fd, b"\x1b[<0;67;8M")
         step(fd, b"\x1b[<32;61;8M")
         step(fd, b"\x1b[<0;61;8m")
@@ -177,7 +181,7 @@ def resize(binary, home):
     with session([binary], home) as (fd, process, start):
         assert start.isascii()
         assert b"editor.rs" in step(fd, b"\x1b[<0;4;36M")
-        step(fd, b"b")
+        step(fd, b"\x1b")
         step(fd, b"\x10")
         for key in b"back":
             step(fd, bytes([key]))
@@ -232,7 +236,7 @@ def cached_inbox(binary, home):
         step(fd, DOWN)
         details = step(fd, b"\r")
         assert b"Diff" in details and "│".encode() not in details
-        step(fd, b"b")
+        step(fd, b"\x1b")
         assert "📌".encode() in step(fd, b"P")
         assert b"Fix1" in step(fd, b"P")
         palette_action(fd, b"pin")
@@ -253,7 +257,7 @@ def cached_inbox(binary, home):
             assert b"Fix2" in step(fd, b"\x1b")
             opened = step(fd, b"\r")
             assert b"Fix3" in opened and b"Diff" in opened, opened[:350]
-            assert b"Fix2" in step(fd, b"b")
+            assert b"Fix2" in step(fd, b"\x1b")
         os.write(fd, b"q")
     with session(args, home) as (fd, _, data):
         assert data.index(b"Fix2") < data.index(b"Fix1")
@@ -273,7 +277,7 @@ def cached_inbox(binary, home):
         receive(fd, b"Fix2")
         row = header(headers[fd], target=4)
         assert 0 < row.find("Fix2") < row.find("📌"), row
-        os.write(fd, b"b")
+        os.write(fd, b"\x1b")
         while "Choose repository" not in header(headers[fd]):
             receive(fd, FRAME)
         del headers[fd]
@@ -281,7 +285,7 @@ def cached_inbox(binary, home):
     with session(args, home) as (fd, _, data):
         assert b"Fix2" in data
         headers[fd] = bytearray(data)
-        step(fd, b"b")
+        step(fd, b"\x1b")
         row = header(headers[fd], target=3)
         assert 0 < row.find("org/ui") < row.find("📌"), row
         palette_action(fd, b"unpin repository")

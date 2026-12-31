@@ -69,7 +69,7 @@ The [keyboard walkthrough](https://github.com/jschraub/rednib/issues/12) and [as
 | Diff | `D` switches unified and split views. Left/Right moves one pane at a time: Files ↔ unified, or Files ↔ Before ↔ After. Stop at the outer edges. Use `x` for nearby context and Ctrl+X to expand or collapse all context in this file. Keep selected lines visible. |
 | Selection | Use whole source lines. Shift+Up/Down extends or shrinks a range. Releasing Shift retains it. Plain vertical movement or Escape clears it. Vim also supports `v`. |
 | Annotation | `c` Comment, `a` Ask AI and `n` Private note open the same inline editor directly below the final selected line. Tab switches destination without losing text. Escape preserves unfinished text by destination and anchor. Saving ends selection and retains the draft's range. |
-| Review | `d` Discussion, `e` Files, `b` Back, `r` Mark reviewed, `s` Submission preview, `?` Help. |
+| Review | `d` Discussion, `e` Files, `Esc` Back, `r` Mark reviewed, `s` Submission preview, `?` Help. |
 
 Skip empty alignment rows for keyboard, mouse and range selection. A blank source line with a line number remains selectable. On a horizontal move into a gap, land on the nearest visible source line. Returning immediately restores the original selection. After vertical movement, use the new location. If a pane has no source lines, skip it. Support [all annotation destinations on either revision](sessions.md#inspect-code-and-annotate).
 
