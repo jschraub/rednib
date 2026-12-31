@@ -47,6 +47,40 @@ impl Options {
         })
     }
     pub fn offline(&self) -> io::Result<bool> {
+        if self.args.first().is_some_and(|a| a == "database") {
+            use rednib_infra::backup;
+            let resolved = config::resolve(&self.file, self.workspace.as_deref(), None)
+                .map_err(io::Error::other)?;
+            let root = settings::location("XDG_STATE_HOME", ".local/state")
+                .ok_or(io::Error::other("Missing state directory"))?;
+            let dir = root.join(rednib_infra::workspaces::storage(
+                &root, &self.file, &resolved,
+            )?);
+            let db = dir.join("reviews.sqlite");
+            match self.args[1..]
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                ["doctor"] => println!("{}", backup::doctor(&db)?),
+                ["backup", path] => {
+                    let _guard = rednib_infra::storage::guard(&dir, false)?;
+                    backup::backup(&db, std::path::Path::new(path))?;
+                    println!("Verified backup")
+                }
+                ["restore", path, "--confirm"] => println!(
+                    "Restored. Original retained at {}",
+                    backup::restore(&dir, std::path::Path::new(path))?.display()
+                ),
+                _ => {
+                    return Err(io::Error::other(
+                        "Use database doctor, backup PATH or restore PATH --confirm",
+                    ));
+                }
+            }
+            return Ok(true);
+        }
         if self.args.starts_with(&["storage".into(), "purge".into()]) {
             let mut args = self.args[2..].iter();
             let mut repo = None;

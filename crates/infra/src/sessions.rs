@@ -60,13 +60,32 @@ impl Journal {
             .recursive(true)
             .mode(0o700)
             .create(dir)?;
-        let db = Connection::open(dir.join("reviews.sqlite")).map_err(Error::other)?;
+        let path = dir.join("reviews.sqlite");
+        if path.is_symlink() {
+            return Err(Error::other("Unsafe review database path"));
+        }
+        let mut db = Connection::open(path).map_err(Error::other)?;
         db.busy_timeout(Duration::from_millis(40))
             .map_err(Error::other)?;
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+        crate::backup::compatible(&db)?;
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF;",
+        )
+        .map_err(Error::other)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(Error::other)?;
+        if crate::backup::compatible(&tx)? == 0 {
+            tx.execute_batch("
     CREATE TABLE IF NOT EXISTS reviews(id INTEGER PRIMARY KEY AUTOINCREMENT, reviewer TEXT NOT NULL, repo TEXT NOT NULL, proposal TEXT NOT NULL, source TEXT NOT NULL, work TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'open', updated INTEGER NOT NULL DEFAULT(unixepoch()));
     CREATE UNIQUE INDEX IF NOT EXISTS unfinished ON reviews(reviewer,repo,proposal) WHERE state IN ('open','paused');").map_err(Error::other)?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS writers(id INTEGER PRIMARY KEY, owner TEXT, generation INTEGER NOT NULL, expires INTEGER, submitting INTEGER NOT NULL DEFAULT 0)").map_err(Error::other)?;
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS writers(id INTEGER PRIMARY KEY, owner TEXT, generation INTEGER NOT NULL, expires INTEGER, submitting INTEGER NOT NULL DEFAULT 0); PRAGMA user_version=1;").map_err(Error::other)?;
+        }
+        tx.prepare(
+            "SELECT id,reviewer,repo,proposal,source,work,version,state,updated FROM reviews",
+        )
+        .map_err(Error::other)?;
+        tx.commit().map_err(Error::other)?;
         Ok(Self {
             db,
             owner: crate::repository::nonce(),
@@ -159,6 +178,7 @@ impl Journal {
         self.commit(s, false)
     }
     pub fn commit(&mut self, s: &mut Session, update: bool) -> io::Result<()> {
+        crate::backup::compatible(&self.db)?;
         let (_, generation) = self
             .lease
             .filter(|(id, _)| *id == s.id)
@@ -229,6 +249,22 @@ mod tests {
             db.start("sam", &fixture(), &Review::default()).unwrap().id,
             later.id
         );
+    }
+    #[test]
+    fn failed_migration_rolls_back_and_future_clients_are_fenced() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("reviews.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE reviews(unknown TEXT);")
+            .unwrap();
+        assert!(Journal::open(home.path()).is_err());
+        assert_eq!(crate::backup::compatible(&conn).unwrap(), 0);
+        conn.execute_batch("DROP TABLE reviews;").unwrap();
+        let mut db = Journal::open(home.path()).unwrap();
+        let mut s = db.start("a", &fixture(), &Review::default()).unwrap();
+        conn.execute_batch("PRAGMA user_version=99").unwrap();
+        assert!(db.save(&mut s).is_err());
+        assert!(Journal::open(home.path()).is_err());
     }
     #[test]
     fn identities_and_restart() {
