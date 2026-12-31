@@ -534,7 +534,9 @@ mod tests {
             .stage(&pins, &format!("file://{}", dev.display()), true, &stop)
             .unwrap();
         let policy = crate::strategy::Fetch {
-            editor: vec!["/bin/true".into()],
+            editor: ["/bin/sh", "-c", r#"test "${1%:1}" -ef ./file"#, "editor"]
+                .map(str::to_owned)
+                .into(),
             ..Default::default()
         };
         let run = |s: &str| store.worktree(&policy, s, Some(&pins));
