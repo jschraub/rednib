@@ -100,6 +100,19 @@ pub struct Item {
     pub copied_from: Option<usize>,
 }
 impl Item {
+    pub fn covers(&self, a: &crate::source::Anchor<'_>) -> bool {
+        let loc = self.location();
+        matches!(
+            self.placement,
+            None | Some(crate::reconcile::Placement::At(_))
+        ) && loc.first > 0
+            && !loc.path.is_empty()
+            && a.path == loc.path
+            && a.revision == loc.revision.as_deref()
+            && a.side == loc.side
+            && a.last >= loc.first
+            && a.first <= loc.last
+    }
     pub fn location(&self) -> &Location {
         match &self.placement {
             Some(crate::reconcile::Placement::At(a)) => a,

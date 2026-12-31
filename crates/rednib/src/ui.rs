@@ -891,6 +891,35 @@ fn review(
                 c.prefs.theme
             };
             code_line(frame, rect, file, i, *n, view, highlighted.then_some(theme));
+            if *n == 0
+                && !highlighted
+                && !rect.is_empty()
+                && c.explorer.preview.is_none()
+                && let Some(work) = work
+            {
+                let marker = |preferred| {
+                    let anchor = view.line_anchor(change, i, preferred)?;
+                    Some((anchor.side, annotations::marker(work, &anchor)?))
+                };
+                let mut mark = marker(side);
+                if mark.is_none()
+                    && !view.split
+                    && file.lines[i].before.is_some()
+                    && file.lines[i].after.is_some()
+                {
+                    mark = marker(if side == After { Before } else { After });
+                }
+                if let Some((marked_side, color)) = mark {
+                    let cell = Rect { width: 1, ..rect };
+                    let symbol = if c.prefs.show_icons() && theme != Theme::Ascii {
+                        "●"
+                    } else {
+                        "*"
+                    };
+                    frame.render_widget(symbol.fg(color).bold(), cell);
+                    hits.add(cell, Target::Source(i, marked_side));
+                }
+            }
         }
     }
     focused
@@ -2194,9 +2223,31 @@ mod tests {
         });
         for split in [true, false] {
             app.state.review.as_mut().unwrap().split = split;
+            let mut term = Terminal::new(TestBackend::new(140, 24)).unwrap();
+            let x = if split { 83 } else { 25 };
+            for icons in [false, true] {
+                c.prefs.icons = icons;
+                term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                    .unwrap();
+                let buf = term.backend().buffer();
+                assert_eq!(buf[(x, 3)].symbol(), " ");
+                for y in 4..8 {
+                    assert_eq!(buf[(x, y)].symbol(), if icons { "●" } else { "*" });
+                    assert_eq!(
+                        buf[(x, y)].fg,
+                        if y < 7 {
+                            Color::Red
+                        } else {
+                            Color::Rgb(255, 145, 200)
+                        }
+                    );
+                    if split {
+                        assert_eq!(buf[(25, y)].symbol(), " ");
+                    }
+                }
+            }
             let _ = c.invoke(&mut app, Command::Review(Action::Open));
             assert!(c.local.groups.is_some());
-            let mut term = Terminal::new(TestBackend::new(140, 24)).unwrap();
             for (key, start) in [
                 (None, 4),
                 (Some(KeyCode::Right), 7),

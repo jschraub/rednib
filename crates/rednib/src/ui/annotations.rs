@@ -22,6 +22,15 @@ fn ink(group: usize) -> Color {
     [Color::Red, Color::Yellow, Color::Blue][group]
 }
 
+pub(super) fn marker(work: &Work, anchor: &rednib_core::source::Anchor<'_>) -> Option<Color> {
+    work.items
+        .iter()
+        .chain(work.unfinished.iter().map(|(_, item)| item))
+        .filter(|item| item.covers(anchor))
+        .map(|item| destination_ink(item.destination))
+        .reduce(|a, b| if a == b { a } else { ACCENT })
+}
+
 pub(super) fn destination_ink(destination: rednib_core::annotation::Destination) -> Color {
     ink(Groups::index(destination))
 }

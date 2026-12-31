@@ -57,6 +57,8 @@ Open a comparison and press `c` on a line or range. The editor opens just below 
 | Switch reviews | `:tabs TEXT` filters unfinished reviews. `:tab ID`, Ctrl+N and Ctrl+B open local sessions. `:pause` saves and leaves the review. |
 | Finish | `:complete --confirm` ends a local round. `:discard --confirm` makes it eligible for cleanup after 30 days. Neither changes the host. |
 
+A gutter dot (`*` with icons off) marks lines with saved or unfinished annotations. Red indicates a review draft, amber a private note, blue an instruction and the accent color a mix. Select the line to read the summary.
+
 Ctrl+P searches the actions available in the editor or annotation groups. Esc dismisses the palette without changing your text. `:edit N` resumes any unfinished edit of that item. Save or cancel it before converting or relocating the item.
 
 Open a review in two terminals on the same machine to edit from either. Saved annotations and progress refresh while browsing. Each terminal keeps its own position. When edits conflict, use **Ctrl+P → Resume unfinished text** to inspect the other version. **Take over local review** switches to exclusive editing.
