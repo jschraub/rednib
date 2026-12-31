@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, Receiver};
 #[derive(Default)]
 pub struct Board {
     pub visible: bool,
+    pub preview: bool,
     pub scroll: u16,
     pub data: Option<Discussion>,
     pub unresolved: bool,
@@ -23,10 +24,80 @@ impl Controls {
         if let Some(n) = action.strip_prefix("import ") {
             return Some(self.import_pending(c, v, n));
         }
+        let (name, arg) = action.split_once(' ').unwrap_or((action, ""));
+        if matches!(name, "exclude" | "include" | "fallback") {
+            return Some(self.select_item(name, arg));
+        }
+        if matches!(action, "submit" | "preview" | "mark all and submit") {
+            return Some(self.preview_review(c, v, action.starts_with("mark")));
+        }
         match action {
             "pending" | "threads" | "unresolved" => Some(self.threads(c, action == "unresolved")),
             _ => None,
         }
+    }
+    fn select_item(&mut self, name: &str, arg: &str) -> Result<String, String> {
+        let s = self.local.active.as_mut().ok_or("Start a review")?;
+        let n = arg
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0 && n <= s.work.items.len())
+            .ok_or("Choose an item number")?;
+        let mut w = s.work.clone();
+        match name {
+            "exclude" => {
+                w.selection.excluded.insert(n);
+            }
+            "fallback" => {
+                if w.items[n - 1].replacement != Some(true) {
+                    return Err("Approve replacement first".into());
+                }
+                w.selection.fallback.insert(n);
+            }
+            _ => {
+                w.selection.excluded.remove(&n);
+            }
+        }
+        self.local
+            .db
+            .as_mut()
+            .unwrap()
+            .save_work(s, w)
+            .map_err(|e| e.to_string())?;
+        Ok("Updated local selection".into())
+    }
+    fn preview_review(
+        &mut self,
+        c: &mut Change,
+        v: &mut Review,
+        mark: bool,
+    ) -> Result<String, String> {
+        if c.tree_revision.is_some() || c.comparison.is_none() {
+            return Err("Open a pinned GitHub comparison".into());
+        }
+        self.local_action(c, v, "start")?;
+        if mark {
+            let s = self.local.active.as_mut().unwrap();
+            let mut w = s.work.clone();
+            for f in &c.files {
+                if !f.lines.is_empty() {
+                    w.progress
+                        .marks
+                        .entry(f.path.clone())
+                        .or_default()
+                        .insert(0);
+                }
+            }
+            self.local
+                .db
+                .as_mut()
+                .unwrap()
+                .save_work(s, w)
+                .map_err(|e| e.to_string())?;
+        }
+        let result = self.threads(c, false);
+        self.board.preview = true;
+        result
     }
     fn import_pending(
         &mut self,
@@ -103,6 +174,7 @@ impl Controls {
             return Err("Open a GitHub comparison first".into());
         }
         self.board.visible = true;
+        self.board.preview = false;
         self.board.scroll = 0;
         self.board.unresolved = unresolved;
         if let Some(a) = self.explorer.access.clone()
@@ -165,6 +237,11 @@ impl Controls {
         true
     }
     pub fn board_text(&self) -> String {
+        if self.board.preview
+            && let (Some(s), Some(d)) = (&self.local.active, &self.board.data)
+        {
+            return rednib_core::publication::Preview::build(s, d).render(s, d);
+        }
         self.board.data.as_ref().map_or_else(
             || "No cached discussions".into(),
             |d|{
