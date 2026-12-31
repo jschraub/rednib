@@ -38,6 +38,10 @@ fn resolve(settings: &Keyboard, local: &Overrides, inbox: bool) -> Result<Vec<Bi
                 Command::Review(Action::Down) => "j",
                 Command::LeftPane => "h",
                 Command::Review(Action::Right) => "l",
+                Command::Review(Action::Back) => {
+                    b.keys.push("b".into());
+                    continue;
+                }
                 _ => continue,
             };
             b.keys.insert(0, alternate.to_owned());
