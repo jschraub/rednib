@@ -735,22 +735,20 @@ fn review(
         .as_ref()
         .filter(|_| {
             c.local.editor.is_none()
+                && view.focus == Pane::Code
                 && !c.local.reading
                 && c.explorer.preview.is_none()
                 && lines.height > 2
                 && view.fold_at(current.aligned).is_none()
         })
         .and_then(|s| crate::groups::Groups::collect(&s.work, change, view, false));
-    let mut first = page(
-        cursor,
-        lines.height.saturating_sub(u16::from(groups.is_some())),
-    );
-    let summary = cursor + 1;
-    if groups.is_some() {
-        visual.insert(summary, ([None, None], 0))
-    }
-    if editing.is_some()
-        && lines.height >= 4
+    let mut first = page(cursor, lines.height);
+    let reserved = if editing.is_some() && lines.height >= 4 {
+        7.min(lines.height - 1)
+    } else {
+        u16::from(groups.is_some())
+    };
+    if reserved > 0
         && let Some((pane, _)) = columns.iter().find(|(_, side)| *side == selected)
     {
         let after = cursor
@@ -758,15 +756,49 @@ fn review(
                 .iter()
                 .take_while(|(pair, _)| pair.contains(&Some(view.line)))
                 .count();
-        let reserved = 7.min(lines.height - 1);
-        // Move the viewport only as far as needed to fit the editor below the source.
+        // Reserve matching rows on both sides, but draw only in the annotated pane.
         first = first.max(after.saturating_sub(usize::from(lines.height - reserved)));
-        *inline = Some(Rect::new(
+        let slot = Rect::new(
             pane.x,
             lines.y + (after - first) as u16,
             pane.width,
             reserved,
-        ));
+        );
+        if let Some(groups) = groups {
+            let summary = groups.summary();
+            let indent = if summary.len() + 28 <= usize::from(slot.width) {
+                13
+            } else {
+                2
+            };
+            let area = Rect::new(
+                slot.x + indent,
+                slot.y,
+                slot.width.saturating_sub(indent),
+                1,
+            );
+            let hint = if summary.len() + 15 <= usize::from(area.width) {
+                " View"
+            } else {
+                ""
+            };
+            clipped(
+                frame,
+                area,
+                Line::from(vec![
+                    Span::raw("[Enter]").bold(),
+                    Span::raw(format!("{hint}  ")),
+                    Span::raw(summary).italic(),
+                ]),
+                c.prefs.theme == Theme::Ascii,
+            );
+            hits.add(
+                slot,
+                Target::Shortcut(Command::Review(rednib_core::Action::Open)),
+            );
+        } else {
+            *inline = Some(slot);
+        }
         visual.splice(
             after..after,
             std::iter::repeat_n(([None, None], 0), usize::from(reserved)),
@@ -830,19 +862,6 @@ fn review(
                     && side == selected,
             );
         }
-    }
-    if let Some(groups) = groups {
-        let offset = summary - first;
-        let area = Rect::new(lines.x, lines.y + offset as u16, lines.width, 1);
-        frame.render_widget(ratatui::widgets::Clear, area);
-        frame.render_widget(
-            Line::from(format!("  [Enter] {}", groups.summary())).italic(),
-            area,
-        );
-        hits.add(
-            area,
-            Target::Shortcut(Command::Review(rednib_core::Action::Open)),
-        );
     }
     focused
 }
