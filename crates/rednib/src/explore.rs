@@ -4,6 +4,7 @@ use rednib_core::{
     comparison::Commit,
     source::{Side, SourceLine},
 };
+use rednib_infra::offline::Archive;
 use rednib_infra::{
     config::Credential,
     github::{Github, Listing},
@@ -15,6 +16,8 @@ use std::sync::{
 };
 #[derive(Clone)]
 pub struct Access {
+    pub archive: Option<Arc<Archive>>,
+    pub pull: rednib_core::inbox::Pull,
     pub store: rednib_infra::repository::Store,
     pub policy: rednib_infra::strategy::Fetch,
     pub login: String,
@@ -30,6 +33,9 @@ impl Access {
         stop: Arc<AtomicBool>,
         limit: u64,
     ) -> Result<Vec<u8>, String> {
+        if let Some(saved) = &self.archive {
+            return saved.source(revision, path).map_err(|e| e.to_string());
+        }
         if self.policy.strategy != rednib_infra::strategy::Strategy::Remote
             && let Ok(bytes) = self.store.read(revision, path, limit)
         {
@@ -53,6 +59,9 @@ impl Access {
             .map_err(|e| e.advice().into())
     }
     fn connect(&self, stop: Arc<AtomicBool>) -> Result<Github, String> {
+        if self.archive.is_some() {
+            return Err("Offline review".into());
+        }
         let mut api =
             Github::authenticate(&self.login, &self.credential).map_err(|e| e.advice())?;
         if api.account.id != self.uid {
@@ -172,6 +181,45 @@ impl Explorer {
         v: &mut Review,
         action: &str,
     ) -> Result<String, String> {
+        if let Some(parts) = action.strip_prefix("offline") {
+            let access = self.access.clone().ok_or("No connected account")?;
+            if let Some(saved) = access.archive {
+                return Ok(saved.coverage());
+            }
+            let diff = c.comparison.clone().ok_or("No hosted comparison")?;
+            let parts = parts
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            if parts.is_empty() {
+                return Ok(format!(
+                    "{} patch bytes / :offline save [changed before after history --confirm] / source size unknown",
+                    diff.files
+                        .iter()
+                        .filter_map(|p| p.patch.as_ref())
+                        .map(String::len)
+                        .sum::<usize>()
+                ));
+            }
+            if parts[0] != "save"
+                || parts.iter().skip(1).any(|s| {
+                    !matches!(
+                        s.as_str(),
+                        "changed" | "before" | "after" | "history" | "--confirm"
+                    )
+                })
+            {
+                return Err("Use offline save [changed before after history --confirm]".into());
+            }
+            self.start(v, move |stop| {
+                access.prepare(diff, parts, stop).map(Response::Note)
+            });
+            return Ok("Preparing offline review / Esc Cancel".into());
+        }
+        if self.access.as_ref().is_some_and(|a| a.archive.is_some()) && action.starts_with("repo ")
+        {
+            return Err("Offline review: repository maintenance disabled".into());
+        }
         if action == "inspect" && c.tree_revision.is_none() {
             let i = v.open;
             let patch = c
@@ -365,10 +413,18 @@ impl Explorer {
             .clone();
             let access = self.access.clone().ok_or("No connected account")?;
             self.start(v, move |stop| {
-                let listing = access
-                    .connect(stop)?
-                    .tree(&access.repo, &rev)
-                    .map_err(|e| e.advice())?;
+                let listing = if let Some(saved) = &access.archive {
+                    saved
+                        .trees
+                        .get(rev.id())
+                        .ok_or("Tree unavailable offline")?
+                        .clone()
+                } else {
+                    access
+                        .connect(stop)?
+                        .tree(&access.repo, &rev)
+                        .map_err(|e| e.advice())?
+                };
                 Ok(Response::Tree(rev, side, listing))
             });
         } else {
@@ -391,11 +447,16 @@ impl Explorer {
         let access = self.access.clone()?;
         let side = v.side;
         let i = v.highlighted;
+        let rev = c.tree_revision.clone()?;
         self.start(v, move |stop| {
-            let bytes = access
-                .connect(stop)?
-                .blob(&access.repo, &entry, 5_000_000)
-                .map_err(|e| e.advice())?;
+            let bytes = if let Some(saved) = &access.archive {
+                saved.source(&rev, &entry.path).map_err(|e| e.to_string())?
+            } else {
+                access
+                    .connect(stop)?
+                    .blob(&access.repo, &entry, 5_000_000)
+                    .map_err(|e| e.advice())?
+            };
             if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
                 return Ok(Response::Note(format!(
                     "Binary / {} bytes / {} / {}",
@@ -566,4 +627,122 @@ fn pinned_full_source_keeps_blank_and_deleted_coordinates() {
     assert_eq!((v.origin, v.line), (Some(0), 2));
     assert_eq!(file.lines[1].before, Some(2));
     assert_eq!(file.lines[1].after, None);
+}
+impl Access {
+    fn prepare(
+        &self,
+        diff: rednib_core::comparison::Comparison,
+        parts: Vec<String>,
+        stop: Arc<AtomicBool>,
+    ) -> Result<String, String> {
+        let has = |name: &str| parts.iter().any(|s| s == name);
+        let mut archive = Archive::new(self.pull.clone(), diff);
+        let pins = archive.diff.pins.clone();
+        if has("history") {
+            archive.history = Some(
+                self.store
+                    .history(&pins.head)
+                    .map_err(|_| "Fetch history first")?,
+            )
+        }
+        let mut remaining = self
+            .policy
+            .threshold_mb
+            .saturating_mul(1_000_000)
+            .min(128_000_000);
+        for (kind, revision) in [("before", &pins.base), ("after", &pins.head)] {
+            if !has(kind) && !has("changed") {
+                continue;
+            }
+            if !has("--confirm") {
+                return Err("Unknown transfer size / add --confirm to prepare source".into());
+            }
+            let api = self.connect(stop.clone())?;
+            let listing = api.tree(&self.repo, revision).map_err(|e| e.advice())?;
+            if listing.truncated {
+                archive.missing.push(format!("{kind} tree truncated"))
+            }
+            for entry in &listing.tree {
+                if stop.load(Ordering::Relaxed) {
+                    return Err("Cancelled".into());
+                }
+                if !has(kind)
+                    && !archive.diff.files.iter().any(|f| {
+                        f.filename == entry.path
+                            || f.previous_filename.as_ref() == Some(&entry.path)
+                    })
+                {
+                    continue;
+                }
+                let Some(size) = entry.size.filter(|s| *s <= remaining.min(5_000_000)) else {
+                    archive.missing.push(entry.path.clone());
+                    continue;
+                };
+                remaining -= size;
+                let text = api
+                    .blob(&self.repo, entry, size)
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok());
+                if let Some(text) = text {
+                    archive
+                        .files
+                        .entry(revision.id().into())
+                        .or_default()
+                        .insert(entry.path.clone(), text);
+                } else {
+                    archive.missing.push(entry.path.clone());
+                }
+            }
+            if has(kind) {
+                archive.trees.insert(revision.id().into(), listing);
+            }
+        }
+        let n = archive
+            .retain(&self.store, &stop)
+            .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "Retained {n} bytes / {} / {}",
+            archive.coverage(),
+            pins.head.id()
+        ))
+    }
+}
+pub fn reopen(args: &[String], app: &mut App, c: &mut crate::Controls) -> std::io::Result<()> {
+    use std::io::Error;
+    let [_, login, repo, number, head] = args else {
+        return Err(Error::other("Use offline LOGIN OWNER/REPO NUMBER HEAD"));
+    };
+    let root = rednib_infra::settings::location("XDG_STATE_HOME", ".local/state")
+        .ok_or(Error::other("Missing state root"))?;
+    let store = rednib_infra::repository::Store::new(
+        &root,
+        c.storage
+            .as_deref()
+            .ok_or(Error::other("Select a workspace"))?,
+        login,
+        repo,
+    )?;
+    let archive = Arc::new(Archive::reopen(
+        &store,
+        number.parse().map_err(Error::other)?,
+        &Commit::try_from(head.clone()).map_err(Error::other)?,
+    )?);
+    let mut row = archive.pull.row(crate::live::now());
+    row.files = archive.diff.files.iter().map(|p| p.diff()).collect();
+    row.comparison = Some(archive.diff.clone());
+    app.changes = vec![row];
+    app.state = rednib_core::State::initial(&app.changes);
+    c.workspace = format!("Offline / {repo}");
+    c.notice = archive.coverage();
+    c.explorer.access = Some(Access {
+        archive: Some(archive.clone()),
+        store,
+        policy: Default::default(),
+        login: login.clone(),
+        uid: 0,
+        credential: Default::default(),
+        repo: repo.clone(),
+        pull: archive.pull.clone(),
+    });
+    Ok(())
 }

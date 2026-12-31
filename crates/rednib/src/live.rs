@@ -812,6 +812,8 @@ impl Live {
                 )
             {
                 c.explorer.access = Some(crate::explore::Access {
+                    pull: p.clone(),
+                    archive: None,
                     store,
                     policy: self.source.config.fetch_for(&p.repo).clone(),
                     login: self.source.login.clone(),
