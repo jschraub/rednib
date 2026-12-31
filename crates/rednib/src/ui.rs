@@ -475,6 +475,39 @@ fn source_text(text: &str) -> String {
     out
 }
 
+// Follow the draft's placement without changing the browsing position on close.
+fn editing_view(c: &Controls, change: &rednib_core::Change, view: &Review) -> Option<Review> {
+    let editor = c.local.editor.as_ref()?;
+    let location = editor.item.location();
+    if editor.expanded || location.last == 0 || c.board.visible {
+        return None;
+    }
+    let file = change.files.get(view.open)?;
+    let mut target = view.clone();
+    target.side = location.side;
+    target.line = file
+        .lines
+        .iter()
+        .position(|line| line.number(location.side) == Some(location.last))?;
+    target.origin = None;
+    let anchor = target.anchor(change)?;
+    if anchor.path != location.path || anchor.revision != location.revision.as_deref() {
+        return None;
+    }
+    target.focus = Pane::Code;
+    let aligned = file.lines[target.line].aligned;
+    target
+        .folds
+        .retain(|f| !(f.start..=f.end).contains(&aligned));
+    if location.first != location.last {
+        target.origin = file
+            .lines
+            .iter()
+            .position(|line| line.number(location.side) == Some(location.first));
+    }
+    Some(target)
+}
+
 fn review(
     frame: &mut Frame,
     app: &App,
@@ -482,10 +515,13 @@ fn review(
     view: &Review,
     hits: &mut Hits,
     c: &mut Controls,
+    inline: &mut Option<Rect>,
 ) -> Rect {
     let Some(change) = app.state.index(&app.changes).map(|i| &app.changes[i]) else {
         return area;
     };
+    let editing = editing_view(c, change, view);
+    let view = editing.as_ref().unwrap_or(view);
     let files = &change.files;
     let Some(file) = files.get(view.open) else {
         if files.is_empty() && !change.excerpt.is_empty() {
@@ -698,19 +734,43 @@ fn review(
         .active
         .as_ref()
         .filter(|_| {
-            !c.local.reading
+            c.local.editor.is_none()
+                && !c.local.reading
                 && c.explorer.preview.is_none()
                 && lines.height > 2
                 && view.fold_at(current.aligned).is_none()
         })
         .and_then(|s| crate::groups::Groups::collect(&s.work, change, view, false));
-    let first = page(
+    let mut first = page(
         cursor,
         lines.height.saturating_sub(u16::from(groups.is_some())),
     );
     let summary = cursor + 1;
     if groups.is_some() {
         visual.insert(summary, ([None, None], 0))
+    }
+    if editing.is_some()
+        && lines.height >= 4
+        && let Some((pane, _)) = columns.iter().find(|(_, side)| *side == selected)
+    {
+        let after = cursor
+            + visual[cursor..]
+                .iter()
+                .take_while(|(pair, _)| pair.contains(&Some(view.line)))
+                .count();
+        let reserved = 7.min(lines.height - 1);
+        // Move the viewport only as far as needed to fit the editor below the source.
+        first = first.max(after.saturating_sub(usize::from(lines.height - reserved)));
+        *inline = Some(Rect::new(
+            pane.x,
+            lines.y + (after - first) as u16,
+            pane.width,
+            reserved,
+        ));
+        visual.splice(
+            after..after,
+            std::iter::repeat_n(([None, None], 0), usize::from(reserved)),
+        );
     }
     let mut focused = tree;
     for (col, (area, side)) in columns.into_iter().enumerate() {
@@ -764,7 +824,10 @@ fn review(
                 i,
                 *n,
                 view,
-                !c.overlay() && view.focus == Pane::Code && i == view.line && side == selected,
+                (!c.overlay() || inline.is_some())
+                    && view.focus == Pane::Code
+                    && i == view.line
+                    && side == selected,
             );
         }
     }
@@ -1153,20 +1216,10 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         };
         frame.render_widget(status, Rect::new(header.x, header.y + 1, header.width, 1));
     }
-    let (body, editor_area) = if let Some(e) = &controls.local.editor {
-        let h = if e.expanded {
-            body.height
-        } else {
-            (body.height / 2).max(3).min(body.height)
-        };
-        let [source, editor] = Layout::vertical([Fill(1), Length(h)]).areas(body);
-        (source, editor)
-    } else {
-        (body, Rect::default())
-    };
+    let mut inline = None;
     let (focused, hints) = if let Some(view) = &app.state.review {
         (
-            review(frame, app, body, view, hits, controls),
+            review(frame, app, body, view, hits, controls, &mut inline),
             if app.showing_details() {
                 [Review(Back), Review(Up), Review(Down)]
             } else {
@@ -1274,7 +1327,18 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         return;
     }
     if let Some(e) = &controls.local.editor {
-        let area = editor_area;
+        let (area, extra_area) = match inline {
+            Some(slot) if show && slot.height >= 5 => (
+                Rect {
+                    height: slot.height - 1,
+                    ..slot
+                },
+                bottom(slot),
+            ),
+            Some(slot) => (slot, Rect::default()),
+            None if e.expanded => (body, bottom(footer)),
+            None => (body.centered(Max(92), Max(12)), bottom(footer)),
+        };
         clear_overlay(frame, area);
         let a = e.item.location();
         let label = match e.item.replacement {
@@ -1358,7 +1422,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         );
         if show {
             frame.render_widget(ratatui::widgets::Clear, footer);
-            modal_hints(frame, bottom(footer), hits, extra);
+            modal_hints(frame, extra_area, hits, extra);
         }
         return;
     }
@@ -1926,6 +1990,60 @@ mod tests {
         app.changes.clear();
         assert!(screen(&app, 70, 30).contains("No proposed changes"));
     }
+    #[test]
+    fn split_editor_follows_the_end_of_a_range_on_either_side() {
+        use rednib_core::{
+            annotation::{Destination, Item, Location},
+            source::Side,
+        };
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let mut controls = Controls::default();
+        for side in [Side::Before, Side::After] {
+            let view = app.state.review.as_mut().unwrap();
+            view.split = true;
+            view.side = side;
+            view.line = 0;
+            view.origin = Some(2);
+            let original = Location::capture(&app.changes[0], view, "").unwrap();
+            controls.local.editor = Some(crate::editor::Editor::new(
+                Item {
+                    original,
+                    text: "draft body".into(),
+                    destination: Destination::Comment,
+                    link: None,
+                    placement: None,
+                    replacement: None,
+                    copied_from: None,
+                },
+                None,
+            ));
+            let before = app.state.clone();
+            for height in [12, 36] {
+                let mut term = Terminal::new(TestBackend::new(140, height)).unwrap();
+                term.draw(|f| draw(f, &app, &mut controls, &mut Hits::default()))
+                    .unwrap();
+                let buf = term.backend().buffer();
+                let rows: Vec<String> = buf
+                    .content
+                    .chunks(140)
+                    .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+                    .collect();
+                let y = rows
+                    .iter()
+                    .position(|r| r.contains("Review draft"))
+                    .unwrap();
+                assert_eq!(
+                    rows[y].find("Review draft").unwrap() > 70,
+                    side == Side::After
+                );
+                assert_eq!(rows[y - 1].matches("update();").count(), 2);
+                assert!(rows[y + 1].contains("draft body"));
+                assert_eq!(before, app.state);
+            }
+        }
+    }
+
     #[test]
     fn editor_palette_and_groups_preserve_theme_and_identity() {
         use rednib_core::{
