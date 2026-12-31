@@ -49,6 +49,7 @@ class Host(BaseHTTPRequestHandler):
                 self.server.mode == "partial" and len(self.server.writes) == 3)
             self.reply(dict(pull, head=dict(sha="c"*40, ref="topic")) if moved else pull)
         elif path == "/user":
+            self.server.identities = getattr(self.server, "identities", 0) + 1
             self.reply(dict(id=7, login="sam"))
         else:
             self.reply([])
@@ -138,9 +139,11 @@ def scenario(test, mode):
             if b"TestReview" not in initial:
                 initial += receive(fd, b"TestReview")
             if mode == "opening":
+                identities = host.identities
                 try:
                     loading = step(fd, b"\r")
                     assert host.accepted.wait(3)
+                    assert host.identities == identities, (identities, host.identities)
                     while "Loading pinned diff" not in header(initial+loading,target=2):
                         loading += receive(fd, FRAME)
                     assert b"Diff details" not in loading, loading[:400]
@@ -152,6 +155,7 @@ def scenario(test, mode):
                     host.release.set()
                 if b"example.rs" not in step(fd, b"\r"):
                     receive(fd, b"example.rs")
+                assert host.identities == identities + 1
                 os.write(fd, b"q")
                 return
             if b"example.rs" not in step(fd, b"\r"):
