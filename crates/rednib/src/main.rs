@@ -92,6 +92,17 @@ fn run(
         {
             controls.storage = Some(rednib_infra::workspaces::storage(&root, &options.file, s)?);
         }
+        let _usage = if let Some(root) = settings::location("XDG_STATE_HOME", ".local/state") {
+            use std::os::unix::fs::DirBuilderExt;
+            let dir = root.join(controls.storage.as_deref().unwrap_or("default"));
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .recursive(true)
+                .create(&dir)?;
+            Some(rednib_infra::storage::guard(&dir, false)?)
+        } else {
+            None
+        };
         let mut path = settings::location("XDG_STATE_HOME", ".local/state").map(|p| {
             if let Some(id) = &controls.storage
                 && (controls

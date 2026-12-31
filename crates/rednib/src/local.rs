@@ -149,6 +149,19 @@ impl Controls {
     ) -> Result<String, String> {
         use rednib_core::annotation::{Destination, Item, Location};
         let (name, scope) = action.split_once(' ').unwrap_or((action, ""));
+        if action == "storage status" || action == "storage clean --dry-run" {
+            let dir = settings::location("XDG_STATE_HOME", ".local/state")
+                .ok_or("Missing state directory")?
+                .join(self.storage.as_deref().unwrap_or("default"));
+            return rednib_infra::storage::maintain(
+                &dir,
+                Some(&c.project),
+                crate::live::now(),
+                false,
+            )
+            .map(|p| p.summary())
+            .map_err(|e| e.to_string());
+        }
         if matches!(name, "complete" | "discard") {
             if self.explorer.preview.is_some() {
                 return Err("Return to the pinned review".into());
