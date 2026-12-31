@@ -6,7 +6,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from terminal import session, command, receive, step, paste
+from terminal import session, command, receive, step, paste, header, DOWN
 
 base, head = "a" * 40, "b" * 40
 date = "2026-01-01T00:00:00Z"
@@ -36,7 +36,11 @@ class Host(BaseHTTPRequestHandler):
                             files=[dict(filename="example.rs", status="modified",
                                         patch="@@ -1 +1 @@\n-old\n+new")]))
         elif path.endswith("/pulls"):
-            self.reply([pull])
+            if self.server.mode == "refresh":
+                assert self.server.release.wait(5)
+                self.reply([pull, dict(pull, id=92, number=10, title="FreshResult")])
+            else:
+                self.reply([pull])
         elif path.endswith("/pulls/9"):
             moved = (self.server.mode == "push" and self.server.reads) or (
                 self.server.mode == "partial" and len(self.server.writes) == 3)
@@ -172,6 +176,19 @@ def scenario(test, mode):
                 os.write(fd, b"\r")
                 receive(fd, b"Reviewed")
                 os.write(fd, b"q")
+        if mode == "success":
+            host.mode = "refresh"
+            with session(args, home, width=72, port=host.server_port) as (fd, process, data):
+                try:
+                    assert b"TestReview" in data
+                    for frame in (data, data + step(fd, DOWN)):
+                        status = header(frame, width=72, target=2)
+                        assert "Refreshing" in status and "cached" in status, status
+                finally:
+                    host.release.set()
+                updated = frame + receive(fd, b"FreshResult")
+                assert "Refreshing" not in header(updated, width=72, target=2)
+                process.terminate()
         host.shutdown()
         assert host.pages
         if mode in ("push", "pending", *replies, *corrections):

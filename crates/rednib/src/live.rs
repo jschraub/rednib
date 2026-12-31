@@ -507,6 +507,25 @@ impl Live {
         }
         self.refresh(c);
     }
+    pub fn refresh_status(&self) -> Option<String> {
+        self.pending.as_ref()?;
+        if self.source.repo.is_none() {
+            return Some("Loading repositories...".into());
+        }
+        let Some(updated) = self.updated else {
+            return Some("Loading pull requests...".into());
+        };
+        let age = now().saturating_sub(updated).max(0);
+        let elapsed = match age {
+            0..60 => format!("{age}s"),
+            60..3600 => format!("{}m", age / 60),
+            3600..86400 => format!("{}h", age / 3600),
+            _ => format!("{}d", age / 86400),
+        };
+        Some(format!(
+            "Refreshing...  Showing cached results ({elapsed} old)"
+        ))
+    }
     fn refresh(&mut self, c: &mut Controls) {
         if self.source.target.is_none()
             && let Some(scope) = &self.source.repo
@@ -535,23 +554,11 @@ impl Live {
             .filter_map(|d| d.location.clone())
             .collect();
         c.workspace = format!(
-            "{} / loading @{} [Esc] {}",
+            "{} / @{} / {}",
             source.workspace,
             source.login,
-            if c.inbox_back.is_some() {
-                "Back"
-            } else {
-                "Cancel"
-            }
+            source.repo.as_deref().unwrap_or("Choose repository")
         );
-        if let Some(t) = self.updated {
-            c.workspace = format!(
-                "{} / @{} / stale {}s / refreshing",
-                source.workspace,
-                source.login,
-                now() - t
-            );
-        }
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         let previous = self.pulls.clone();

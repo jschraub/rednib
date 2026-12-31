@@ -723,11 +723,16 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     use Command::{Help, Palette, Review};
     let show = controls.prefs.footer && frame.area().height >= 7;
     let [header, body, footer] = Layout::vertical([
-        Length(if frame.area().height < 5 && controls.notice.is_empty() {
-            1
-        } else {
-            2
-        }),
+        Length(
+            if frame.area().height < 5
+                && controls.notice.is_empty()
+                && controls.refresh_status.is_none()
+            {
+                1
+            } else {
+                2
+            },
+        ),
         Fill(1),
         Length(if show { 2 } else { 0 }),
     ])
@@ -804,12 +809,8 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     let command_rect = Rect::new(header.x + logo_width, header.y, commands.len() as u16, 1);
     hits.add(command_rect, Target::Shortcut(Palette));
     let full = format!("  {}  /  {}", safe(&controls.workspace), identity);
-    let title = if Span::raw(&full).width() + commands.len() + logo_width as usize <= left as usize
-    {
-        full
-    } else {
-        format!("  {identity}")
-    };
+    let fits = Span::raw(&full).width() + commands.len() + logo_width as usize <= left as usize;
+    let title = if fits { full } else { format!("  {identity}") };
     frame.render_widget(
         Line::from(vec![
             Span::raw(logo)
@@ -840,10 +841,19 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     }
     frame.render_widget(tag, rect);
     if header.height > 1 {
-        frame.render_widget(
-            safe(&controls.notice),
-            Rect::new(header.x, header.y + 1, header.width, 1),
-        );
+        let notice = safe(&controls.notice);
+        let status = if let Some(refresh) = &controls.refresh_status {
+            let mut spans = vec![Span::raw(refresh.as_str()).bold()];
+            if !notice.is_empty() {
+                spans.push(Span::raw(format!("  /  {notice}")));
+            }
+            Line::from(spans)
+        } else if !fits && current.is_none() && notice.is_empty() {
+            Line::from(safe(&controls.workspace))
+        } else {
+            Line::from(notice)
+        };
+        frame.render_widget(status, Rect::new(header.x, header.y + 1, header.width, 1));
     }
     let (body, editor_area) = if let Some(e) = &controls.local.editor {
         let h = if e.expanded {
