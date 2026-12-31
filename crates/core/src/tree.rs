@@ -37,29 +37,9 @@ impl Tree {
         }
         indices
     }
-    pub fn label(&self, change: &Change, i: usize) -> String {
-        let path = &change.files[i].path;
-        if change.tree_revision.is_some() {
-            return path.clone();
-        }
-        if self.collapsed.contains(parent(path)) {
-            return format!("[+] {}/", parent(path));
-        }
-        let Some(f) = change.comparison.as_ref().and_then(|d| d.files.get(i)) else {
-            return path.clone();
-        };
-        let number = |v: Option<u64>| v.map_or_else(|| "?".into(), |v| v.to_string());
-        let from = f
-            .previous_filename
-            .as_ref()
-            .map(|p| format!(" <- {p}"))
-            .unwrap_or_default();
-        format!(
-            "{} {path}{from} +{} -{}",
-            f.status.chars().next().unwrap_or('?').to_ascii_uppercase(),
-            number(f.additions),
-            number(f.deletions)
-        )
+    pub fn collapsed_parent<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let dir = parent(path);
+        self.collapsed.contains(dir).then_some(dir)
     }
 }
 impl Change {

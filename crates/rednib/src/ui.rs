@@ -545,6 +545,78 @@ fn editing_view(c: &Controls, change: &rednib_core::Change, view: &Review) -> Op
     Some(target)
 }
 
+fn path_suffix(path: &str, width: usize, ascii: bool) -> String {
+    let span = Span::raw(path);
+    let mut remaining = span.width();
+    if remaining <= width {
+        return path.into();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut tail = path;
+    for grapheme in span.styled_graphemes(Style::default()) {
+        remaining = remaining.saturating_sub(Span::raw(grapheme.symbol).width());
+        tail = &tail[grapheme.symbol.len()..];
+        if remaining < width {
+            break;
+        }
+    }
+    // Prefer complete trailing directories over a fragment of their parent.
+    if let Some(slash) = tail.trim_end_matches('/').find('/') {
+        tail = &tail[slash..];
+    }
+    format!("{}{tail}", if ascii { "~" } else { "…" })
+}
+
+fn file_label(
+    change: &rednib_core::Change,
+    view: &Review,
+    i: usize,
+    progress: &str,
+    width: u16,
+    ascii: bool,
+) -> String {
+    let path = &change.files[i].path;
+    let mut prefix = progress.to_owned();
+    let mut patch = None;
+    let mut name = safe(path);
+    if !view.options.no_renames && change.tree_revision.is_none() {
+        if let Some(dir) = view.tree.collapsed_parent(path) {
+            prefix.push_str("[+] ");
+            name = format!("{}/", safe(dir));
+        } else if let Some(f) = change.comparison.as_ref().and_then(|d| d.files.get(i)) {
+            prefix.push(f.status.chars().next().unwrap_or('?').to_ascii_uppercase());
+            prefix.push(' ');
+            patch = Some(f);
+        }
+    }
+    let room = usize::from(width).saturating_sub(Span::raw(&prefix).width());
+    let name_width = Span::raw(&name).width();
+    if name_width > room {
+        return format!("{prefix}{}", path_suffix(&name, room, ascii));
+    }
+    prefix.push_str(&name);
+    if let Some(f) = patch {
+        let mut free = room - name_width;
+        if let Some(old) = &f.previous_filename {
+            let from = format!(" <- {}", safe(old));
+            let len = Span::raw(&from).width();
+            if len > free {
+                return prefix;
+            }
+            prefix.push_str(&from);
+            free -= len;
+        }
+        let number = |v: Option<u64>| v.map_or_else(|| "?".into(), |n| n.to_string());
+        let counts = format!(" +{} -{}", number(f.additions), number(f.deletions));
+        if counts.len() <= free {
+            prefix.push_str(&counts)
+        }
+    }
+    prefix
+}
+
 fn review(
     frame: &mut Frame,
     app: &App,
@@ -627,13 +699,13 @@ fn review(
                 frame,
                 tree,
                 pos - first,
-                &format!(
-                    "{progress}{}",
-                    if view.options.no_renames {
-                        change.files[i].path.clone()
-                    } else {
-                        view.tree.label(change, i)
-                    }
+                &file_label(
+                    change,
+                    view,
+                    i,
+                    progress,
+                    tree.width.saturating_sub(3),
+                    c.prefs.theme == Theme::Ascii,
                 ),
                 !c.overlay() && view.focus == Pane::Files && i == view.highlighted,
             );
@@ -2644,6 +2716,62 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sidebar_keeps_current_filename_before_rename_history_and_stats() {
+        use rednib_core::comparison::{Commit, Comparison, Patch, Pins};
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let name = "crates/core/src/discussion.rs";
+        app.changes[0].files[0].path = name.into();
+        let head: Commit = "a".repeat(40).try_into().unwrap();
+        app.changes[0].comparison = Some(Comparison {
+            pins: Pins {
+                base: head.clone(),
+                target: head.clone(),
+                head,
+            },
+            truncated: false,
+            files: vec![Patch {
+                filename: name.into(),
+                previous_filename: Some("src/old.rs".into()),
+                status: "renamed".into(),
+                patch: None,
+                additions: Some(2),
+                deletions: Some(1),
+            }],
+        });
+        assert_eq!(path_suffix("src/目录/文档.rs", 9, false), "…/文档.rs");
+        assert_eq!(path_suffix("src/cafe\u{301}.rs", 5, false), "…e\u{301}.rs");
+        let view = app.state.review.as_ref().unwrap();
+        assert_eq!(
+            file_label(&app.changes[0], view, 0, "[x] ", 21, false),
+            "[x] R …/discussion.rs"
+        );
+        let mut c = Controls::default();
+        for (width, theme, expected) in [
+            (24, Theme::Dark, "R …/src/discussion.rs"),
+            (20, Theme::Ascii, "R ~/discussion.rs"),
+            (14, Theme::Dark, "R …ssion.rs"),
+            (
+                64,
+                Theme::Dark,
+                "R crates/core/src/discussion.rs <- src/old.rs +2 -1",
+            ),
+        ] {
+            c.prefs.files = width;
+            c.prefs.theme = theme;
+            let mut term = Terminal::new(TestBackend::new(160, 24)).unwrap();
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let buf = term.backend().buffer();
+            let label: String = (2..width).map(|x| buf[(x, 2)].symbol()).collect();
+            assert_eq!(label.trim_end(), expected);
+            assert_eq!(
+                buf[(width, 2)].symbol(),
+                if theme == Theme::Ascii { "|" } else { "│" }
+            );
+        }
+    }
     #[test]
     fn details_explain_incomplete_hosted_coverage() {
         use rednib_core::comparison::{Commit, Comparison, Patch, Pins};
