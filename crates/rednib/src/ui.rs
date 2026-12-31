@@ -92,13 +92,16 @@ fn page(index: usize, height: u16) -> usize {
     index / count * count
 }
 
-fn diff_divider(theme: Theme) -> Block<'static> {
-    let style = match theme {
-        Theme::Dark | Theme::Enhanced => Style::new().fg(Color::Rgb(78, 78, 78)),
+fn divider_style(theme: Theme) -> Style {
+    match theme {
+        Theme::Terminal | Theme::Dark | Theme::Enhanced => Style::new().fg(Color::Rgb(78, 78, 78)),
         Theme::Light => Style::new().fg(Color::Rgb(196, 200, 205)),
-        Theme::Terminal | Theme::Mono | Theme::Ascii => Style::new().dim(),
-    };
-    rule(Borders::LEFT, theme).border_style(style)
+        Theme::Mono | Theme::Ascii => Style::new().dim(),
+    }
+}
+
+fn pane_divider(border: Borders, theme: Theme) -> Block<'static> {
+    rule(border, theme).border_style(divider_style(theme))
 }
 
 fn rule(borders: Borders, theme: Theme) -> Block<'static> {
@@ -541,7 +544,7 @@ fn inbox(
             }
         };
         hits.add(edge, Target::Divider(area, vertical));
-        let block = rule(border, controls.prefs.theme).padding(Padding::horizontal(1));
+        let block = pane_divider(border, controls.prefs.theme).padding(Padding::horizontal(1));
         let inner = block.inner(preview);
         hits.add(inner, Target::Preview);
         let c = &app.changes[index];
@@ -929,7 +932,7 @@ fn review(
         };
         let [tree, divider, code] =
             Layout::horizontal([Length(width), Length(1), Fill(1)]).areas(area);
-        frame.render_widget(diff_divider(c.prefs.theme), divider);
+        frame.render_widget(pane_divider(Borders::LEFT, c.prefs.theme), divider);
         hits.add(divider, Target::Divider(area, false));
         (tree, code)
     } else if view.focus == Pane::Files {
@@ -1066,7 +1069,7 @@ fn review(
     if view.split {
         let [before, divider, after] =
             Layout::horizontal([Fill(1), Length(1), Fill(1)]).areas(code);
-        frame.render_widget(diff_divider(c.prefs.theme), divider);
+        frame.render_widget(pane_divider(Borders::LEFT, c.prefs.theme), divider);
         columns = vec![(before, Before), (after, After)];
     }
     let mut labels = view.options.labels();
@@ -1512,7 +1515,7 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
         input_line(frame, search, "Search: ", &dialog.query);
     }
     for rect in [separator, divider] {
-        frame.render_widget(rule(Borders::TOP, theme).dim(), rect);
+        frame.render_widget(pane_divider(Borders::TOP, theme), rect);
     }
     let keys_width = match inner.width {
         0..24 => 0,
@@ -2105,13 +2108,16 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         let inner = block.inner(body);
         frame.render_widget(block, body);
         let bar = if theme == Theme::Ascii { "-" } else { "─" };
-        let text = controls.board_text(&bar.repeat(inner.width.into()));
+        let separator = bar.repeat(inner.width.into());
+        let text = controls.board_text(&separator);
         let mut fenced = false;
         let paragraph = Paragraph::new(
             description_lines(&text)
                 .map(|line| {
                     let raw = line.to_string();
-                    if raw.starts_with("```") {
+                    if raw == separator && !fenced {
+                        line.style(divider_style(theme))
+                    } else if raw.starts_with("```") {
                         fenced = !fenced;
                         line.dim()
                     } else if fenced {
@@ -3268,6 +3274,28 @@ mod tests {
     }
 
     #[test]
+    fn inbox_preview_divider_uses_the_same_gray_in_both_layouts() {
+        let app = App::load(&Demo);
+        let mut c = Controls::default();
+        for width in [90, 120] {
+            let mut term = Terminal::new(TestBackend::new(width, 36)).unwrap();
+            for theme in [Theme::Terminal, Theme::Dark] {
+                c.prefs.theme = theme;
+                term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                    .unwrap();
+                let buf = term.backend().buffer();
+                let symbol = if width < 96 { "─" } else { "│" };
+                let divider = buf
+                    .content
+                    .iter()
+                    .find(|cell| cell.symbol() == symbol)
+                    .unwrap();
+                assert_eq!(divider.fg, Color::Rgb(78, 78, 78));
+            }
+        }
+    }
+
+    #[test]
     fn boundary_clearance() {
         let mut app = App::load(&Demo);
         app.changes[0].title = "X".repeat(150);
@@ -3734,7 +3762,7 @@ mod tests {
                 let cell = &buf[(x, 4)];
                 assert_eq!(cell.symbol(), if theme == Theme::Ascii { "|" } else { "│" });
                 match theme {
-                    Theme::Dark => assert_eq!(cell.fg, Color::Rgb(78, 78, 78)),
+                    Theme::Dark | Theme::Terminal => assert_eq!(cell.fg, Color::Rgb(78, 78, 78)),
                     Theme::Light => assert_eq!(cell.fg, Color::Rgb(196, 200, 205)),
                     _ => assert!(cell.modifier.contains(Modifier::DIM)),
                 }

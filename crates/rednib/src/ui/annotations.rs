@@ -425,11 +425,13 @@ fn conversation(
                 ("├", "─", "┤")
             };
             frame.render_widget(
-                format!(
-                    "{left}{}{right}",
-                    bar.repeat(usize::from(divider.width - 2))
-                )
-                .fg(color),
+                Span::styled(
+                    format!(
+                        "{left}{}{right}",
+                        bar.repeat(usize::from(divider.width - 2))
+                    ),
+                    divider_style(theme),
+                ),
                 divider,
             );
             clipped(
