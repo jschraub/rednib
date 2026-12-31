@@ -276,6 +276,16 @@ impl Github {
             }
         }
         result.pulls = unique.into_values().collect();
+        if result.pulls.iter().any(|p| !p.team_ids.is_empty()) {
+            match self.pages::<Team>("/user/teams") {
+                Ok(teams) => {
+                    for p in &mut result.pulls {
+                        p.team = teams.iter().any(|t| p.team_ids.contains(&t.id));
+                    }
+                }
+                Err(e) => result.failures.push(("Team membership".into(), e)),
+            }
+        }
         result
     }
     pub fn pulls(&self, repo: &str) -> Result<Vec<Pull>, Failure> {
@@ -323,7 +333,13 @@ struct Label {
     name: String,
 }
 #[derive(Deserialize)]
+struct Team {
+    id: u64,
+}
+#[derive(Deserialize)]
 struct Remote {
+    #[serde(default)]
+    requested_teams: Vec<Team>,
     id: u64,
     number: u64,
     title: String,
@@ -343,7 +359,7 @@ impl Remote {
         let repo = self.base.repo.ok_or(Failure::Invalid)?;
         let me = |u: &Person| u.login.eq_ignore_ascii_case(login);
         Ok(Pull {
-            outside: false,
+            team_ids: self.requested_teams.into_iter().map(|t| t.id).collect(),
             id: self.id,
             number: self.number,
             repo: repo.full_name,
@@ -361,6 +377,7 @@ impl Remote {
             labels: self.labels.into_iter().map(|l| l.name).collect(),
             direct: self.requested_reviewers.iter().any(me),
             assigned: self.assignees.iter().any(me),
+            ..Default::default()
         })
     }
 }

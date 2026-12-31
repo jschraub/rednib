@@ -9,5 +9,6 @@ publish.workspace = true
 proptest = "1"
 
 [dependencies]
+schemars="1"
 serde={version="1",features=["derive"]}
 time={version="0.3",features=["parsing"]}
