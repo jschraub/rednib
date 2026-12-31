@@ -1,0 +1,161 @@
+use crate::{
+    annotation::{Item, Location},
+    comparison::Comparison,
+    source::Side,
+};
+use serde::{Deserialize, Serialize};
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Inline {
+    pub path: String,
+    pub left: bool,
+    pub first: usize,
+    pub last: usize,
+    pub body: String,
+    pub source: String,
+}
+impl Inline {
+    pub fn map(diff: &Comparison, item: &Item, fallback: bool) -> Result<Self, &'static str> {
+        let a = item.location();
+        if !item.can_replace() || a.first > a.last {
+            return Err("Relocate or convert to a general comment");
+        }
+        let before = a.side == Side::Before;
+        let rev = if before {
+            &diff.pins.base
+        } else {
+            &diff.pins.head
+        };
+        if a.revision.as_deref() != Some(rev.id()) {
+            return Err("Stale revision / relocate");
+        }
+        let mut paths = diff.files.iter().filter(|p| {
+            if before {
+                p.previous_filename.as_ref().unwrap_or(&p.filename) == &a.path
+            } else {
+                p.filename == a.path
+            }
+        });
+        let p = paths.next().ok_or("Path absent from hosted diff")?;
+        if paths.next().is_some() || p.patch.is_none() {
+            return Err("Ambiguous or omitted patch");
+        }
+        let file = p.diff();
+        let rows: Vec<_> = file
+            .lines
+            .iter()
+            .filter(|r| {
+                r.number(a.side)
+                    .is_some_and(|n| (a.first..=a.last).contains(&n))
+            })
+            .collect();
+        let first = rows.first().ok_or("Range absent from hosted diff")?;
+        let left = first.after.is_none();
+        let side = if left { Side::Before } else { Side::After };
+        let start = first.number(side).unwrap();
+        if rows.len() != a.last - a.first + 1
+            || rows.iter().enumerate().any(|(i, r)| {
+                r.hunk != first.hunk
+                    || r.after.is_none() != left
+                    || r.number(side) != Some(start + i)
+                    || r.number(a.side) != Some(a.first + i)
+            })
+            || rows
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+                != a.source
+        {
+            return Err("Changed source, mixed sides or gap / relocate or exclude");
+        }
+        let body = match item.replacement {
+            None => item.text.clone(),
+            Some(false) => return Err("Replacement not approved"),
+            Some(true) => {
+                if !fallback && (left || item.text.contains("```")) {
+                    return Err("Native suggestion unavailable / choose :fallback N");
+                }
+                fenced(&item.text, if fallback { "" } else { "suggestion" })
+            }
+        };
+        Ok(Self {
+            path: p.filename.clone(),
+            left,
+            first: start,
+            last: start + rows.len() - 1,
+            source: a.source.clone(),
+            body,
+        })
+    }
+}
+pub fn fenced(text: &str, language: &str) -> String {
+    let mut fence = "```".to_owned();
+    while text.contains(&fence) {
+        fence.push('`')
+    }
+    format!("{fence}{language}\n{text}\n{fence}")
+}
+pub fn general(a: &Location, body: &str) -> String {
+    if a.path.is_empty() {
+        body.into()
+    } else {
+        format!(
+            "{} {:?} {}-{} @ {}\n\n{body}",
+            a.path,
+            a.side,
+            a.first,
+            a.last,
+            a.revision.as_deref().unwrap_or("unknown")
+        )
+    }
+}
+#[test]
+fn renamed_context_maps_to_right_and_deletions_stay_left() {
+    use crate::{annotation::Destination, comparison::*};
+    let rev: Commit = "a".repeat(40).try_into().unwrap();
+    let d = Comparison {
+        pins: Pins {
+            base: rev.clone(),
+            head: rev.clone(),
+            target: rev.clone(),
+        },
+        truncated: true,
+        files: vec![Patch {
+            filename: "new".into(),
+            previous_filename: Some("old".into()),
+            status: "renamed".into(),
+            additions: None,
+            deletions: None,
+            patch: Some("@@ -2,3 +8,3 @@\n-gone\n+added\n keep\n end".into()),
+        }],
+    };
+    let mut item = Item {
+        link: None,
+        placement: None,
+        replacement: Some(true),
+        text: "new".into(),
+        destination: Destination::Comment,
+        copied_from: None,
+        original: Location {
+            path: "old".into(),
+            side: Side::Before,
+            first: 3,
+            last: 4,
+            revision: Some(rev.id().into()),
+            source: "keep\nend".into(),
+        },
+    };
+    let row = Inline::map(&d, &item, false).unwrap();
+    assert_eq!(
+        (row.path.as_str(), row.first, row.last, row.left),
+        ("new", 9, 10, false)
+    );
+    item.original.first = 2;
+    assert!(Inline::map(&d, &item, false).is_err());
+    item.original.last = 2;
+    item.original.source = "gone".into();
+    assert!(Inline::map(&d, &item, false).is_err());
+    assert!(Inline::map(&d, &item, true).unwrap().left);
+    item.original.source = "stale".into();
+    assert!(Inline::map(&d, &item, true).is_err());
+}

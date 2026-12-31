@@ -255,4 +255,5 @@ pub mod queue;
 pub mod view;
 
 pub mod discussion;
+pub mod publication;
 pub mod search;
