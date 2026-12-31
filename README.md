@@ -8,6 +8,8 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
+Set `[workspace.priority]` with `metadata = true` to fetch file counts, commit status and review summaries for monitored pulls. This costs extra API requests. Unknown metadata stays unknown. `bots` accepts `group`, `normal`, `last`, `exclude`. `ci` accepts `show`, `last`, `passing`. `bands` supplies five ascending thresholds. `exclude` replaces ignored path prefixes and filenames.
+
 Monitored inboxes default to direct requests (including drafts), ready team requests and active reviews. Explicit repository browsing shows all open pulls. Set `[workspace.discovery]` or `[workspace.overrides."org/api".discovery]` with `modes = { direct = "both", team = "ready", all = "draft" }`. Other modes: `assigned`, `active`, `participated`, `owner`, `authored`. Missing metadata cannot satisfy a filter. Code-owner and active session signals require later integrations.
 
 Combine `repositories = ["org/api"]`, `organizations = ["org"]`, `exclude = ["org/archive"]` and `account_requests = true` inside a workspace. Direct requests outside the monitored set are marked. Add a repository to `repositories` to enroll it. An incomplete refresh keeps the last complete snapshot on disk.

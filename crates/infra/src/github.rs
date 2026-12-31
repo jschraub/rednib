@@ -276,6 +276,73 @@ impl Github {
             }
         }
         result.pulls = unique.into_values().collect();
+        for p in &mut result.pulls {
+            let rules = w.rules(&p.repo);
+            if w.priority.metadata || rules.path.is_some() || rules.max_lines.is_some() {
+                #[derive(Deserialize)]
+                struct File {
+                    filename: String,
+                    changes: u64,
+                }
+                if let Ok(files) =
+                    self.pages::<File>(&format!("/repos/{}/pulls/{}/files", p.repo, p.number))
+                    && files.len() < 3000
+                {
+                    w.priority.count(
+                        p,
+                        files.into_iter().map(|f| (f.filename, f.changes)).collect(),
+                    );
+                }
+            }
+            if w.priority.metadata
+                || rules.ci.is_some()
+                || w.priority.ci != rednib_core::queue::Checks::Show
+            {
+                #[derive(Deserialize)]
+                struct Status {
+                    state: String,
+                    total_count: u64,
+                }
+                if name(&p.revision)
+                    && let Ok(r) = self
+                        .transport
+                        .get(&format!("/repos/{}/commits/{}/status", p.repo, p.revision))
+                    && let Ok(status) = r.json::<Status>()
+                    && status.total_count > 0
+                {
+                    p.ci = Some(
+                        match status.state.as_str() {
+                            "success" => "passed",
+                            "pending" => "pending",
+                            _ => "failed",
+                        }
+                        .into(),
+                    );
+                }
+            }
+            if w.priority.metadata
+                || rules.status.is_some()
+                || rules
+                    .modes
+                    .contains_key(&rednib_core::inbox::Mode::Participated)
+            {
+                #[derive(Deserialize)]
+                struct Review {
+                    user: Option<Person>,
+                    state: String,
+                }
+                if let Ok(reviews) =
+                    self.pages::<Review>(&format!("/repos/{}/pulls/{}/reviews", p.repo, p.number))
+                {
+                    p.participated = reviews.iter().any(|r| {
+                        r.user
+                            .as_ref()
+                            .is_some_and(|u| u.login.eq_ignore_ascii_case(&self.account.login))
+                    });
+                    p.status = reviews.last().map(|r| r.state.to_lowercase());
+                }
+            }
+        }
         if result.pulls.iter().any(|p| !p.team_ids.is_empty()) {
             match self.pages::<Team>("/user/teams") {
                 Ok(teams) => {
