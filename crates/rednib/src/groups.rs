@@ -53,12 +53,16 @@ impl Groups {
         Some(groups)
     }
     pub fn summary(&self) -> String {
-        format!(
-            "{} drafts   {} notes   {} instructions",
-            self.rows[0].len(),
-            self.rows[1].len(),
-            self.rows[2].len()
-        )
+        self.rows
+            .iter()
+            .zip(["draft", "note", "instruction"])
+            .filter(|(row, _)| !row.is_empty())
+            .map(|(row, name)| {
+                let n = row.len();
+                format!("{n} {name}{}", if n == 1 { "" } else { "s" })
+            })
+            .collect::<Vec<_>>()
+            .join("   ")
     }
     fn selected(&self) -> (bool, usize) {
         self.rows[self.group][self.positions[self.group]]
@@ -150,6 +154,7 @@ fn wraps_by_group() {
     let mut g = Groups::default();
     g.rows[0].extend([(false, 0), (true, 0)]);
     g.rows[2].push((false, 1));
+    assert_eq!(g.summary(), "2 drafts   1 instruction");
     g.positions[0] = 1;
     g.rotate(1);
     assert_eq!(g.selected(), (false, 1));

@@ -352,6 +352,66 @@ def paste(fd, text):
     return step(fd, b"\x1b[200~" + text + b"\x1b[201~")
 
 
+def editor_navigation(binary, home):
+    with session([binary, "--demo"], home, 40) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        step(fd, b"\r")
+        step(fd, DOWN)
+        step(fd, b"c")
+        paste(fd, b"content")
+        assert b"Commands" in step(fd, b"\x10")
+        step(fd, b"\x1b")
+        title = header(headers[fd], 40)
+        assert "#418" in title and "Local" in title, title
+        def click(row, label):
+            line = header(headers[fd], 40, row)
+            assert label in line, line
+            step(fd, f"\x1b[<0;{line.index(label)+1};{row}M".encode())
+        click(36, "Preview")
+        click(34, "Return")
+        click(34, "Save")
+        step(fd, b"\r")
+        assert "1 draft " in header(headers[fd], 40, 13)
+        click(24, "Back")
+        del headers[fd]
+        os.write(fd, b"q")
+    with session([binary, "resume", "1"], home) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        before = header(data, target=3)
+        assert "13-13" in before, before
+        step(fd, b"\x1b")
+        step(fd, b"\r")
+        assert header(headers[fd], target=3) == before
+        del headers[fd]
+        os.write(fd, b"q")
+
+
+def vim_palette(binary, home):
+    config(home, '[keyboard]\npreset="vim"\n')
+    with session([binary, "--demo"], home) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        step(fd, b"\r")
+        step(fd, b"c")
+        paste(fd, b"first")
+        paste(fd, b"-second")
+        step(fd, b"\x01")
+        step(fd, b"\x10")
+        paste(fd, b"ignored")
+        step(fd, b"\x1b")
+        assert "⟦first-second⟧" in header(headers[fd], target=20)
+        step(fd, b"\x10")
+        for key in b"undo\r":
+            step(fd, bytes([key]))
+        assert "first▏" in header(headers[fd], target=20)
+        step(fd, b"\x1b")
+        paste(fd, b"ignored")
+        step(fd, b"\x13")
+        del headers[fd]
+        os.write(fd, b"q")
+    text = subprocess.check_output([binary, "export", "1"], env={"HOME": str(home)})
+    assert b"first" in text and b"ignored" not in text and b"second" not in text
+
+
 def saved_edit(binary, home):
     with session([binary, "--demo"], home) as (fd, _, _):
         step(fd, b"\r")
@@ -511,7 +571,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [saved_edit, placement, displaced, external_edit, annotations, review_navigation, disconnected]:
+    for test_case in [editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:
