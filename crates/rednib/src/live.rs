@@ -119,9 +119,7 @@ impl Source {
                 if local.followed {
                     row.title.insert_str(0, "[Follow] ");
                 }
-                if local.pinned {
-                    row.title.insert_str(0, "[Pin] ");
-                }
+                row.pinned = local.pinned;
                 if self.marks.contains(&p.id) {
                     row.title.insert_str(0, "[x] ");
                 }
@@ -1315,16 +1313,13 @@ fn repository_rows(repos: &[Repo], pins: &std::collections::BTreeSet<u64>) -> Ve
         .map(|repo| Change {
             id: repo.id,
             project: repo.full_name.clone(),
-            title: if pins.contains(&repo.id) {
-                format!("[Pin] {}", repo.full_name)
-            } else {
-                repo.full_name.clone()
-            },
+            pinned: pins.contains(&repo.id),
+            title: repo.full_name.clone(),
             status: "Enter to browse pull requests".into(),
             ..Default::default()
         })
         .collect();
-    rows.sort_by_key(|row| !pins.contains(&row.id));
+    rows.sort_by_key(|row| !row.pinned);
     rows
 }
 

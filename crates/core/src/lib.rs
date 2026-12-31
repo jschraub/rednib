@@ -14,6 +14,8 @@ pub struct Change {
     pub tree_revision: Option<comparison::Commit>,
     pub comparison: Option<comparison::Comparison>,
     pub id: u64,
+    #[serde(skip)]
+    pub pinned: bool,
     pub title: String,
     pub project: String,
     pub status: String,

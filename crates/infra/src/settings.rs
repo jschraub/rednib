@@ -36,6 +36,7 @@ pub struct Settings {
     pub writing: crate::config::Writing,
     pub mouse: Option<bool>,
     pub footer: Option<bool>,
+    pub icons: Option<bool>,
     pub theme: Option<Theme>,
     pub keyboard: Keyboard,
 }
@@ -60,6 +61,7 @@ pub enum Theme {
 pub struct Preferences {
     pub diff: rednib_core::presentation::Options,
     pub footer: bool,
+    pub icons: bool,
     pub mouse: bool,
     pub theme: Theme,
     pub inbox: u16,
@@ -72,6 +74,7 @@ impl Default for Preferences {
         Self {
             diff: Default::default(),
             footer: true,
+            icons: true,
             mouse: true,
             theme: Theme::Terminal,
             inbox: 55,
@@ -79,6 +82,12 @@ impl Default for Preferences {
             collapsed: false,
             preview_hidden: false,
         }
+    }
+}
+
+impl Preferences {
+    pub fn show_icons(&self) -> bool {
+        self.icons && self.theme != Theme::Ascii
     }
 }
 
