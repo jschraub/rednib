@@ -597,7 +597,10 @@ def inline_groups(binary, home):
             step(fd, key)
             paste(fd, text)
             step(fd, b"\x13")
-        click(7, "second")
+        assert "1 review draft" in line(5) and "2 private notes" in line(5), line(5)
+        assert "second" not in line(5) and "saved.get" in line(6)
+        click(5, "2 private notes")
+        step(fd, DOWN)
         assert "Notes 2" in line(5) and "2/2" in line(6) and "second" in line(7), line(5)
         def check_spacing():
             for y in (8, 9):
@@ -615,7 +618,7 @@ def inline_groups(binary, home):
         click(11, "Item")
         assert "second" in line(7)
         step(fd, b"\x1b")
-        assert "Prepare" in line(4) and "second" in line(7)
+        assert "Prepare" in line(4) and "2 private notes" in line(5)
         del headers[fd]
         os.write(fd, b"q")
 
@@ -718,7 +721,7 @@ def shared_review(binary, home):
         step(b,b"\x13")
         for fd in (a,b):
             while not all(any(label in header(headers[fd],target=i) for i in range(5,9))
-                          for label in ("private from first","instruction from second")):
+                          for label in ("1 private note","1 instruction")):
                 receive(fd, FRAME)
         step(a, b"R")
         receive(b, "✓".encode())
@@ -865,15 +868,15 @@ def live_findings(binary, home):
             paste(fd, b"local text")
             step(fd, b"\x13")
         step(fd, b"\r")
-        tabs = header(headers[fd], target=6)
+        tabs = header(headers[fd], target=7)
         assert "Drafts 1  Notes 1  Instructions 1  Findings 1" in tabs, tabs
         step(fd, b"\x1b[D")
-        assert "Finding 1/1" in header(headers[fd], target=7)
-        assert "Missing input case is untested" in header(headers[fd], target=8)
+        assert "Finding 1/1" in header(headers[fd], target=8)
+        assert "Missing input case is untested" in header(headers[fd], target=9)
         step(fd, b"\x1b[C")
-        assert "Review draft" in header(headers[fd], target=7)
-        step(fd, f"\x1b[<0;{tabs.index('Findings')+1};6M".encode())
-        assert "Finding 1/1" in header(headers[fd], target=7)
+        assert "Review draft" in header(headers[fd], target=8)
+        step(fd, f"\x1b[<0;{tabs.index('Findings')+1};7M".encode())
+        assert "Finding 1/1" in header(headers[fd], target=8)
         step(fd, b"\x1b")
         step(fd, b"\x1b")
         step(fd, DOWN)
@@ -905,11 +908,11 @@ def finding_arrives_while_reading_note(binary, home):
         step(fd, b"\x1b[D")
         assert "Keep reading this note" in row(8)
         step(fd, b"\x1b")
-        note, finding = row(6), row(7)
-        assert (note + finding).count("[Enter]") == 1, (note, finding)
-        assert note.index("1 private note") == finding.index("1 finding"), (note, finding)
-        assert note.index("Keep reading") == finding.index("Missing input"), (note, finding)
-        step(fd, f"\x1b[<0;{finding.index('1 finding')+1};7M".encode())
+        assert "1 private note" in row(6) and "1 finding" in row(6),row(6)
+        assert "Keep reading" not in row(6) and "update();" in row(7)
+        step(fd, DOWN)
+        assert "1 private note" in row(6) and "1 finding" in row(6) and "[Enter]" not in row(6)
+        step(fd, f"\x1b[<0;{row(6).index('1 finding')+1};6M".encode())
         assert "Finding 1/1" in row(7)
         step(fd, b"\x1b")
         del headers[fd]
@@ -995,7 +998,8 @@ def annotations(binary, home):
         assert "saved.get" in header(headers[fd], target=6), "summary hid the next source line"
         step(fd, DOWN)
         assert header(headers[fd], target=4)[25] == "●"
-        assert header(headers[fd], target=5)[25] == "▶"
+        assert "hello" in header(headers[fd],target=5) and "qwerty" not in header(headers[fd],target=5)
+        assert header(headers[fd], target=6)[25] == "▶"
         step(fd, b"\x1b[<0;26;4M")
         assert "1 review draft" in header(headers[fd], target=5)
         del headers[fd]

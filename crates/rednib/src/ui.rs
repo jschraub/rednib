@@ -1129,10 +1129,10 @@ fn review(
     } else {
         None
     };
-    let grouped_anchor = opened
-        .or(groups.as_ref())
-        .filter(|g| g.count(crate::groups::FINDINGS) > 0)
-        .and_then(|_| view.anchor(change));
+    let work = c.local.active.as_ref().map(|s| &s.work);
+    let empty = Default::default();
+    let saved = work.unwrap_or(&empty);
+    let mut hints = Vec::new();
     let findings = c
         .findings
         .visible(
@@ -1173,26 +1173,43 @@ fn review(
         for n in 0..height {
             visual.push((pair, n as u16, [None; 2]))
         }
-        for (index, f) in findings
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.path == file.path)
+        if c.local.reading
+            || c.explorer.preview.is_some()
+            || lines.height <= 2
+            || (findings.is_empty() && saved.items.is_empty() && saved.unfinished.is_empty())
         {
-            let col = usize::from(view.split && f.side == After);
-            if let Some(i) = pair[col]
-                && file.lines[i].number(f.side) == Some(f.last)
-                && !grouped_anchor
-                    .as_ref()
-                    .is_some_and(|a| a.side == f.side && a.first <= f.last && a.last >= f.first)
-            {
-                let mut summary = [None; 2];
-                summary[col] = Some(index);
-                visual.push(([None; 2], 0, summary));
+            continue;
+        }
+        let mut summary = [None; 2];
+        for side in [Before, After] {
+            let col = usize::from(view.split && side == After);
+            let Some(i) = pair[col] else { continue };
+            if file.lines[i].number(side).is_none() {
+                continue;
             }
+            if i == view.line
+                && side == selected
+                && (groups.is_some() || opened.is_some() || editing.is_some())
+            {
+                continue;
+            }
+            if let Some(anchor) = view.line_anchor(change, i, side)
+                && let Some(g) =
+                    crate::groups::Groups::ending_at(saved, anchor, &file.path, findings)
+            {
+                if summary[col].is_some() {
+                    visual.push(([None; 2], 0, summary));
+                    summary = [None; 2];
+                }
+                summary[col] = Some(hints.len());
+                hints.push((i, side, g));
+            }
+        }
+        if summary != [None; 2] {
+            visual.push(([None; 2], 0, summary));
         }
     }
     let mut first = page(cursor, lines.height);
-    let work = c.local.active.as_ref().map(|s| &s.work);
     let active_range = opened
         .and_then(|g| g.finding())
         .map(|f| f.first..=f.last)
@@ -1213,12 +1230,9 @@ fn review(
     } else if let Some(g) = opened
         && lines.height >= 5
     {
-        let empty = Default::default();
-        annotations::height(g, work.unwrap_or(&empty), pane_width)
+        annotations::height(g, saved, pane_width)
     } else {
-        groups
-            .as_ref()
-            .map_or(0, |g| g.ordered().count().min(4) as u16)
+        u16::from(groups.is_some())
     }
     .min(lines.height.saturating_sub(1));
     if reserved > 0
@@ -1238,15 +1252,7 @@ fn review(
             reserved,
         );
         if let Some(groups) = groups {
-            let empty = Default::default();
-            annotations::summaries(
-                frame,
-                slot,
-                hits,
-                &groups,
-                work.unwrap_or(&empty),
-                c.prefs.theme,
-            );
+            annotations::summaries(frame, slot, hits, &groups, saved, c.prefs.theme, None);
         } else {
             *inline = Some(slot);
         }
@@ -1275,14 +1281,17 @@ fn review(
             .enumerate()
         {
             if let Some(index) = summary[col] {
-                let finding = &findings[index];
+                let (i, source_side, g) = &hints[index];
                 let slot = Rect::new(body.x, body.y + y as u16, body.width, 1);
-                let spans = vec![
-                    Span::raw("  Finding  ").fg(Color::Magenta).bold(),
-                    Span::raw(safe(&finding.message)),
-                ];
-                frame.render_widget(Line::from(spans), slot);
-                hits.add(slot, Target::Finding(index));
+                annotations::summaries(
+                    frame,
+                    slot,
+                    hits,
+                    g,
+                    saved,
+                    c.prefs.theme,
+                    Some((*i, *source_side)),
+                );
                 continue;
             }
             let Some(i) = pair[col] else { continue };
@@ -1338,11 +1347,24 @@ fn review(
                 && !highlighted
                 && !rect.is_empty()
                 && c.explorer.preview.is_none()
-                && let Some(work) = work
+                && !c.local.reading
             {
                 let marker = |preferred| {
                     let anchor = view.line_anchor(change, i, preferred)?;
-                    Some((anchor.side, annotations::marker(work, &anchor)?))
+                    let local = annotations::marker(saved, &anchor);
+                    let finding = findings.iter().any(|f| {
+                        f.path == file.path
+                            && f.side == anchor.side
+                            && f.first <= anchor.last
+                            && f.last >= anchor.first
+                    });
+                    let color = match (local, finding) {
+                        (Some(_), true) => ACCENT,
+                        (None, true) => Color::Magenta,
+                        (Some(color), false) => color,
+                        _ => return None,
+                    };
+                    Some((anchor.side, color))
                 };
                 let mut mark = marker(side);
                 if mark.is_none()
@@ -3231,6 +3253,49 @@ mod tests {
         assert!(!screen(&app, 70, 30).contains("verified_bytes"));
         app.changes.clear();
         assert!(screen(&app, 70, 30).contains("No proposed changes"));
+    }
+    #[test]
+    fn inline_hint_italicizes_only_the_single_item_preview() {
+        use rednib_core::{
+            annotation::{Destination, Item, Location},
+            session::{Session, Work},
+        };
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let change = &app.changes[0];
+        let item = Item {
+            original: Location::capture(change, app.state.review.as_ref().unwrap(), "").unwrap(),
+            destination: Destination::Note,
+            text: "\n  Verify fallback\nsecond line".into(),
+            copied_from: None,
+            link: None,
+            replacement: None,
+            placement: None,
+        };
+        let mut c = Controls::default();
+        c.local.active = Some(Session {
+            id: 1,
+            version: 1,
+            source: change.clone(),
+            work: Work {
+                items: vec![item],
+                ..Default::default()
+            },
+        });
+        let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        for line in [0, 1] {
+            app.state.review.as_mut().unwrap().line = line;
+            term.draw(|frame| draw(frame, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let buf = term.backend().buffer();
+            let row = (0..120).map(|x| buf[(x, 4)].symbol()).collect::<String>();
+            let start = row[..row.find("Verify fallback").unwrap()].chars().count() as u16;
+            assert!(row.contains("1 private note") && !row.contains("second line"));
+            assert_eq!(row.contains("[Enter]"), line == 0);
+            assert!(buf[(start, 4)].modifier.contains(Modifier::ITALIC));
+            assert!(!buf[(start - 3, 4)].modifier.contains(Modifier::ITALIC));
+            assert!(!buf[(start, 5)].modifier.contains(Modifier::ITALIC));
+        }
     }
     #[test]
     fn reopening_saved_ranges_highlights_only_the_active_annotation() {

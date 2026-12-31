@@ -118,7 +118,7 @@ Open a comparison and press `c` on a line or range. The editor opens just below 
 
 Diff gutters show `+` and `-` by default. Use **Ctrl+P → Hide diff signs** to rely on red and green line numbers in both layouts. RedNib remembers the choice. Monochrome and ASCII modes always show the signs.
 
-A gutter dot (`*` with icons off) marks lines with saved or unfinished annotations. Red indicates a review draft, amber a private note, blue an instruction and the accent color a mix. Select the line to read the summary.
+A gutter dot (`*` with icons off) marks annotated lines. Red indicates a review draft, amber a private note, blue an instruction, magenta a finding and the accent color a mix. A single item shows its first nonblank line in italics beneath the code. Multiple items share one row of counts by type. Click a count to open that tab.
 
 Ctrl+P searches the actions available in the editor or annotation groups. Esc dismisses the palette without changing your text. `:edit N` resumes any unfinished edit of that item. Save or cancel it before converting or relocating the item.
 

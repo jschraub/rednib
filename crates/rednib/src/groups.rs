@@ -14,7 +14,7 @@ pub struct Groups {
 }
 impl Groups {
     pub fn refresh(&self, old: &Work, new: &Work, c: &Change, v: &Review) -> Option<Self> {
-        let mut next = Self::build(new, c, v, self.all, self.findings.clone())?;
+        let mut next = Self::build(new, v.anchor(c), self.all, false, self.findings.clone())?;
         next.positions[FINDINGS] = self.positions[FINDINGS];
         if self.group == FINDINGS {
             next.group = FINDINGS;
@@ -49,10 +49,28 @@ impl Groups {
         }
     }
     pub fn collect(w: &Work, c: &Change, v: &Review, all: bool) -> Option<Self> {
-        Self::build(w, c, v, all, vec![])
+        Self::build(w, v.anchor(c), all, false, vec![])
     }
-    fn build(w: &Work, c: &Change, v: &Review, all: bool, findings: Vec<Finding>) -> Option<Self> {
-        let a = v.anchor(c);
+    pub fn ending_at(
+        w: &Work,
+        a: rednib_core::source::Anchor<'_>,
+        path: &str,
+        findings: &[Finding],
+    ) -> Option<Self> {
+        let matches = findings
+            .iter()
+            .filter(|f| f.path == path && f.side == a.side && f.last == a.last)
+            .cloned()
+            .collect();
+        Self::build(w, Some(a), false, true, matches)
+    }
+    fn build(
+        w: &Work,
+        a: Option<rednib_core::source::Anchor<'_>>,
+        all: bool,
+        end_only: bool,
+        findings: Vec<Finding>,
+    ) -> Option<Self> {
         let mut groups = Self {
             all,
             findings,
@@ -75,6 +93,13 @@ impl Groups {
                 Some(_) if !all => continue,
                 _ => &item.original,
             };
+            if end_only
+                && !a
+                    .as_ref()
+                    .is_some_and(|a| item.covers(a) && loc.last == a.last)
+            {
+                continue;
+            }
             if !all
                 && !loc.path.is_empty()
                 && !a
@@ -93,11 +118,6 @@ impl Groups {
     }
     pub fn finding_at(&self, pos: usize) -> &Finding {
         &self.findings[pos]
-    }
-    pub fn select_finding(&mut self, f: &Finding) {
-        if let Some(index) = self.findings.iter().position(|item| item == f) {
-            self.select(FINDINGS, Some(index));
-        }
     }
     pub fn active(&self) -> (usize, usize) {
         (self.group, self.positions[self.group])
@@ -259,8 +279,8 @@ impl Controls {
         let empty = Work::default();
         Groups::build(
             self.local.active.as_ref().map_or(&empty, |s| &s.work),
-            c,
-            v,
+            v.anchor(c),
+            false,
             false,
             findings,
         )
