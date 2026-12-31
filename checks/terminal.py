@@ -38,14 +38,15 @@ def step(master, keys):
 @contextmanager
 def session(command, home, width=120, mono=False, failure=False):
     master, slave = pty.openpty()
-    before = termios.tcgetattr(slave)
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, width, 0, 0))
+    before = termios.tcgetattr(slave)
     env = {"HOME": str(home), "TERM": "xterm-256color", "PATH": str(home)}
     if mono:
         env["NO_COLOR"] = "1"
     try:
         with subprocess.Popen(
-            command, stdin=slave, stdout=slave, stderr=slave, cwd=home, env=env
+            command, stdin=slave, stdout=slave, stderr=slave, cwd=home, env=env,
+            start_new_session=True
         ) as process:
             try:
                 data = receive(master, b"\x1b[?1049l" if failure else FRAME)
@@ -61,7 +62,8 @@ def session(command, home, width=120, mono=False, failure=False):
                 assert select.select([slave], [], [], 2)[0], "input not restored"
                 assert os.read(slave, 128) == b"shell-ready\n"
                 assert b"\x1b[?1006l" in data and b"\x1b[?25h" in data
-                assert termios.tcgetattr(slave) == before
+                after = termios.tcgetattr(slave)
+                assert after == before, [(i, a, b) for i, (a, b) in enumerate(zip(before, after)) if a != b]
             finally:
                 if process.poll() is None:
                     process.kill()

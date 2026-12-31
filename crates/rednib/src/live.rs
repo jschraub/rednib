@@ -23,6 +23,8 @@ enum Page {
 }
 #[derive(Clone)]
 struct Source {
+    hidden: bool,
+    marks: std::collections::BTreeSet<u64>,
     config: rednib_infra::config::Workspace,
     credential: rednib_infra::config::Credential,
     workspace: String,
@@ -45,14 +47,26 @@ impl Source {
                     return None;
                 }
                 let mut row = p.row(time);
+                let local = decisions.get(&p.id).cloned().unwrap_or_default();
+                if self.hidden != local.hidden.is_some() {
+                    return None;
+                }
+                if let Some(trigger) = &local.hidden {
+                    row.description = format!("Hidden until {trigger:?} / {}", row.description);
+                }
+                if local.followed {
+                    row.title.insert_str(0, "[Follow] ");
+                }
+                if self.marks.contains(&p.id) {
+                    row.title.insert_str(0, "[x] ");
+                }
                 if self.repo.as_deref() == Some("monitored") {
                     let reasons = self.config.rules(&p.repo).reasons(p, &self.login);
-                    if reasons.is_empty() {
+                    if reasons.is_empty() && !local.followed {
                         return None;
                     }
                     row.description = format!("{} / {}", reasons.join(", "), row.description);
                 }
-                let local = decisions.get(&p.id).cloned().unwrap_or_default();
                 let (rank, reason) = local.priority(p, &self.config.priority)?;
                 let seen = if local.seen.as_ref() == Some(&p.revision) && local.updated == p.updated
                 {
@@ -153,6 +167,8 @@ impl Live {
             || !config.organizations.is_empty()
             || config.account_requests;
         let source = Source {
+            hidden: false,
+            marks: Default::default(),
             config,
             credential: c
                 .resolved
@@ -216,6 +232,54 @@ impl Live {
             let _ = tx.send(source.read());
         });
     }
+    fn render(&mut self, app: &mut App) {
+        app.changes = self.source.rows(&self.pulls, &self.decisions);
+        self.source
+            .marks
+            .retain(|id| app.changes.iter().any(|r| r.id == *id));
+        if app.state.index(&app.changes).is_none() {
+            app.state.selected = app.changes.first().map(|c| c.id);
+        }
+    }
+    pub fn action(&mut self, action: &str, app: &mut App, c: &mut Controls) {
+        if app.state.review.is_some() || self.source.repo.is_none() {
+            c.notice = "Return to the inbox first".into();
+            return;
+        }
+        c.notice.clear();
+        if action == "hidden" {
+            self.source.hidden = !self.source.hidden;
+            self.source.marks.clear();
+        } else if let Some(id) = app.state.selected {
+            if action == "mark" {
+                if !self.source.marks.insert(id) {
+                    self.source.marks.remove(&id);
+                }
+            } else {
+                let mut next = self.decisions.clone();
+                let time = now();
+                for p in &self.pulls {
+                    let selected = if self.source.marks.is_empty() {
+                        p.id == id
+                    } else {
+                        self.source.marks.contains(&p.id)
+                    };
+                    if selected && let Err(e) = next.entry(p.id).or_default().apply(action, p, time)
+                    {
+                        c.notice = e.into();
+                        return;
+                    }
+                }
+                if self.cache.save("queue", &next).is_err() {
+                    c.notice = "Cannot save queue".into();
+                    return;
+                }
+                self.decisions = next;
+                self.source.marks.clear();
+            }
+        }
+        self.render(app);
+    }
     pub fn after_input(&mut self, app: &mut App, c: &mut Controls) {
         if app.state.review.is_none() {
             if self.opened.take().is_some() {
@@ -250,8 +314,24 @@ impl Live {
         }
     }
     pub fn poll(&mut self, app: &mut App, c: &mut Controls) -> bool {
-        if app.state.review.is_some() || c.dialog.is_some() {
+        if app.state.review.is_some() || c.dialog.is_some() || c.prompt.is_some() || c.inspect {
             return false;
+        }
+        let time = now();
+        let mut woke = false;
+        for p in &self.pulls {
+            if let Some(d) = self.decisions.get_mut(&p.id)
+                && d.hidden.is_some()
+            {
+                woke |= d.wake(p, time);
+            }
+        }
+        if woke {
+            if self.cache.save("queue", &self.decisions).is_err() {
+                c.notice = "Cannot save wake state".into();
+            }
+            self.render(app);
+            return true;
         }
         let Some(rx) = &self.pending else {
             return false;
@@ -306,7 +386,7 @@ impl Live {
                 }
                 self.source.uid = Some(uid);
                 self.pulls = pulls;
-                app.changes = self.source.rows(&self.pulls, &self.decisions);
+                self.render(app);
             }
             Err(e) => {
                 c.workspace = format!(

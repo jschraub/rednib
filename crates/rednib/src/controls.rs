@@ -12,6 +12,7 @@ pub enum Command {
     Help,
     Reload,
     Inspect,
+    Queue,
     Mouse,
     Footer,
     Zoom,
@@ -66,6 +67,12 @@ pub fn bindings() -> Vec<Binding> {
         (Palette, "Commands", "palette search", "Ctrl+P"),
         (Help, "Help", "shortcuts bindings", "?"),
         (Reload, "Reload", "settings bindings", "F5"),
+        (
+            Queue,
+            "Inbox action",
+            "pin snooze dismiss follow mark seen search filter",
+            ":",
+        ),
         (
             Inspect,
             "Configuration",
@@ -131,6 +138,8 @@ fn fuzzy(query: &str, text: &str) -> bool {
 }
 
 pub struct Controls {
+    pub prompt: Option<String>,
+    pub submitted: Option<String>,
     pub config: Option<std::path::PathBuf>,
     pub selected: Option<String>,
     pub repository: Option<String>,
@@ -152,6 +161,8 @@ impl Default for Controls {
         Self {
             map: Keymap::resolve(&settings::Keyboard::default()).unwrap(),
             workspace: "Synthetic workspace".into(),
+            prompt: None,
+            submitted: None,
             config: None,
             selected: None,
             repository: None,
@@ -225,6 +236,7 @@ impl Controls {
             .collect();
         matches.sort_by_key(|b| {
             (
+                !b.label.eq_ignore_ascii_case(&dialog.query),
                 b.disabled(app).is_some(),
                 !b.label
                     .to_lowercase()
@@ -242,6 +254,7 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
+            Command::Queue => self.prompt = Some(String::new()),
             Command::Mouse => self.prefs.mouse = !self.prefs.mouse,
             Command::Footer => self.prefs.footer = !self.prefs.footer,
             Command::Zoom => self.zoom = !self.zoom,
@@ -292,6 +305,20 @@ impl Controls {
     }
 
     pub fn key(&mut self, app: &mut App, key: KeyEvent) -> ControlFlow<()> {
+        if let Some(query) = &mut self.prompt {
+            match key.code {
+                KeyCode::Esc => self.prompt = None,
+                KeyCode::Enter => self.submitted = self.prompt.take(),
+                KeyCode::Backspace => {
+                    query.pop();
+                }
+                KeyCode::Char(ch) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => {
+                    query.push(ch)
+                }
+                _ => (),
+            }
+            return ControlFlow::Continue(());
+        }
         if self.inspect {
             if key.code == KeyCode::Esc {
                 self.inspect = false;

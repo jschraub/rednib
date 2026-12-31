@@ -388,6 +388,12 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) 
         }
         frame.render_widget(Paragraph::new(text), footer);
     }
+    if let Some(input) = &controls.prompt {
+        hits.clear();
+        let area = frame.area().centered(Max(76), Max(6));
+        frame.render_widget(ratatui::widgets::Clear, area);
+        frame.render_widget(Paragraph::new(format!(": {}\nmark | pin | unpin | seen | follow | unfollow | hidden | restore\nsnooze MINUTES | commit | ready | passing | request | update | dismiss",safe(input))).wrap(Wrap{trim:false}).block(rule(Borders::ALL,theme).title(" Local inbox [Enter] Apply [Esc] Cancel ")),area);
+    }
     if controls.inspect {
         hits.clear();
         let area = frame.area().centered(Max(90), Max(16));
