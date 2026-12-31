@@ -75,7 +75,7 @@ pub(super) fn summaries(
         };
         let mut spans = vec![Span::raw("  ")];
         if i == 0 {
-            spans.push(Span::raw("[Enter] ").bold());
+            spans.push(Span::raw("[Enter] ").bold().fg(ACCENT));
         } else {
             spans.push(Span::raw("        "));
         }
@@ -227,7 +227,7 @@ pub(super) fn panel(
                 continue;
             }
             let rect = Rect::new(x, area.bottom() - 1, text.len() as u16, 1).intersection(area);
-            frame.render_widget(text, rect);
+            frame.render_widget(hotkeys(text), rect);
             hits.add(rect, Target::Shortcut(Command::Modal(KeyEvent::from(key))));
             x += rect.width;
         }
@@ -265,7 +265,7 @@ fn conversation(
         };
         let width = hint.len() as u16;
         frame.render_widget(
-            hint.fg(Color::Reset),
+            hint.fg(ACCENT),
             Rect::new(body.right() - width, body.bottom(), width, 1),
         );
     }
