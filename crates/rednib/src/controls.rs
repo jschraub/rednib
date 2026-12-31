@@ -12,6 +12,7 @@ pub enum Command {
     Explore(&'static str),
     Details,
     Setup,
+    Context,
     LeftPane,
     Find,
     FindChange,
@@ -99,7 +100,7 @@ impl Binding {
                 "context" | "function" | "expand all" | "reveal all" | "wrap" | "inspect" | "link"
                 | "reading" | "full before" | "full after",
             ) => "Diff",
-            Explore(_) | Details | Setup => "Review",
+            Explore(_) | Details | Setup | Context => "Review",
             Startup | Review(Action::Quit) | Palette | Help | Reload | Inspect | Queue | Mouse => {
                 "General"
             }
@@ -122,6 +123,7 @@ impl Binding {
             Fold => "Hide or reveal the current hunk.",
             LeftPane => "Move focus to the pane on the left.",
             Details => "Inspect the change description, revisions and diff coverage.",
+            Context => "Inspect and select material for one Managed investigation.",
             Setup => "Preview criteria and edit the private brief without starting an agent.",
             Review(Action::Open) => "Open the selected item.",
             Review(Action::TogglePreview) => "Show or hide details for the selected pull request.",
@@ -246,8 +248,10 @@ impl Binding {
             Command::Explore(_) if pane.is_none() || app.showing_details() => {
                 Some("Open a diff first")
             }
-            Command::Details | Command::Setup if pane.is_none() => Some("Open a change first"),
-            Command::Setup
+            Command::Details | Command::Setup | Command::Context if pane.is_none() => {
+                Some("Open a change first")
+            }
+            Command::Setup | Command::Context
                 if controls.explorer.preview.is_some()
                     || app
                         .state
@@ -534,6 +538,12 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
             "agent profile criteria depth focus scope reporting private brief",
             "",
         ),
+        (
+            Context,
+            "Review context",
+            "managed agent authorize exclusions guidance attachments",
+            "",
+        ),
         (LeftPane, "Previous pane", "before files", "Left"),
         (Review(Left), "Files", "focus left", "e Tab"),
         (Review(Right), "Code", "focus right diff", "Right"),
@@ -663,6 +673,7 @@ pub struct Controls {
     pub startup_choice: Option<usize>,
     pub monitored: bool,
     pub picker: crate::picker::Picker,
+    pub context: Option<crate::context::Panel>,
     pub setup: Option<crate::setup::Panel>,
     pub board: crate::board::Board,
     pub local: crate::local::Local,
@@ -709,6 +720,7 @@ impl Default for Controls {
             local: Default::default(),
             review_info: false,
             setup: None,
+            context: None,
             diff: Default::default(),
             preview_id: None,
             preview_offset: 0,
@@ -1067,6 +1079,7 @@ impl Controls {
             Command::Modal(_) => unreachable!(),
             Command::Explore(action) => self.submitted = Some(action.into()),
             Command::Setup => self.open_setup(app),
+            Command::Context => self.open_context(app),
             Command::Details => {
                 self.inspect = true;
                 self.review_info = true;
@@ -1231,6 +1244,10 @@ impl Controls {
                 KeyCode::Esc => self.startup_choice = None,
                 _ => (),
             }
+            return ControlFlow::Continue(());
+        }
+        if self.context.is_some() {
+            self.context_key(app, key);
             return ControlFlow::Continue(());
         }
         if self.setup.is_some() {

@@ -18,6 +18,7 @@ mod setup;
 mod ui;
 use ratatui::{Terminal, backend::CrosstermBackend};
 use rednib_app::App;
+mod context;
 mod controls;
 mod keys;
 use controls::Controls;
@@ -353,7 +354,8 @@ fn run(
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
                 controls.heartbeat();
-                if controls.board_poll() || controls.observe_review(&app) {
+                if controls.context_poll() || controls.board_poll() || controls.observe_review(&app)
+                {
                     break;
                 }
                 if !controls.overlay()
@@ -433,6 +435,18 @@ fn run(
                             controls.setup.as_mut().and_then(|s| s.editing.as_mut()) =>
                     {
                         brief.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                    }
+                    Event::Paste(text) if let Some(panel) = &mut controls.context => {
+                        if panel.detail.is_none() {
+                            panel.status = match panel.preview.attach_excerpt(&text) {
+                                Ok(()) => {
+                                    controls.configuration.row =
+                                        (panel.preview.choices.len() - 1) as u16;
+                                    "Excerpt excluded / Space to include".into()
+                                }
+                                Err(e) => e.into(),
+                            };
+                        }
                     }
                     Event::Paste(text) if let Some(dialog) = &mut controls.dialog => {
                         dialog
