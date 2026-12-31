@@ -218,7 +218,7 @@ fn review(
             ];
             lines.extend(description_lines(&change.description));
             lines.push(Line::default());
-            lines.push(Line::from("Diff unavailable in this milestone"));
+            lines.push(Line::from("Diff details"));
             let focused = !c.overlay();
             reader(
                 frame,
@@ -774,7 +774,7 @@ mod tests {
         for _ in 0..100 {
             let _ = c.invoke(&mut app, Command::Review(Down));
         }
-        assert!(render(&app, &mut c).contains("> Diff unavailable"));
+        assert!(render(&app, &mut c).contains("> Diff details"));
         let _ = c.invoke(&mut app, Command::Review(Back));
         assert!(app.state.review.is_none());
     }

@@ -64,6 +64,7 @@ impl Inbox for Demo {
         .into_iter()
         .map(
             |(id, project, title, status, description, excerpt)| Change {
+                comparison: None,
                 id,
                 title: title.into(),
                 project: project.into(),
