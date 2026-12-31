@@ -10,13 +10,8 @@ pub(super) fn destination_ink(destination: rednib_core::annotation::Destination)
     ink(Groups::index(destination))
 }
 
-pub(super) fn margin(frame: &mut Frame, area: Rect, theme: Theme, color: Color) {
-    if area.width > 0 && area.height > 2 {
-        frame.render_widget(
-            rule(Borders::LEFT, theme).fg(color),
-            Rect::new(area.x, area.y + 1, 1, area.height - 2),
-        );
-    }
+pub(super) fn border(theme: Theme, color: Color) -> Block<'static> {
+    rule(Borders::ALL, theme).border_style(Style::new().fg(color))
 }
 
 pub(super) fn height(g: &Groups, work: &Work, width: u16) -> u16 {
@@ -129,10 +124,9 @@ pub(super) fn panel(
         height: area.height - extra,
         ..area
     };
-    let block = rule(Borders::ALL, theme).padding(Padding::horizontal(1));
+    let block = border(theme, ink(group)).padding(Padding::horizontal(1));
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
-    margin(frame, panel, theme, ink(group));
     tabs(frame, panel, hits, g);
     let count = more.min(4).min(inner.height.saturating_sub(2).into()) as u16;
     let [heading, body, related] =
