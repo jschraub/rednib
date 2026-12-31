@@ -405,6 +405,7 @@ fn editing_invalidates_replacement_approval() {
             },
             text: "new".into(),
             destination: Destination::Comment,
+            link: None,
             copied_from: None,
             placement: None,
             replacement: Some(true),

@@ -89,6 +89,8 @@ impl Location {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     #[serde(default)]
+    pub link: Option<crate::discussion::Link>,
+    #[serde(default)]
     pub placement: Option<crate::reconcile::Placement>,
     #[serde(default)]
     pub replacement: Option<bool>,
