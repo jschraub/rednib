@@ -5,6 +5,7 @@ use rednib_infra::{sessions::Journal, settings};
 use std::io::{self, Error};
 #[derive(Default)]
 pub struct Local {
+    pub changed: Option<std::time::Instant>,
     pub groups: Option<crate::groups::Groups>,
     pub reading: bool,
     pub failed: bool,
@@ -18,6 +19,73 @@ pub fn journal(id: &str) -> io::Result<Journal> {
     Journal::open(&root.join(id))
 }
 impl Controls {
+    pub fn save_position(&mut self, app: &App) -> bool {
+        let Some(s) = &mut self.local.active else {
+            return true;
+        };
+        if self.local.failed {
+            return false;
+        }
+        self.local.changed = None;
+        if let Some(v) = &app.state.review
+            && let Some(i) = app.state.index(&app.changes)
+        {
+            let c = &app.changes[i];
+            if c.id != s.source.id {
+                return false;
+            }
+            if c.tree_revision.is_none() {
+                if s.work.view == *v && s.work.context.is_none() {
+                    return true;
+                }
+                s.work.view = v.clone();
+                s.work.context = None
+            } else {
+                s.work.context = Some((c.clone(), v.clone()))
+            }
+            if let Err(e) = self.local.db.as_mut().unwrap().save(s) {
+                self.notice = format!("Position unsaved: {e}");
+                return false;
+            }
+        }
+        true
+    }
+    pub fn tab(&mut self, app: &App, action: &str) -> Result<Option<i64>, String> {
+        if !self.save_position(app) {
+            return Err("Switch blocked by failed save".into());
+        }
+        let db = self.local.db.as_mut().ok_or("Start a session first")?;
+        let tabs = db.tabs().map_err(|e| e.to_string())?;
+        let s = self.local.active.as_mut().ok_or("No session")?;
+        let at = tabs
+            .iter()
+            .position(|(id, _)| *id == s.id)
+            .ok_or("Session unavailable")?;
+        match action {
+            "tab next" => Ok(Some(tabs[(at + 1) % tabs.len()].0)),
+            "tab previous" => Ok(Some(tabs[(at + tabs.len() - 1) % tabs.len()].0)),
+            "tab first" | "tab last" | "pause" => {
+                if action == "pause" {
+                    s.work.paused = true
+                } else {
+                    s.work.tab = crate::live::now() * if action == "tab first" { -1 } else { 1 }
+                }
+                db.save(s).map_err(|e| e.to_string())?;
+                self.notice = "Saved locally".into();
+                Ok(None)
+            }
+            _ => {
+                let q = action.strip_prefix("tabs").unwrap_or("").trim();
+                let matches = tabs
+                    .iter()
+                    .filter(|(_, label)| label.contains(q))
+                    .map(|(id, label)| format!("{id} {label}"))
+                    .collect::<Vec<_>>();
+                self.notice = matches.join(" / ");
+                Ok(None)
+            }
+        }
+    }
     pub fn resume(&mut self, app: &mut App, id: i64) -> io::Result<()> {
         let db = journal(
             self.storage
@@ -25,9 +93,18 @@ impl Controls {
                 .ok_or(Error::other("Select a workspace"))?,
         )?;
         let s = db.load(id)?;
-        app.changes = vec![s.source.clone()];
+        app.changes = vec![s.work.context.as_ref().map_or(&s.source, |p| &p.0).clone()];
         app.state = rednib_core::State::initial(&app.changes);
-        app.state.review = Some(s.work.view.clone());
+        app.state.review = Some(
+            s.work
+                .context
+                .as_ref()
+                .map_or(&s.work.view, |p| &p.1)
+                .clone(),
+        );
+        if s.work.context.is_some() {
+            self.explorer.origin(s.source.clone(), s.work.view.clone())
+        }
         if !s.work.unfinished.is_empty() {
             self.notice = format!("{} unfinished / :draft 1", s.work.unfinished.len())
         }
@@ -197,6 +274,7 @@ impl Controls {
             let mut db =
                 journal(self.storage.as_deref().unwrap_or("default")).map_err(|e| e.to_string())?;
             let s = db.start(&reviewer, c, v).map_err(|e| e.to_string())?;
+            self.diff = s.work.view.options;
             *c = s.source.clone();
             *v = s.work.view.clone();
             self.local = Local {
