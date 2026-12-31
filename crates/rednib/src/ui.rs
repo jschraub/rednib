@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Constraint::*, Layout, Rect},
     style::{Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Padding, Paragraph, Wrap},
 };
 use rednib_app::App;
 use rednib_core::{Action, Pane, Review};
@@ -29,10 +29,12 @@ fn row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool) {
         Style::new()
     };
     let pointer = if active { "> " } else { "  " };
-    frame.render_widget(
-        Paragraph::new(format!("{pointer}{}", safe(text))).style(style),
-        target,
-    );
+    frame.buffer_mut().set_style(target, style);
+    let content = Rect {
+        width: target.width.saturating_sub(1),
+        ..target
+    };
+    frame.render_widget(Paragraph::new(format!("{pointer}{}", safe(text))), content);
 }
 
 fn page(index: usize, height: u16) -> usize {
@@ -91,15 +93,15 @@ fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, c: &Controls
             }
         };
         hits.add(edge, Target::Divider(area, vertical));
-        let block = rule(border, c.prefs.theme);
+        let block = rule(border, c.prefs.theme).padding(Padding::horizontal(1));
         let c = &app.changes[index];
         let lines = vec![
-            Line::from(format!(" {}  #{}", safe(&c.project), c.id)).bold(),
-            Line::from(format!(" {}", safe(&c.status))).italic(),
+            Line::from(format!("{}  #{}", safe(&c.project), c.id)).bold(),
+            Line::from(safe(&c.status)).italic(),
             Line::default(),
-            Line::from(format!(" {}", safe(&c.description))),
+            Line::from(safe(&c.description)),
             Line::default(),
-            Line::from(format!(" + {}", safe(&c.excerpt))),
+            Line::from(format!("+ {}", safe(&c.excerpt))),
         ];
         frame.render_widget(
             Paragraph::new(lines)
@@ -145,6 +147,24 @@ fn review(
         return area;
     };
     let files = &change.files;
+    let Some(file) = files.get(view.open) else {
+        if files.is_empty() && !change.excerpt.is_empty() {
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "{}\n{}\n{}\n\n{}\n\nDiff unavailable in this milestone",
+                    safe(&change.title),
+                    safe(&change.status),
+                    safe(&change.excerpt),
+                    safe(&change.description)
+                ))
+                .wrap(Wrap { trim: false }),
+                area,
+            );
+        } else {
+            frame.render_widget("No changed files", area);
+        }
+        return area;
+    };
     let (tree, code) = if area.width >= 56 && !c.zoom && !c.prefs.collapsed {
         let [tree, divider, code] = Layout::horizontal([
             Length(c.prefs.files.clamp(14, area.width - 32)),
@@ -178,31 +198,13 @@ fn review(
             );
         }
     }
-    let Some(file) = files.get(view.open) else {
-        if change.files.is_empty() && !change.excerpt.is_empty() {
-            frame.render_widget(
-                Paragraph::new(format!(
-                    "{}\n{}\n{}\n\n{}\n\nDiff unavailable in this milestone",
-                    safe(&change.title),
-                    safe(&change.status),
-                    safe(&change.excerpt),
-                    safe(&change.description)
-                ))
-                .wrap(Wrap { trim: false }),
-                area,
-            );
-        } else {
-            frame.render_widget("No changed files", area);
-        }
-        return area;
-    };
     if code.is_empty() {
         return tree;
     }
     let [name, lines] = Layout::vertical([Length(1), Fill(1)]).areas(code);
-    frame.render_widget(Line::from(safe(&file.path)).bold(), name);
+    frame.render_widget(Line::from(format!("  {}", safe(&file.path))).bold(), name);
     if file.lines.is_empty() {
-        frame.render_widget("Diff unavailable", lines);
+        frame.render_widget("  Diff unavailable", lines);
     }
     let first = page(view.line, lines.height);
     hits.add(lines, Target::List(Some(Pane::Code), first));
@@ -228,8 +230,20 @@ fn review(
     }
 }
 
+fn clear_overlay(frame: &mut Frame, area: Rect) {
+    // Clear also the leading cell if the dialog starts on a wide glyph's second cell.
+    if area.x > frame.area().x && !area.is_empty() {
+        for y in area.top()..area.bottom() {
+            let cell = &mut frame.buffer_mut()[(area.x - 1, y)];
+            if Span::raw(cell.symbol()).width() > 1 {
+                cell.reset();
+            }
+        }
+    }
+    frame.render_widget(ratatui::widgets::Clear, area);
+}
+
 fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
-    use ratatui::widgets::Clear;
     let Some(dialog) = &controls.dialog else {
         return;
     };
@@ -240,7 +254,7 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
         " Commands "
     });
     let inner = block.inner(area);
-    frame.render_widget(Clear, area);
+    clear_overlay(frame, area);
     frame.render_widget(block, area);
     let [query, rows, hints] = Layout::vertical([Length(1), Fill(1), Length(1)]).areas(inner);
     frame.render_widget(format!(" / {}", safe(&dialog.query)), query);
@@ -396,13 +410,13 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) 
     if let Some(input) = &controls.prompt {
         hits.clear();
         let area = frame.area().centered(Max(76), Max(6));
-        frame.render_widget(ratatui::widgets::Clear, area);
+        clear_overlay(frame, area);
         frame.render_widget(Paragraph::new(format!(": {}\nmark | pin | unpin | seen | follow | unfollow | hidden | restore\nsnooze MINUTES | commit | ready | passing | request | update | dismiss",safe(input))).wrap(Wrap{trim:false}).block(rule(Borders::ALL,theme).title(" Local inbox [Enter] Apply [Esc] Cancel ")),area);
     }
     if controls.inspect {
         hits.clear();
         let area = frame.area().centered(Max(90), Max(16));
-        frame.render_widget(ratatui::widgets::Clear, area);
+        clear_overlay(frame, area);
         let text = controls
             .resolved
             .as_ref()
@@ -506,6 +520,62 @@ mod tests {
         let _ = c.invoke(&mut app, Command::Zoom);
         assert_eq!(app.state, original);
         assert_eq!(screen(&app, 110, 24), wide);
+    }
+
+    #[test]
+    fn metadata_has_no_files_boundary() {
+        let mut app = App::load(&Demo);
+        app.changes[0].files.clear();
+        app.changes[0].title = "A long title that crosses the old Files pane".into();
+        let _ = app.dispatch(Action::Open);
+        let text = screen(&app, 96, 18);
+        assert!(!text.contains('│'), "orphaned Files divider in metadata");
+    }
+
+    #[test]
+    fn boundary_clearance() {
+        let mut app = App::load(&Demo);
+        app.changes[0].title = "X".repeat(150);
+        app.changes[0].description = "body ".repeat(50);
+        let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        terminal
+            .draw(|f| draw(f, &app, &Controls::default(), &mut Hits::default()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        for y in 2..32 {
+            assert_eq!(buf[(66, y)].symbol(), "│");
+            assert_eq!(
+                buf[(65, y)].symbol(),
+                " ",
+                "text against left of divider at {y}"
+            );
+            assert_eq!(
+                buf[(67, y)].symbol(),
+                " ",
+                "text against right of divider at {y}"
+            );
+        }
+    }
+
+    #[test]
+    fn wide_text_cannot_cross_dialog_boundary() {
+        let mut app = App::load(&Demo);
+        app.changes[0].title = "界".repeat(80);
+        let mut c = Controls::default();
+        let _ = c.invoke(&mut app, Command::Palette);
+        for width in 96..102 {
+            let mut terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
+            terminal
+                .draw(|f| draw(f, &app, &c, &mut Hits::default()))
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let x = buf.area.centered(Max(72), Max(17)).x;
+            assert_eq!(buf[(x, 2)].symbol(), "│");
+            assert!(
+                Line::from(buf[(x - 1, 2)].symbol()).width() <= 1,
+                "wide character spans border at {x}"
+            );
+        }
     }
 
     #[test]

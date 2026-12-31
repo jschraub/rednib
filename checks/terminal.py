@@ -187,7 +187,8 @@ def cached_inbox(binary, home):
             assert (home / "calls").read_text().splitlines() == ["called", "called"]
             os.write(other, b"q")
         step(fd, DOWN)
-        assert b"Diff" in step(fd, b"\r")
+        details = step(fd, b"\r")
+        assert b"Diff" in details and "│".encode() not in details
         step(fd, b"b")
         for ch in b":pin\r":
             step(fd, bytes([ch]))
