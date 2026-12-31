@@ -5,7 +5,30 @@ use std::{
     path::Path,
     process::Command,
 };
-pub fn external(argv: &[String], text: &str) -> io::Result<String> {
+pub fn while_editing(argv: &[String], text: &str, heartbeat: impl FnMut()) -> io::Result<String> {
+    edit(argv, text, std::time::Duration::from_secs(1), heartbeat)
+}
+fn edit(
+    argv: &[String],
+    text: &str,
+    interval: std::time::Duration,
+    mut heartbeat: impl FnMut(),
+) -> io::Result<String> {
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let _ = tx.send(external(argv, text));
+        });
+        loop {
+            match rx.recv_timeout(interval) {
+                Ok(result) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => heartbeat(),
+                Err(_) => return Err(Error::other("Editor interrupted")),
+            }
+        }
+    })
+}
+fn external(argv: &[String], text: &str) -> io::Result<String> {
     let (program, args) = argv
         .split_first()
         .ok_or(Error::other("Configure an editor"))?;
@@ -48,6 +71,21 @@ fn read_regular(path: &Path) -> io::Result<String> {
 }
 #[test]
 fn editor_roundtrip() {
+    let mut ticks = 0;
+    let args = [
+        "/bin/sh",
+        "-c",
+        "sleep 0.05; echo edited > \"$1\"",
+        "editor",
+    ]
+    .map(String::from);
+    assert_eq!(
+        edit(&args, "", std::time::Duration::from_millis(5), || ticks +=
+            1)
+        .unwrap(),
+        "edited\n"
+    );
+    assert!(ticks > 0);
     let run = |script: &str| {
         external(
             &[

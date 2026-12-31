@@ -342,14 +342,89 @@ def disconnected(binary, home):
         os.write(fd, b"q")
 
 
+def command(fd, text):
+    for ch in b":" + text:
+        step(fd, bytes([ch]))
+    return step(fd, b"\r")
+
+
+def paste(fd, text):
+    return step(fd, b"\x1b[200~" + text + b"\x1b[201~")
+
+
+def saved_edit(binary, home):
+    with session([binary, "--demo"], home) as (fd, _, _):
+        step(fd, b"\r")
+        step(fd, b"c")
+        paste(fd, b"base")
+        step(fd, b"\x13")
+        command(fd, b"edit 1")
+        paste(fd, b"-older")
+        step(fd, b"\x1b")
+        os.write(fd, b"q")
+    with session([binary, "resume", "1"], home) as (fd, _, _):
+        command(fd, b"edit 1")
+        paste(fd, b"-newer")
+        step(fd, b"\x13")
+        os.write(fd, b"q")
+    with sqlite3.connect(home / ".local/state/rednib/default/reviews.sqlite") as db:
+        work = json.loads(db.execute("SELECT work FROM reviews").fetchone()[0])
+        assert work["items"][0]["text"] == "base-older-newer" and not work["unfinished"]
+
+
+def placement(binary, home):
+    with session([binary, "--demo"], home) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        for key in [b"\r", b"S", b"\x01"]:
+            step(fd, key)
+        paste(fd, b"new")
+        step(fd, b"\x13")
+        step(fd, DOWN)
+        command(fd, b"relocate 1")
+        command(fd, b"edit 1")
+        step(fd, b"\x1bOQ")
+        assert "13-13" in header(headers[fd], target=19)
+        assert "saved.get" in header(headers[fd], target=20)
+        paste(fd, b"ignored")
+        for key in [b"a", b"\x1b", b"\x13"]:
+            step(fd, key)
+        del headers[fd]
+        os.write(fd, b"q")
+    exported = subprocess.check_output([binary, "export", "1", "--excerpts"], env={"HOME": str(home)})
+    assert b"saved.get" in exported and b"ignored" not in exported and b"13-13" in exported
+
+
+def displaced(binary, home):
+    with session([binary, "--demo"], home) as (fd, proc, _):
+        step(fd, b"\r")
+        step(fd, b"c")
+        with session([binary, "resume", "1"], home) as (other, _, _):
+            command(other, b"takeover")
+            paste(fd, b"recover-on-exit")
+            step(fd, b"\x13")
+            proc.send_signal(signal.SIGHUP)
+            os.write(other, b"q")
+    rescue, = home.glob("rednib-rescue-*.txt")
+    assert rescue.stat().st_mode & 0o777 == 0o600
+    assert rescue.read_text() == "recover-on-exit"
+
+
+def external_edit(binary, home):
+    config(home, """[workspace]
+draft_editor = ["/bin/sh", "-c", 'echo external > "$1"', "editor"]
+""")
+    with session([binary, "--demo"], home) as (fd, _, _):
+        step(fd, b"\r")
+        step(fd, b"c")
+        step(fd, b"\x05")
+        step(fd, b"\x13")
+        os.write(fd, b"q")
+    assert b"external" in subprocess.check_output([binary, "export", "1"], env={"HOME": str(home)})
+
+
 def annotations(binary, home):
     def run(*args):
         return subprocess.run([binary, *args], env={"HOME": str(home)}, capture_output=True)
-
-    def command(fd, text):
-        for ch in b":" + text:
-            step(fd, bytes([ch]))
-        return step(fd, b"\r")
 
     db = home / ".local/state/rednib/default/reviews.sqlite"
     with session([binary, "--demo"], home) as (fd, _, data):
@@ -436,7 +511,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [annotations, review_navigation, disconnected]:
+    for test_case in [saved_edit, placement, displaced, external_edit, annotations, review_navigation, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:

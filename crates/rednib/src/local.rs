@@ -56,20 +56,17 @@ impl Controls {
             if c.id != s.source.id {
                 return false;
             }
-            let previous = s.work.view.clone();
-            let context = s.work.context.take();
-            if c.tree_revision.is_none() {
-                if s.work.view == *v && context.is_none() {
-                    return true;
-                }
-                s.work.view = v.clone();
-                s.work.context = None
-            } else {
-                s.work.context = Some((c.clone(), v.clone()))
+            if c.tree_revision.is_none() && s.work.view == *v && s.work.context.is_none() {
+                return true;
             }
-            if let Err(e) = self.local.db.as_mut().unwrap().save(s) {
-                s.work.view = previous;
-                s.work.context = context;
+            let mut next = s.work.clone();
+            if c.tree_revision.is_none() {
+                next.view = v.clone();
+                next.context = None
+            } else {
+                next.context = Some((c.clone(), v.clone()))
+            }
+            if let Err(e) = self.local.db.as_mut().unwrap().save_work(s, next) {
                 self.notice = format!("Position unsaved: {e}");
                 return false;
             }
@@ -285,7 +282,7 @@ impl Controls {
                 .db
                 .as_mut()
                 .unwrap()
-                .commit(&mut next, true)
+                .replace_comparison(&mut next)
                 .map_err(|e| e.to_string())?;
             *c = next.source.clone();
             *v = next.work.view.clone();
@@ -305,6 +302,9 @@ impl Controls {
                 .ok_or("Specify item number")?;
             let s = self.local.active.as_mut().ok_or("No local review")?;
             let mut next = s.clone();
+            if next.work.unfinished.iter().any(|(id, _)| *id == Some(i)) {
+                return Err("Finish or cancel the unfinished edit before moving this item".into());
+            }
             let item = next.work.items.get_mut(i).ok_or("Unknown item")?;
             item.placement = Some(match name {
                 "relocate" => Placement::At(Location::capture(c, v, "")?),
@@ -455,6 +455,20 @@ impl Controls {
                 .ok()
                 .and_then(|n| n.checked_sub(1))
                 .ok_or("Specify item number")?;
+            // Saved items are append-only. A pending edit owns its item number until
+            // explicitly saved or cancelled, even across destination changes.
+            if name != "copy"
+                && let Some(slot) = self
+                    .local
+                    .active
+                    .as_ref()
+                    .and_then(|s| s.work.unfinished.iter().position(|(id, _)| *id == Some(i)))
+            {
+                if name == "convert" {
+                    return Err(format!("Finish :draft {} before converting", slot + 1));
+                }
+                return self.local_action(c, v, &format!("draft {}", slot + 1));
+            }
             let mut item = self
                 .local
                 .active
@@ -480,15 +494,16 @@ impl Controls {
         ) {
             self.local_action(c, v, "start")?;
             let s = self.local.active.as_mut().unwrap();
-            let previous = s.work.progress.clone();
+            let mut next = s.work.clone();
             let mut view = v.clone();
-            let label = s.work.progress.mark(c, &mut view, action)?;
-            let old = std::mem::replace(&mut s.work.view, view.clone());
-            if let Err(e) = self.local.db.as_mut().unwrap().save(s) {
-                s.work.view = old;
-                s.work.progress = previous;
-                return Err(e.to_string());
-            }
+            let label = next.progress.mark(c, &mut view, action)?;
+            next.view = view.clone();
+            self.local
+                .db
+                .as_mut()
+                .unwrap()
+                .save_work(s, next)
+                .map_err(|e| e.to_string())?;
             *v = view;
             return Ok(label);
         }

@@ -98,9 +98,24 @@ pub struct Item {
     pub copied_from: Option<usize>,
 }
 impl Item {
+    pub fn location(&self) -> &Location {
+        match &self.placement {
+            Some(crate::reconcile::Placement::At(a)) => a,
+            _ => &self.original,
+        }
+    }
+    pub fn can_replace(&self) -> bool {
+        matches!(
+            self.placement,
+            None | Some(crate::reconcile::Placement::At(_))
+        ) && self.location().first > 0
+    }
     pub fn preview(&self) -> String {
+        if !self.can_replace() {
+            return "Relocate this suggestion before approval".into();
+        }
         let mut rows = vec![];
-        for line in self.original.source.split('\n') {
+        for line in self.location().source.split('\n') {
             rows.push(format!("- {line}"))
         }
         for line in self.text.split('\n') {

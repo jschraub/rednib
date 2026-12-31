@@ -16,6 +16,37 @@ pub struct Editor {
     pub cursor: usize,
 }
 impl Editor {
+    pub fn paste(&mut self, text: &str) {
+        if !self.preview && !self.normal {
+            self.insert(text)
+        }
+    }
+    fn rescue(&self) -> std::io::Result<std::path::PathBuf> {
+        use std::{
+            io::{Error, Write},
+            os::unix::fs::OpenOptionsExt,
+        };
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or(Error::other("No private rescue directory"))?;
+        let file = home.join(format!(
+            "rednib-rescue-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let mut f = std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&file)?;
+        f.write_all(self.item.text.as_bytes())?;
+        f.sync_all()?;
+        Ok(file)
+    }
     pub fn replace(&mut self, text: &str) {
         self.selection = Some(0);
         self.cursor = self.item.text.len();
@@ -94,6 +125,22 @@ impl Editor {
     }
 }
 impl Controls {
+    pub fn shutdown(&mut self, app: &rednib_app::App) -> std::io::Result<()> {
+        self.flush_editor(true);
+        if self.local.failed
+            && let Some(e) = &self.local.editor
+        {
+            let path = e.rescue().map_err(|_| {
+                std::io::Error::other("Shutdown save and private rescue both failed")
+            })?;
+            eprintln!("Unsaved text rescued to {}", path.display());
+            return Ok(());
+        }
+        if !self.save_position(app) {
+            return Err(std::io::Error::other("Could not save review position"));
+        }
+        Ok(())
+    }
     pub fn flush_editor(&mut self, force: bool) -> bool {
         let Some(e) = self.local.editor.as_mut() else {
             return false;
@@ -106,16 +153,15 @@ impl Controls {
         }
         e.dirty = None;
         let s = self.local.active.as_mut().unwrap();
-        let old = s.work.unfinished.clone();
-        let i = e.slot.unwrap_or(old.len());
+        let mut next = s.work.clone();
+        let i = e.slot.unwrap_or(next.unfinished.len());
         let value = (e.index, e.item.clone());
-        if i == old.len() {
-            s.work.unfinished.push(value)
+        if i == next.unfinished.len() {
+            next.unfinished.push(value)
         } else {
-            s.work.unfinished[i] = value
+            next.unfinished[i] = value
         }
-        if let Err(err) = self.local.db.as_mut().unwrap().save(s) {
-            s.work.unfinished = old;
+        if let Err(err) = self.local.db.as_mut().unwrap().save_work(s, next) {
             self.notice = format!("Unsaved: {err} / Ctrl+S retry / Ctrl+X rescue");
             self.local.failed = true;
         } else {
@@ -148,6 +194,7 @@ impl Controls {
                 _ => (),
             }
             if key.code == Key::Char('a')
+                && e.item.can_replace()
                 && let Some(approved) = &mut e.item.replacement
             {
                 *approved = !*approved;
@@ -203,9 +250,9 @@ impl Controls {
             Key::Char('d') if ctrl && !self.local.failed => {
                 if let Some(index) = e.slot {
                     let s = self.local.active.as_mut().unwrap();
-                    let old = s.work.unfinished.remove(index);
-                    if let Err(err) = self.local.db.as_mut().unwrap().save(s) {
-                        s.work.unfinished.insert(index, old);
+                    let mut next = s.work.clone();
+                    next.unfinished.remove(index);
+                    if let Err(err) = self.local.db.as_mut().unwrap().save_work(s, next) {
                         self.notice = format!("Cancel failed / {err}");
                         return;
                     }
@@ -220,7 +267,7 @@ impl Controls {
                 e.cursor = e.item.text.len()
             }
             Key::Char('t') if ctrl => e.insert("    "),
-            Key::Char('g') if ctrl => e.insert(&e.item.original.source.clone()),
+            Key::Char('g') if ctrl => e.insert(&e.item.location().source.clone()),
             Key::Char('f') if ctrl => e.insert("```\n\n```"),
             Key::Backspace | Key::Delete if e.selection.is_some() => e.insert(""),
             Key::Delete if e.cursor < e.item.text.len() => {
@@ -262,35 +309,16 @@ impl Controls {
                     self.local.editor = None
                 }
             }
-            Key::Char('x') if ctrl => {
-                use std::{io::Write, os::unix::fs::OpenOptionsExt};
-                let path = std::env::var_os("HOME")
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_default()
-                    .join(format!(
-                        "rednib-rescue-{}-{}.txt",
-                        std::process::id(),
-                        crate::live::now()
-                    ));
-                match std::fs::File::options()
-                    .create_new(true)
-                    .write(true)
-                    .mode(0o600)
-                    .open(&path)
-                    .and_then(|mut f| {
-                        f.write_all(e.item.text.as_bytes())?;
-                        f.sync_all()
-                    }) {
-                    Ok(()) => {
-                        self.notice = format!("Rescued to {}", path.display());
-                        if self.local.failed {
-                            self.local.editor = None;
-                            self.local.failed = false
-                        }
+            Key::Char('x') if ctrl => match e.rescue() {
+                Ok(path) => {
+                    self.notice = format!("Rescued to {}", path.display());
+                    if self.local.failed {
+                        self.local.editor = None;
+                        self.local.failed = false
                     }
-                    Err(_) => self.notice = "Rescue failed / text retained".into(),
                 }
-            }
+                Err(_) => self.notice = "Rescue failed / text retained".into(),
+            },
             Key::Tab if e.item.replacement.is_none() => {
                 e.item.destination = e.item.destination.next();
                 e.dirty = Some(std::time::Instant::now())
@@ -306,13 +334,18 @@ impl Controls {
                     next.unfinished.remove(i);
                 }
                 if let Some(i) = e.index {
+                    // Older databases can contain multiple branches of one edit.
+                    // Keep the siblings as independent drafts, never as overwrites.
+                    for (id, _) in &mut next.unfinished {
+                        if *id == Some(i) {
+                            *id = None
+                        }
+                    }
                     next.items[i] = e.item.clone()
                 } else {
                     next.items.push(e.item.clone())
                 }
-                let old = std::mem::replace(&mut s.work, next);
-                if let Err(err) = self.local.db.as_mut().unwrap().save(s) {
-                    s.work = old;
+                if let Err(err) = self.local.db.as_mut().unwrap().save_work(s, next) {
                     self.local.failed = true;
                     self.notice = format!("Unsaved: {err} / Ctrl+S retry / Ctrl+X rescue");
                     return;
@@ -381,4 +414,11 @@ fn editing_invalidates_replacement_approval() {
     e.insert("\ntext");
     assert_eq!(e.item.replacement, Some(false));
     assert_eq!(e.item.preview(), "- old\n- code\n+ new\n+ text");
+    e.normal = true;
+    e.paste("ignored");
+    assert_eq!(e.item.text, "new\ntext");
+    e.item.placement = Some(rednib_core::reconcile::Placement::Uncertain);
+    assert!(!e.item.can_replace());
+    e.item.placement = Some(rednib_core::reconcile::Placement::General);
+    assert!(!e.item.can_replace());
 }

@@ -300,8 +300,7 @@ fn run(
                     break;
                 }
                 if stop.load(Ordering::Relaxed) {
-                    controls.flush_editor(true);
-                    return Ok(());
+                    return controls.shutdown(&app);
                 }
                 if !controls.overlay()
                     && let Some(note) = controls.explorer.poll(&mut app)
@@ -317,8 +316,7 @@ fn run(
                 }
             }
             if stop.load(Ordering::Relaxed) {
-                controls.flush_editor(true);
-                return Ok(());
+                return controls.shutdown(&app);
             }
             if !event::poll(Duration::ZERO)? {
                 continue;
@@ -333,7 +331,7 @@ fn run(
                     controls.group_key(key.code)
                 }
                 Event::Paste(text) if controls.local.editor.is_some() => {
-                    controls.local.editor.as_mut().unwrap().insert(&text)
+                    controls.local.editor.as_mut().unwrap().paste(&text)
                 }
                 Event::Key(key)
                     if controls.local.editor.is_some() && key.kind != KeyEventKind::Release =>
@@ -356,6 +354,9 @@ fn run(
                         && key.modifiers.contains(event::KeyModifiers::CONTROL)
                     {
                         controls.flush_editor(true);
+                        if controls.local.failed {
+                            continue;
+                        }
                         let mut argv = controls
                             .resolved
                             .as_ref()
@@ -369,7 +370,7 @@ fn run(
                                 .map(str::to_owned)
                                 .collect()
                         }
-                        let e = controls.local.editor.as_mut().unwrap();
+                        let original = controls.local.editor.as_ref().unwrap().item.text.clone();
                         execute!(
                             io::stdout(),
                             event::DisableMouseCapture,
@@ -378,7 +379,9 @@ fn run(
                             Show
                         )?;
                         terminal::disable_raw_mode()?;
-                        let result = rednib_infra::compose::external(&argv, &e.item.text);
+                        let result = rednib_infra::compose::while_editing(&argv, &original, || {
+                            controls.heartbeat()
+                        });
                         terminal::enable_raw_mode()?;
                         execute!(
                             io::stdout(),
@@ -386,7 +389,9 @@ fn run(
                             event::EnableBracketedPaste
                         )?;
                         captured = false;
-                        term.clear()?;
+                        // A fresh full-screen buffer avoids a terminal cursor query over SSH.
+                        term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+                        let e = controls.local.editor.as_mut().unwrap();
                         match result {
                             Ok(text) if text != e.item.text => e.replace(&text),
                             Ok(_) => (),

@@ -190,20 +190,30 @@ impl Journal {
         self.claim(id, false)
     }
     pub fn save(&mut self, s: &mut Session) -> io::Result<()> {
-        self.commit(s, false)
+        self.persist(s, None, &s.work).map(|()| s.version += 1)
     }
-    pub fn commit(&mut self, s: &mut Session, update: bool) -> io::Result<()> {
+    pub fn save_work(&mut self, s: &mut Session, next: Work) -> io::Result<()> {
+        self.persist(s, None, &next)?;
+        s.version += 1;
+        s.work = next;
+        Ok(())
+    }
+    pub fn replace_comparison(&mut self, s: &mut Session) -> io::Result<()> {
+        self.persist(s, Some(&s.source), &s.work)?;
+        s.version += 1;
+        Ok(())
+    }
+    fn persist(&mut self, s: &Session, source: Option<&Change>, work: &Work) -> io::Result<()> {
         crate::backup::compatible(&self.db)?;
         let (_, generation) = self
             .lease
             .filter(|(id, _)| *id == s.id)
             .ok_or(Error::other("Read-only / use :takeover"))?;
-        let source = update.then(|| encode(&s.source)).transpose()?;
-        let n=self.db.execute("UPDATE reviews SET source=coalesce(?,source),work=?,state=?,version=version+1,updated=unixepoch() WHERE id=? AND version=? AND EXISTS(SELECT 1 FROM writers WHERE id=reviews.id AND generation=? AND owner=? AND submitting=0 AND expires>unixepoch())",params![source,encode(&s.work)?,if s.work.paused{"paused"}else{"open"},s.id,s.version,generation,self.owner]).map_err(Error::other)?;
+        let source = source.map(encode).transpose()?;
+        let n=self.db.execute("UPDATE reviews SET source=coalesce(?,source),work=?,state=?,version=version+1,updated=unixepoch() WHERE id=? AND version=? AND EXISTS(SELECT 1 FROM writers WHERE id=reviews.id AND generation=? AND owner=? AND submitting=0 AND expires>unixepoch())",params![source,encode(work)?,if work.paused{"paused"}else{"open"},s.id,s.version,generation,self.owner]).map_err(Error::other)?;
         if n != 1 {
             return Err(Error::other("Review changed in another terminal"));
         }
-        s.version += 1;
         Ok(())
     }
 }

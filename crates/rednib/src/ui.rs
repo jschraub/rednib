@@ -895,7 +895,7 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         hits.clear();
         let area = editor_area;
         clear_overlay(frame, area);
-        let a = &e.item.original;
+        let a = e.item.location();
         let block = rule(Borders::ALL, theme)
             .title(format!(
                 " {} / {:?} {}:{}-{} ",
@@ -905,19 +905,23 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
                 a.first,
                 a.last
             ))
-            .title_bottom(if e.preview && e.item.replacement.is_some() {
-                if e.item.replacement == Some(true) {
-                    " Included / a Exclude / F2 Return "
+            .title_bottom(
+                if e.preview && e.item.replacement.is_some() && !e.item.can_replace() {
+                    " Relocate first / F2 Return "
+                } else if e.preview && e.item.replacement.is_some() {
+                    if e.item.replacement == Some(true) {
+                        " Included / a Exclude / F2 Return "
+                    } else {
+                        " Excluded / a Include / F2 Return "
+                    }
+                } else if e.preview {
+                    " Preview / F2 Return "
+                } else if e.normal {
+                    " Normal / i Insert / Esc Leave "
                 } else {
-                    " Excluded / a Include / F2 Return "
-                }
-            } else if e.preview {
-                " Preview / F2 Return "
-            } else if e.normal {
-                " Normal / i Insert / Esc Leave "
-            } else {
-                " Ctrl+S Save   Tab Destination   Esc Keep unfinished "
-            });
+                    " Ctrl+S Save   Tab Destination   Esc Keep unfinished "
+                },
+            );
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let text = e.display();
