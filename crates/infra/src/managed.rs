@@ -9,6 +9,7 @@ pub mod sandbox;
 use std::{
     fs,
     io::Read,
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
 };
 
@@ -121,21 +122,29 @@ fn account(bytes: &[u8]) -> SignIn {
 // Only the explicit readiness command may query OpenCode. Do not export
 // credentials, forward project configuration, or print raw account metadata.
 fn sign_in(binary: &Path) -> SignIn {
-    probe(binary, std::time::Duration::from_secs(5))
+    probe(
+        binary,
+        std::time::Duration::from_secs(5),
+        UnixStream::pair(),
+    )
 }
 
-fn probe(binary: &Path, timeout: std::time::Duration) -> SignIn {
-    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+fn probe(
+    binary: &Path,
+    timeout: std::time::Duration,
+    pair: std::io::Result<(UnixStream, UnixStream)>,
+) -> SignIn {
+    use std::os::fd::OwnedFd;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
     // Drain while the process runs. A helper can inherit stdout and keep it
     // open after the CLI exits, so the deadline also applies to EOF.
-    let Ok((mut reader, writer)) = UnixStream::pair() else {
+    let Ok((mut reader, writer)) = pair.and_then(|(reader, writer)| {
+        reader.set_nonblocking(true)?;
+        Ok((reader, writer))
+    }) else {
         return SignIn::Unknown;
     };
-    if reader.set_nonblocking(true).is_err() {
-        return SignIn::Unknown;
-    }
     let mut cmd = Command::new(binary);
     cmd.args(["auth", "list", "--format", "json", "--standalone"])
         .current_dir("/")
@@ -195,16 +204,30 @@ fn readiness_bounds_output_and_waits_for_both_eof_and_success() {
     let check = |body: &str, timeout| {
         fs::write(&binary, format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        probe(&binary, timeout)
+        probe(&binary, timeout, UnixStream::pair())
     };
     let oauth =
         r#"echo '[{"id":"openai","connections":[{"type":"credential","method":"oauth"}]}]'"#;
     let normal = Duration::from_secs(2);
+    assert_eq!(sign_in(&binary), SignIn::Unknown);
     assert_eq!(
         check(&format!("printf '%60000s' ''\n{oauth}"), normal),
         SignIn::OAuth
     );
     assert_eq!(check(&format!("{oauth}\nexit 1"), normal), SignIn::Unknown);
+    assert_eq!(
+        check(&format!("{oauth}\nexec 1>&-\n/bin/sleep 0.1"), normal),
+        SignIn::OAuth
+    );
+    assert_eq!(sign_in(&binary), SignIn::OAuth);
+    assert_eq!(
+        probe(
+            &binary,
+            normal,
+            Err(std::io::Error::other("no descriptors"))
+        ),
+        SignIn::Unknown
+    );
     assert_eq!(
         check(&format!("{oauth}\nprintf '%65536s' ''"), normal),
         SignIn::Unknown
@@ -218,6 +241,33 @@ fn readiness_bounds_output_and_waits_for_both_eof_and_success() {
         SignIn::Unknown
     );
     assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn readiness_requires_one_recognized_openai_connection() {
+    for (connections, expected) in [
+        ("[]", SignIn::Unknown),
+        ("[{},{}]", SignIn::Ambiguous),
+        (
+            r#"[{"type":"credential","method":"oauth","status":{"status":"needs_auth"}}]"#,
+            SignIn::Rejected,
+        ),
+        (
+            r#"[{"type":"credential","method":"key"}]"#,
+            SignIn::WrongBilling,
+        ),
+        (r#"[{"type":"env"}]"#, SignIn::WrongBilling),
+        (
+            r#"[{"type":"credential","method":"unknown"}]"#,
+            SignIn::Unknown,
+        ),
+    ] {
+        let input = format!(
+            r#"[{{"id":"other","connections":[{{}}]}},{{"id":"openai","connections":{connections}}}]"#
+        );
+        assert_eq!(account(input.as_bytes()), expected);
+    }
+    assert_eq!(account(b"not json"), SignIn::Unknown);
 }
 
 pub fn installed_status(review: &Review) -> String {
