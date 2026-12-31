@@ -69,6 +69,7 @@ struct Snapshot {
     listing: Option<Listing>,
 }
 enum Response {
+    Inspect(usize, Diff),
     Matches(Commit, Vec<Diff>, String),
     Source(Commit, Side, Diff, usize),
     Note(String),
@@ -171,6 +172,18 @@ impl Explorer {
         v: &mut Review,
         action: &str,
     ) -> Result<String, String> {
+        if action == "inspect" && c.tree_revision.is_none() {
+            let i = v.open;
+            let patch = c
+                .comparison
+                .as_ref()
+                .and_then(|d| d.files.get(i))
+                .filter(|f| f.patch.is_some())
+                .ok_or("No hosted patch; use full before or full after")?
+                .clone();
+            self.start(v, move |_| Ok(Response::Inspect(i, patch.diff())));
+            return Ok("Parsing patch / Esc Cancel".into());
+        }
         if matches!(action, "next" | "previous") {
             return Ok(self.matches.as_mut().ok_or("Search first")?.jump(
                 c,
@@ -266,6 +279,9 @@ impl Explorer {
             };
             self.start(v, move |stop| {
                 let bytes = access.source(&rev, &path, stop, limit)?;
+                if limit == 5_000_000 && bytes.split(|&b| b == b'\n').take(50002).count() > 50001 {
+                    return Err("Over 50,000 lines / use full!".into());
+                }
                 let mut file = full(path, side, bytes)?;
                 let mut view = Review {
                     side,
@@ -380,6 +396,17 @@ impl Explorer {
                 .connect(stop)?
                 .blob(&access.repo, &entry, 5_000_000)
                 .map_err(|e| e.advice())?;
+            if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
+                return Ok(Response::Note(format!(
+                    "Binary / {} bytes / {} / {}",
+                    bytes.len(),
+                    entry.mode,
+                    entry.sha.short()
+                )));
+            }
+            if bytes.split(|&b| b == b'\n').take(50002).count() > 50001 {
+                return Err("Over 50,000 lines / use full!".into());
+            }
             Ok(Response::File(i, full(entry.path, side, bytes)?))
         });
         Some("Loading file / Esc Cancel".into())
@@ -402,6 +429,10 @@ impl Explorer {
         Some(match result {
             Err(e) => e,
             Ok(Response::Note(note)) => note,
+            Ok(Response::Inspect(i, file)) => {
+                c.files[i] = file;
+                "Hosted patch / explicit inspection".into()
+            }
             Ok(Response::Matches(rev, files, query)) => {
                 if files.is_empty() {
                     return Some(
@@ -497,7 +528,23 @@ impl Explorer {
                 v.line = 0;
                 v.focus = Pane::Code;
                 v.clear_range();
-                format!("Pinned source / {}", c.tree_revision.as_ref()?.short())
+                let entry = self.listing.as_ref()?.tree.get(i)?;
+                let kind = if entry.mode == "120000" {
+                    "Symlink target (not followed)"
+                } else if c.files[i]
+                    .lines
+                    .first()
+                    .is_some_and(|l| l.text.starts_with("version https://git-lfs.github.com/"))
+                {
+                    "LFS pointer (object not fetched)"
+                } else {
+                    "Pinned source"
+                };
+                format!(
+                    "{kind} / mode {} / {}",
+                    entry.mode,
+                    c.tree_revision.as_ref()?.short()
+                )
             }
         })
     }

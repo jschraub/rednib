@@ -23,6 +23,7 @@ pub enum Transport {
 #[derive(Clone, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Fetch {
+    pub collapse: Vec<String>,
     pub strategy: Strategy,
     pub transport: Transport,
     pub threshold_mb: u64,
@@ -34,6 +35,16 @@ pub struct Fetch {
 impl Default for Fetch {
     fn default() -> Self {
         Self {
+            collapse: [
+                "vendor/",
+                "node_modules/",
+                ".min.",
+                ".lock",
+                "-lock.json",
+                "generated/",
+            ]
+            .map(str::to_owned)
+            .into(),
             strategy: Strategy::OnDemand,
             transport: Transport::Auto,
             threshold_mb: 500,
