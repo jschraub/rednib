@@ -233,7 +233,21 @@ RedNib is in early development. Follow the [V1 roadmap](https://github.com/jschr
 
 Use current stable Rust. Press `q` to quit. With no arguments a configured workspace connects automatically. Use `--demo` to stay offline.
 
-Run `cargo test --locked --workspace` for Rust tests. After `cargo build --locked`, run `python3 checks/terminal.py target/debug/rednib` to check terminal restoration with a disposable home.
+Complete automated testing is a project goal. Cover new behavior, failures and
+boundaries. Reproduce each bug in a regression test. Run `cargo test --locked
+--workspace` for Rust tests. After `cargo build --locked`, run `python3
+checks/terminal.py target/debug/rednib` to check terminal restoration with a
+disposable home.
+
+Run `python3 checks/coverage.py origin/main` from the workspace root, replacing
+`origin/main` with the PR base for a stack. This requires `llvm-tools-preview`
+or `llvm-cov` and `llvm-profdata` matching rustc. The Linux PR check fails
+when a changed executable Rust line has zero hits in the regular unit suite.
+It counts LLVM-mapped lines, including test assertions, and reports ignored
+fixture lines separately. Platform-specific code outside the Linux build,
+unmapped lines, decision outcomes and external workflows need separate tests.
+Run the [isolated agent checks](docs/agents.md#required-validation-before-enabling-an-integration)
+separately on supported Linux systems.
 
 Use arrows to browse, Enter to open, `e` to focus Files, Right to return to code without opening, and Escape to go back. Search commands with Ctrl+P or bindings with `?`. Press F5 to reload optional settings from `$XDG_CONFIG_HOME/rednib/config.toml` (default `~/.config/rednib/config.toml`). Invalid edits leave the active map intact.
 

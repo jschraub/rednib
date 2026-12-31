@@ -1,0 +1,19 @@
+name: Unit coverage
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  changed-lines:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - run: python3 -m unittest discover -s checks -p test_coverage.py
+      - run: python3 checks/coverage.py "$BASE"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
