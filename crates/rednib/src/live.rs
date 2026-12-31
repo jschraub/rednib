@@ -27,7 +27,6 @@ enum Page {
 struct Source {
     reads: rednib_infra::github::ReadSession,
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    pages: rednib_infra::github::PageCache,
     section: Section,
     target: Option<u64>,
     follows: Vec<(String, u64)>,
@@ -167,7 +166,6 @@ impl Source {
     fn read(&self, previous: Vec<Pull>) -> Result<Page, Failure> {
         let mut api = crate::authenticate(&self.reads, &self.login, &self.credential)?;
         api.cancel_when(self.cancelled.clone());
-        api.pages = self.pages.clone();
         if self.uid.is_some_and(|id| id != api.account.id) {
             return Err(Failure::Mismatch);
         }
@@ -466,20 +464,14 @@ impl Live {
         let source = Source {
             reads: Default::default(),
             cancelled: Default::default(),
-            pages: Default::default(),
             section: Section::Inbox,
             target,
             follows: vec![],
             views: cache.local("views").map_err(io::Error::other)?,
             hidden: false,
             marks: Default::default(),
+            credential: config.credential_for(&args[1]),
             config,
-            credential: c
-                .resolved
-                .as_ref()
-                .and_then(|s| s.workspace.credentials.get(&args[1]))
-                .cloned()
-                .unwrap_or_default(),
             workspace,
             uid: identity.as_ref().map(|v| v.0),
             login: args[1].clone(),
@@ -694,7 +686,10 @@ impl Live {
                 }
                 if !self.cache.owns()
                     && let Ok(Some(s)) = self.cache.load(&scope)
+                    && let Ok(Some((uid, _))) = self.cache.identity()
+                    && self.source.uid.is_none_or(|expected| expected == uid)
                 {
+                    self.source.uid = Some(uid);
                     self.updated = Some(s.updated);
                     c.workspace = format!(
                         "{} / @{} / {scope} / shared",
@@ -1350,6 +1345,19 @@ impl Live {
             "{} / @{} / {label}",
             self.source.workspace, self.source.login
         );
+        if let Ok(Page::Repositories(uid, _) | Page::Pulls(uid, _)) = &result {
+            match self.cache.bind_identity(*uid) {
+                Ok(true) => (),
+                Ok(false) => {
+                    c.notice = Failure::Mismatch.advice().into();
+                    return true;
+                }
+                Err(_) => {
+                    c.notice = "Cannot save GitHub account identity / Retry".into();
+                    return true;
+                }
+            }
+        }
         match result {
             Ok(Page::Repositories(uid, repos)) => {
                 self.source.uid = Some(uid);
@@ -1513,7 +1521,6 @@ fn refresh_during_composition_keeps_the_pinned_view() {
     let source = Source {
         reads: Default::default(),
         cancelled: Default::default(),
-        pages: Default::default(),
         section: Section::Inbox,
         target: None,
         follows: vec![],
@@ -1574,4 +1581,13 @@ fn refresh_during_composition_keeps_the_pinned_view() {
         assert_eq!(c.notice, "working");
         assert!(c.workspace.contains("Check new revisions"));
     }
+    // A second process can start before the first successful sync binds the login.
+    live.cache.release();
+    let mut owner = Cache::open(home.path(), "sam").unwrap();
+    owner.coordinate("org/ui", now()).unwrap();
+    owner.commit(7, "org/ui", &[old], now()).unwrap();
+    live.source.uid = None;
+    live.observe = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    assert!(live.schedule(&mut app, &mut c));
+    assert_eq!(live.source.uid, Some(7));
 }

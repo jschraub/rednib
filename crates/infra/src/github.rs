@@ -17,9 +17,9 @@ impl Failure {
     pub fn advice(self) -> &'static str {
         match self {
             Self::MissingTool => {
-                "Missing gh. Install GitHub CLI or configure another credential source."
+                "Missing credential helper. Check the configured command or GitHub CLI."
             }
-            Self::Credentials => "No credentials. Check gh auth status for github.com.",
+            Self::Credentials => "No credentials. Check the configured source or gh auth status.",
             Self::Mismatch => "Wrong GitHub account. Check the requested login.",
             Self::Rejected => "Expired or rejected credentials. Renew your sign-in.",
             Self::Offline => "GitHub unavailable. Check connectivity and retry.",
@@ -116,7 +116,7 @@ impl Transport {
 }
 pub struct Github {
     comparisons: std::sync::Arc<std::sync::Mutex<comparisons::Cache>>,
-    pub pages: PageCache,
+    pages: PageCache,
     pub account: Account,
     transport: Transport,
 }
@@ -125,7 +125,7 @@ mod comparisons;
 #[derive(Clone, Default)]
 pub struct ReadSession(std::sync::Arc<std::sync::Mutex<Option<Github>>>);
 #[derive(Clone, Default)]
-pub struct PageCache(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Cached>>>);
+struct PageCache(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Cached>>>);
 #[derive(Clone)]
 struct Cached {
     tag: String,
@@ -244,6 +244,11 @@ impl Github {
     }
 }
 impl ReadSession {
+    pub fn invalidate(&self) {
+        if let Ok(mut cached) = self.0.lock() {
+            *cached = None;
+        }
+    }
     /// Loopback integration harness. Never accepts installed credentials.
     #[doc(hidden)]
     pub fn simulated(&self, port: u16) -> Result<Github, Failure> {
@@ -259,10 +264,8 @@ impl ReadSession {
         source: &crate::config::Credential,
     ) -> Result<Github, Failure> {
         let result = self.load(login, source);
-        if result.is_err()
-            && let Ok(mut cached) = self.0.lock()
-        {
-            *cached = None;
+        if result.is_err() {
+            self.invalidate();
         }
         result
     }
@@ -365,7 +368,7 @@ impl ReadSession {
             .get("/user")?
             .json()
             .map_err(|_| Failure::Invalid)?;
-        if !account.login.eq_ignore_ascii_case(login) {
+        if account.id == 0 || !account.login.eq_ignore_ascii_case(login) {
             return Err(Failure::Mismatch);
         }
         let api = Github {
@@ -866,6 +869,12 @@ mod tests {
             &same.transport.rejected
         ));
         let rotated = read("second");
+        assert!(std::sync::Arc::ptr_eq(&first.pages.0, &same.pages.0));
+        assert!(!std::sync::Arc::ptr_eq(&first.pages.0, &rotated.pages.0));
+        assert!(!std::sync::Arc::ptr_eq(
+            &first.comparisons,
+            &rotated.comparisons
+        ));
         assert_eq!(rotated.pull("org/ui", 9).err(), Some(Failure::Rejected));
         assert_eq!(read("second").account.id, 7);
         server.join().unwrap();

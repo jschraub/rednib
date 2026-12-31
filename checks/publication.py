@@ -63,7 +63,8 @@ class Host(BaseHTTPRequestHandler):
             self.reply(dict(pull, head=dict(sha="c"*40, ref="topic")) if moved else pull)
         elif path == "/user":
             self.server.identities = getattr(self.server, "identities", 0) + 1
-            self.reply(dict(id=7, login="sam"))
+            switched = self.server.mode == "switched" and self.server.identities > 1
+            self.reply(dict(id=8 if switched else 7, login="sam"))
         else:
             self.reply([])
 
@@ -135,7 +136,7 @@ class Host(BaseHTTPRequestHandler):
 
 
 def workflow(test):
-    for mode in ("opening", "cached", "retarget", "stale", "success", "lost", "crash", "pending", "push", *replies, *corrections):
+    for mode in ("opening", "cached", "retarget", "stale", "switched", "success", "lost", "crash", "pending", "push", *replies, *corrections):
         scenario(test, mode)
 
 
@@ -228,6 +229,11 @@ def scenario(test, mode):
                 command(fd, b"comment-only")
             assert not host.writes
             os.write(fd, b"\x1b[19~\x1b[19~")
+            if mode == "switched":
+                receive(fd, b" changed")
+                assert host.identities == 2 and not host.writes
+                process.terminate()
+                return
             if mode == "cancel":
                 assert host.accepted.wait(5)
                 os.write(fd, b"\x1b")
