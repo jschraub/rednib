@@ -13,6 +13,50 @@ fn thread(row: &Inline) -> Value {
 impl Github {
     pub(crate) fn dispatch(&self, record: &Record) -> Outcome {
         let (name, input, fields, object, expected) = match &record.action.op {
+            Operation::Correct(change) => {
+                let id = &change.id;
+                match (&change.kind, &change.action) {
+                    (Kind::Inline, Correction::Edit(body)) => (
+                        "updatePullRequestReviewComment",
+                        json!({"pullRequestReviewCommentId":id,"body":body}),
+                        "pullRequestReviewComment{id body}",
+                        "pullRequestReviewComment",
+                        "",
+                    ),
+                    (Kind::Summary, Correction::Edit(body)) => (
+                        "updatePullRequestReview",
+                        json!({"pullRequestReviewId":id,"body":body}),
+                        "pullRequestReview{id body}",
+                        "pullRequestReview",
+                        "",
+                    ),
+                    (Kind::General, Correction::Edit(body)) => (
+                        "updateIssueComment",
+                        json!({"id":id,"body":body}),
+                        "issueComment{id body}",
+                        "issueComment",
+                        "",
+                    ),
+                    (_, Correction::Withdraw(message)) => (
+                        "dismissPullRequestReview",
+                        json!({"pullRequestReviewId":id,"message":message}),
+                        "pullRequestReview{id state}",
+                        "pullRequestReview",
+                        "DISMISSED",
+                    ),
+                    (kind, Correction::Delete) => (
+                        if *kind == Kind::General {
+                            "deleteIssueComment"
+                        } else {
+                            "deletePullRequestReviewComment"
+                        },
+                        json!({"id":id,"clientMutationId":id}),
+                        "clientMutationId",
+                        "clientMutationId",
+                        "",
+                    ),
+                }
+            }
             Operation::Review {
                 summary,
                 comments,
@@ -68,6 +112,20 @@ impl Github {
             return Outcome::Uncertain;
         };
         let result = &v["data"][name][object];
+        if let Operation::Correct(change) = &record.action.op {
+            let ok = match &change.action {
+                Correction::Delete => result == &change.id,
+                Correction::Edit(body) => result["id"] == change.id && result["body"] == *body,
+                Correction::Withdraw(_) => {
+                    result["id"] == change.id && result["state"] == "DISMISSED"
+                }
+            };
+            return if ok && v["errors"].is_null() {
+                Outcome::Published(change.id.clone())
+            } else {
+                Outcome::Uncertain
+            };
+        }
         let Some(id) = result["id"].as_str() else {
             return Outcome::Uncertain;
         };

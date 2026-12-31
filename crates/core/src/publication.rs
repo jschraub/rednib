@@ -193,6 +193,7 @@ impl Verdict {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Operation {
+    Correct(ChangeRequest),
     Resolution {
         thread: String,
         resolve: bool,
@@ -237,6 +238,17 @@ impl Action {
                     )
                 }
             }
+            Operation::Correct(change) => {
+                out += &format!(
+                    "{:?} {} / before:\n{}\n",
+                    change.kind, change.id, change.before
+                );
+                match &change.action {
+                    Correction::Delete => out += "DELETE permanently",
+                    Correction::Edit(body) => out += &format!("Replace with:\n{body}"),
+                    Correction::Withdraw(body) => out += &format!("Withdraw approval:\n{body}"),
+                }
+            }
             Operation::Resolution { thread, resolve } => {
                 out += &format!(
                     "{} thread {thread}\n",
@@ -250,6 +262,7 @@ impl Action {
 }
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub enum Intent {
+    Correct(ChangeRequest),
     #[default]
     Review,
     One {
@@ -280,7 +293,7 @@ impl Preview {
         let mut selection = s.work.selection.clone();
         let mut resolution = None;
         match intent {
-            Intent::Review => (),
+            Intent::Review | Intent::Correct(_) => (),
             Intent::One { item, resolve } => {
                 selection.summary.clear();
                 selection.verdict = Some(Verdict::Comment);
@@ -330,6 +343,17 @@ impl Preview {
         if !d.open || d.locked || d.permission.is_empty() {
             plan.problems
                 .push("Closed, locked or permission unknown".into())
+        }
+        if let Intent::Correct(change) = intent {
+            if !change.allowed(d) {
+                plan.problems
+                    .push("Feedback or permission changed / inspect :threads".into())
+            }
+            plan.actions.push(Action {
+                items: vec![],
+                op: Operation::Correct(change.clone()),
+            });
+            return plan;
         }
         let mut summary = vec![];
         if !selection.summary.trim().is_empty() {
@@ -572,7 +596,7 @@ impl Operation {
         head: &str,
     ) -> Vec<&'a crate::discussion::Message> {
         match self {
-            Self::Resolution { .. } => vec![],
+            Self::Correct(_) | Self::Resolution { .. } => vec![],
             Self::Reply { thread, body } => d
                 .threads
                 .iter()
@@ -639,6 +663,19 @@ impl Record {
         if self.reviewer != d.reviewer || self.node != d.node {
             return vec![];
         }
+        if let Operation::Correct(change) = &self.action.op {
+            if let Some(m) = change.target(d)
+                && m.viewer_did_author
+                && match &change.action {
+                    Correction::Edit(body) => m.body == *body,
+                    Correction::Withdraw(_) => m.state.as_deref() == Some("DISMISSED"),
+                    Correction::Delete => false,
+                }
+            {
+                return vec![m.id.clone()];
+            }
+            return vec![];
+        }
         if let Operation::Resolution { thread, resolve } = &self.action.op {
             return d
                 .threads
@@ -679,7 +716,10 @@ pub fn verify(records: &mut [Record], d: &Discussion) {
         .collect();
     for r in records.iter_mut().filter(|r| r.needs_check()) {
         if let [id] = r.candidates(d).as_slice()
-            && used.insert(id.clone())
+            && (matches!(
+                r.action.op,
+                Operation::Correct(_) | Operation::Resolution { .. }
+            ) || used.insert(id.clone()))
         {
             r.outcome = Outcome::Published(id.clone())
         } else if r.outcome == Outcome::InFlight {
@@ -713,6 +753,60 @@ pub fn unchanged(expected: &Discussion, current: &Discussion, done: &[Record]) -
         }
     }
     &actual == expected
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    General,
+    Inline,
+    Summary,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Correction {
+    Edit(String),
+    Delete,
+    Withdraw(String),
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeRequest {
+    pub kind: Kind,
+    pub id: String,
+    pub before: String,
+    pub updated: String,
+    pub action: Correction,
+}
+impl ChangeRequest {
+    pub fn target<'a>(&self, d: &'a Discussion) -> Option<&'a crate::discussion::Message> {
+        match self.kind {
+            Kind::General => d.general.iter().find(|m| m.id == self.id),
+            Kind::Inline => d
+                .threads
+                .iter()
+                .flat_map(|t| &t.messages)
+                .find(|m| m.id == self.id),
+            Kind::Summary => d.reviews.iter().find(|m| m.id == self.id),
+        }
+    }
+    pub fn allowed(&self, d: &Discussion) -> bool {
+        let Some(m) = self.target(d) else {
+            return false;
+        };
+        m.viewer_did_author
+            && self.before == m.body
+            && self.updated == m.updated_at
+            && m.state.as_deref() != Some("PENDING")
+            && match &self.action {
+                Correction::Edit(text) => {
+                    m.viewer_can_update && !text.trim().is_empty() && text != &self.before
+                }
+                Correction::Delete => m.viewer_can_delete && self.kind != Kind::Summary,
+                Correction::Withdraw(reason) => {
+                    self.kind == Kind::Summary
+                        && m.state.as_deref() == Some("APPROVED")
+                        && matches!(d.permission.as_str(), "WRITE" | "MAINTAIN" | "ADMIN")
+                        && !reason.trim().is_empty()
+                }
+            }
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -830,4 +924,28 @@ fn verify_lost_reply_once_and_stop_on_push() {
     assert!(unchanged(&before, &d, std::slice::from_ref(&r)));
     d.head = "push".into();
     assert!(!unchanged(&before, &d, &[r]));
+}
+#[test]
+fn edits_require_owned_unchanged_feedback() {
+    let mut d = Discussion::default();
+    d.general.push(crate::discussion::Message {
+        viewer_did_author: true,
+        viewer_can_update: true,
+        id: "mine".into(),
+        body: "old".into(),
+        ..Default::default()
+    });
+    let change = ChangeRequest {
+        kind: Kind::General,
+        id: "mine".into(),
+        before: "old".into(),
+        updated: String::new(),
+        action: Correction::Edit("new".into()),
+    };
+    assert!(change.allowed(&d));
+    d.general[0].viewer_can_update = false;
+    assert!(!change.allowed(&d));
+    d.general[0].viewer_can_update = true;
+    d.general[0].body = "other".into();
+    assert!(!change.allowed(&d));
 }

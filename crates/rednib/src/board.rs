@@ -40,6 +40,9 @@ impl Controls {
             return Some(self.import_pending(c, v, n));
         }
         let (name, arg) = action.split_once(' ').unwrap_or((action, ""));
+        if matches!(name, "revise" | "withdraw" | "delete") {
+            return Some(self.correction(c, v, name, arg));
+        }
         if matches!(
             name,
             "post" | "reply-now" | "reply-resolve" | "resolve" | "reopen"
@@ -69,6 +72,57 @@ impl Controls {
             "pending" | "threads" | "unresolved" => Some(self.threads(c, action == "unresolved")),
             _ => None,
         }
+    }
+    fn correction(
+        &mut self,
+        c: &mut Change,
+        v: &mut Review,
+        name: &str,
+        args: &str,
+    ) -> Result<String, String> {
+        use rednib_core::publication::{ChangeRequest, Correction, Kind};
+        let d = self.board.data.as_ref().ok_or("Read :threads first")?;
+        let (reference, body) = args.split_once(' ').unwrap_or((args, ""));
+        let index = |s: &str| {
+            s.parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .ok_or("Use gN, rN or THREAD.MESSAGE")
+        };
+        let (kind, m) = if let Some(n) = reference.strip_prefix('g') {
+            (Kind::General, d.general.get(index(n)?))
+        } else if let Some(n) = reference.strip_prefix('r') {
+            (Kind::Summary, d.reviews.get(index(n)?))
+        } else {
+            let (i, j) = reference
+                .split_once('.')
+                .ok_or("Use gN, rN or THREAD.MESSAGE")?;
+            let j = index(j)?;
+            (
+                Kind::Inline,
+                d.threads.get(index(i)?).and_then(|t| t.messages.get(j)),
+            )
+        };
+        let m = m.ok_or("Unknown comment")?;
+        let action = match name {
+            "revise" => Correction::Edit(body.into()),
+            "withdraw" => Correction::Withdraw(body.into()),
+            _ if body.is_empty() => Correction::Delete,
+            _ => return Err("Use :delete gN or :delete THREAD.MESSAGE".into()),
+        };
+        let request = ChangeRequest {
+            kind,
+            id: m.id.clone(),
+            before: m.body.clone(),
+            updated: m.updated_at.clone(),
+            action,
+        };
+        if !request.allowed(d) {
+            return Err("Check ownership, permission and replacement text".into());
+        }
+        let note = self.preview_review(c, v, false)?;
+        self.board.intent = Intent::Correct(request);
+        Ok(note)
     }
     fn single(
         &mut self,
