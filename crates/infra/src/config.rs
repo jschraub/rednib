@@ -42,6 +42,7 @@ pub struct Override {
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Workspace {
+    pub sync: Schedule,
     pub views: BTreeMap<String, String>,
     pub priority: rednib_core::queue::Priority,
     pub discovery: rednib_core::inbox::Rules,
@@ -56,6 +57,22 @@ pub struct Workspace {
     pub review: Review,
     pub writing: Writing,
     pub overrides: BTreeMap<String, Override>,
+}
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Schedule {
+    pub inbox: i64,
+    pub review: i64,
+    pub discovery: i64,
+}
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            inbox: 300,
+            review: 120,
+            discovery: 3600,
+        }
+    }
 }
 impl Workspace {
     pub fn rules(&self, repo: &str) -> &rednib_core::inbox::Rules {
@@ -263,6 +280,12 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
     })
 }
 fn validate(w: &Workspace) -> Result<(), String> {
+    if [w.sync.inbox, w.sync.review, w.sync.discovery]
+        .iter()
+        .any(|v| !(1..=86400).contains(v))
+    {
+        return Err("Use sync intervals from 1 to 86400 seconds".into());
+    }
     for query in w.views.values() {
         rednib_core::view::View {
             query: query.clone(),

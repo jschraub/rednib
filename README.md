@@ -8,6 +8,8 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
+`[workspace.sync]` sets `inbox = 300`, `review = 120` and `discovery = 3600` in seconds. Instances sharing an account and inbox coordinate through SQLite. `r` requests refresh. The last complete snapshot remains available after an outage. GitHub list pages use conditional requests where an ETag is available.
+
 Use `:mine`, `:history` and `:inbox` to switch local sections. History retains confirmed closures and merges observed during refresh. `filter date:2026-01 outcome:merged revision:abc` matches the last update date, outcome and head prefix. Each section has separate filters.
 
 `rednib open https://github.com/org/api/pull/42 --github sam` opens a temporary selection. Use `follow` instead of `open` to include it in future monitored refreshes. `:unfollow` removes the local association. Use `--workspace NAME` to disambiguate. Enrollment is explicit through the workspace `repositories` list. GitHub subscriptions are unchanged.
