@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Pull {
+    pub discussions: Option<u64>,
+    pub findings: Option<u64>,
     pub adjusted: Option<u64>,
     pub attention: Option<String>,
     pub requested_at: Option<String>,
