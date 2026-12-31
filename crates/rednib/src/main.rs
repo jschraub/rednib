@@ -11,7 +11,7 @@ use rednib_app::App;
 mod controls;
 mod keys;
 use controls::Controls;
-use rednib_infra::Demo;
+use rednib_infra::{Demo, settings};
 use signal_hook::{
     consts::{SIGHUP, SIGINT, SIGTERM},
     flag,
@@ -49,7 +49,20 @@ fn main() -> io::Result<()> {
     }
     let mut app = App::load(&Demo);
     let mut controls = Controls::default();
+    let mut path =
+        settings::location("XDG_STATE_HOME", ".local/state").map(|p| p.join("interface.toml"));
+    let loaded = path.as_ref().map(|p| settings::restore(p)).transpose();
+    if let Ok(Some(prefs)) = loaded {
+        controls.prefs = prefs;
+    }
+    controls.plain = std::env::var_os("NO_COLOR").is_some();
     controls.reload();
+    if loaded.is_err() {
+        controls.notice = "Cannot load interface preferences. Saving disabled.".into();
+        path = None;
+    }
+    app.state.preview_hidden = controls.prefs.preview_hidden;
+    let mut saved = controls.prefs;
     terminal::enable_raw_mode()?;
     let _screen = Screen;
     execute!(io::stdout(), EnterAlternateScreen)?;
@@ -57,13 +70,22 @@ fn main() -> io::Result<()> {
     let mut pointer = mouse::Pointer::default();
     let mut captured = false;
     loop {
-        if controls.mouse != captured {
-            if controls.mouse {
+        controls.prefs.preview_hidden = app.state.preview_hidden;
+        if saved != controls.prefs
+            && let Some(file) = &path
+        {
+            if settings::save(file, &controls.prefs).is_err() {
+                controls.notice = "Could not save interface preferences".into();
+            }
+            saved = controls.prefs;
+        }
+        if controls.prefs.mouse != captured {
+            if controls.prefs.mouse {
                 execute!(io::stdout(), event::EnableMouseCapture)?;
             } else {
                 execute!(io::stdout(), event::DisableMouseCapture)?;
             }
-            captured = controls.mouse;
+            captured = controls.prefs.mouse;
         }
         let mut hits = mouse::Hits::default();
         term.draw(|frame| ui::draw(frame, &app, &controls, &mut hits))?;

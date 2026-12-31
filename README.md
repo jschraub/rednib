@@ -30,6 +30,10 @@ Open = ["Enter", "g o"]
 
 Use command labels from help. Lists replace earlier bindings, `[]` unbinds, and removing an entry restores its default. `inbox`, `files` and `code` override `bindings`. Separate strokes with spaces. Supported keys include printable ASCII, arrows, Enter, Esc, Tab, F5 and Ctrl+letter except ambiguous Ctrl+H/I/J/M. Keep a shortcut for Commands.
 
+Click a row to select, double-click to open, or press `m` to release mouse capture. Drag a divider or use `+` and `-` to resize the inbox or Files. Ctrl+L collapses or restores the secondary pane. `z` zooms the focused pane. Click Commands or press Ctrl+P for footer visibility and layout reset. Ctrl+T cycles themes.
+
+Interface choices are saved separately in `$XDG_STATE_HOME/rednib/interface.toml` (default `~/.local/state/rednib/interface.toml`). Top-level `mouse`, `footer` and `theme` in `config.toml` override saved choices on launch and reload. Themes: `terminal`, `dark`, `light`, `enhanced` (Powerline font), `mono`, `ascii`. `NO_COLOR` disables color.
+
 - [Reviewer experience and command palette](docs/experience.md)
 - [Visual design and terminal interaction](docs/interaction.md)
 - [Rust architecture and functional programming principles](docs/architecture.md)

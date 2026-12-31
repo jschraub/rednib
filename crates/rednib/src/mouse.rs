@@ -10,6 +10,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
+    Divider(Rect, bool),
     List(Option<Pane>, usize),
     Result(usize),
     Shortcut(Command),
@@ -35,6 +36,7 @@ impl Hits {
 
 #[derive(Default)]
 pub struct Pointer {
+    drag: Option<(Rect, bool)>,
     last: Option<(Target, Instant)>,
 }
 
@@ -47,6 +49,23 @@ impl Pointer {
         app: &mut App,
     ) -> ControlFlow<()> {
         use MouseEventKind::*;
+        if let (Drag(MouseButton::Left), Some((area, vertical))) = (event.kind, self.drag) {
+            let (pos, span) = if vertical {
+                (event.row.saturating_sub(area.y), area.height)
+            } else {
+                (event.column.saturating_sub(area.x), area.width)
+            };
+            if app.state.review.is_some() {
+                c.prefs.files = pos.clamp(14, 100);
+            } else {
+                c.prefs.inbox =
+                    ((u32::from(pos) * 100 / u32::from(span.max(1))).clamp(25, 75)) as u16;
+            }
+            return ControlFlow::Continue(());
+        }
+        if matches!(event.kind, Up(_) | Down(_)) {
+            self.drag = None;
+        }
         let Some((target, offset)) = hits.at(event) else {
             return ControlFlow::Continue(());
         };
@@ -58,6 +77,11 @@ impl Pointer {
         };
         let invoke = |app: &mut App, c: &mut Controls, a| c.invoke(app, Command::Review(a));
         match target {
+            Target::Divider(area, vertical) => {
+                if wheel.is_none() {
+                    self.drag = Some((area, vertical));
+                }
+            }
             Target::Shortcut(command) if wheel.is_none() => return c.invoke(app, command),
             Target::Shortcut(_) => (),
             Target::Result(first) => {
