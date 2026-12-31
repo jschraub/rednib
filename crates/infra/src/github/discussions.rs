@@ -119,6 +119,15 @@ impl Github {
  t.messages=if raw["comments"]["pageInfo"]["hasNextPage"]==false{parse(raw["comments"]["nodes"].clone())?}else{self.nodes(&t.id,"PullRequestReviewThread","comments",&fields)?.into_iter().map(parse).collect::<Result<_,_>>()?};
  t.messages.sort_by(|a,b|a.created_at.cmp(&b.created_at));result.threads.push(t);
  }
+        for review in &result.reviews {
+            if review.viewer_did_author && review.state.as_deref() == Some("PENDING") {
+                result.pending.push(review.clone());
+                let comments = self.nodes(&review.id, "PullRequestReview", "comments", &fields)?;
+                for raw in comments {
+                    result.pending.push(parse(raw)?)
+                }
+            }
+        }
         Ok(result)
     }
 }

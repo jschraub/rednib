@@ -50,6 +50,8 @@ pub struct Thread {
 }
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discussion {
+    #[serde(default)]
+    pub pending: Vec<Message>,
     pub reviewer: u64,
     pub login: String,
     pub proposal: u64,
@@ -102,6 +104,12 @@ impl Discussion {
                 out += &m.text(&format!("{}.{}", i + 1, j + 1))
             }
         }
+        if !self.pending.is_empty() {
+            out += "\nPending on GitHub / submission blocked / :import N copies locally only\n";
+            for (i, m) in self.pending.iter().enumerate() {
+                out += &m.text(&format!("Pending {}", i + 1))
+            }
+        }
         if !unresolved {
             for (kind, list) in [("General", &self.general), ("Review", &self.reviews)] {
                 for (i, m) in list.iter().enumerate() {
@@ -148,6 +156,7 @@ fn outdated_threads_keep_their_distinct_origins() {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Link {
+    Imported(String),
     Reply(String),
 }
 impl Thread {
