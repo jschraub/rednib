@@ -26,6 +26,8 @@ To remove an accidental visit, select the repository under **Recently opened** a
 
 **Cached PRs** counts open pull requests at the last saved repository refresh. **Pushed** shows time since the last push reported by GitHub. Missing data and zero counts leave blank cells. Neither column makes additional requests.
 
+**Pushed** and PR **Age** use minutes (`m`), hours (`h`), days (`d`), weeks (`w`) and years (`y`). At 365 days, ages switch to years rounded to the nearest tenth. Age filters always use days.
+
 In the PR inbox, **✎** between the number and title marks a draft. With icons disabled, the column shows **D**.
 
 Press **Ctrl+P** or click **Commands**. Type words in any order to search names, descriptions, categories and shortcuts. Use **Tab** and **Shift+Tab** to cycle through matching categories, or click the category beside the search field. **Ctrl+U** clears the search. **Esc** cancels.

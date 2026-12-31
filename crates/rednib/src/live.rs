@@ -581,9 +581,7 @@ impl Live {
         let age = now().saturating_sub(updated).max(0);
         let elapsed = match age {
             0..60 => format!("{age}s"),
-            60..3600 => format!("{}m", age / 60),
-            3600..86400 => format!("{}h", age / 3600),
-            _ => format!("{}d", age / 86400),
+            _ => rednib_core::inbox::compact_age(age),
         };
         Some(format!(
             "Refreshing...  Showing cached results ({elapsed} old)"
