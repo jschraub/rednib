@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Constraint::*, Layout, Rect},
     style::{Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Borders, Padding, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Padding, Paragraph, Wrap},
 };
 use rednib_app::App;
 use rednib_core::{Action, Pane, Review};
@@ -60,6 +60,8 @@ fn rule(borders: Borders, theme: Theme) -> Block<'static> {
             horizontal_top: "-",
             horizontal_bottom: "-",
         })
+    } else if borders == Borders::ALL {
+        block.border_type(BorderType::Rounded)
     } else {
         block
     }
@@ -627,23 +629,96 @@ fn input_line(frame: &mut Frame, area: Rect, prefix: &str, value: &str) {
     }
 }
 
+fn palette_area(screen: Rect) -> Rect {
+    screen.centered(
+        Max(76),
+        Max(19.min(screen.height.saturating_sub(2).max(10))),
+    )
+}
+
 fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
     let Some(dialog) = &controls.dialog else {
         return;
     };
-    let area = frame.area().centered(Max(72), Max(17));
-    let block = rule(Borders::ALL, controls.prefs.theme).title(if dialog.help {
-        " Help / action or key "
+    let area = palette_area(frame.area());
+    let theme = controls.prefs.theme;
+    let accent = if matches!(theme, Theme::Dark | Theme::Enhanced) {
+        Color::Rgb(255, 145, 200)
     } else {
-        " Commands "
-    });
+        Color::Magenta
+    };
+    let block = rule(Borders::ALL, theme)
+        .padding(Padding::horizontal(1))
+        .title(if dialog.help { " Help " } else { " Commands " });
     let inner = block.inner(area);
     clear_overlay(frame, area);
     frame.render_widget(block, area);
-    let [query, rows, hints] = Layout::vertical([Length(1), Fill(1), Length(1)]).areas(inner);
-    input_line(frame, query, " / ", &dialog.query);
+    let [query, separator, heading, rows, divider, detail, hints] = Layout::vertical([
+        Length(1),
+        Length(u16::from(inner.height >= 9)),
+        Length(1),
+        Fill(1),
+        Length(u16::from(inner.height >= 8)),
+        Length(if inner.height >= 9 { 2 } else { 1 }),
+        Length(1),
+    ])
+    .areas(inner);
+    let category = dialog.category.unwrap_or(if inner.width >= 52 {
+        "All categories"
+    } else {
+        "All"
+    });
+    let filter = format!("[Tab] {category}");
+    let [search, filter_area] =
+        Layout::horizontal([Fill(1), Length(filter.len() as u16)]).areas(query);
+    frame.render_widget(
+        Line::from(vec![
+            Span::raw("[Tab]").fg(accent),
+            Span::raw(format!(" {category}")),
+        ]),
+        filter_area,
+    );
+    if dialog.query.is_empty() {
+        frame.render_widget(
+            if search.width >= 32 {
+                "Search by command or shortcut"
+            } else {
+                "Search..."
+            }
+            .dim(),
+            search,
+        );
+    } else {
+        input_line(frame, search, "Search: ", &dialog.query);
+    }
+    for rect in [separator, divider] {
+        frame.render_widget(rule(Borders::TOP, theme).dim(), rect);
+    }
+    let keys_width = match inner.width {
+        0..24 => 0,
+        24..36 => 9,
+        36..52 => 13,
+        _ => 20,
+    };
+    let category_width = if inner.width >= 62 && dialog.category.is_none() {
+        13
+    } else {
+        0
+    };
+    let [pointer, names, _, keys, group] = Layout::horizontal([
+        Length(2),
+        Fill(1),
+        Length(1),
+        Length(keys_width),
+        Length(category_width),
+    ])
+    .areas(heading);
+    frame.render_widget("Command".bold().underlined(), names);
+    frame.render_widget("Shortcut".bold().underlined(), keys);
+    frame.render_widget("Category".bold().underlined(), group);
     let first = page(dialog.selected, rows.height);
     hits.clear();
+    hits.add(filter_area, Target::Category);
     hits.add(rows, Target::Result(first));
     let results = controls.results(app);
     if results.is_empty() {
@@ -655,34 +730,82 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
         .skip(first)
         .take(rows.height.into())
     {
-        let text = format!(
-            "{:<18} {:<18} {}",
-            if b.command == Command::Footer {
-                if controls.prefs.footer {
-                    "Hide footer"
-                } else {
-                    "Show footer"
-                }
-            } else {
-                b.label
-            },
-            b.keys.join(", "),
-            b.disabled(app, controls).unwrap_or("")
-        );
-        row(frame, rows, i - first, &text, i == dialog.selected);
-    }
-    let hint = results
-        .get(dialog.selected)
-        .and_then(|b| b.disabled(app, controls))
-        .unwrap_or(" [Up/Down] Select  [Enter] Run  [Esc] Cancel");
-    frame.render_widget(
-        if hint.len() > hints.width as usize && hint.starts_with(" [Up") {
-            " [Esc] Cancel  [Enter] Run"
+        let y = rows.y + (i - first) as u16;
+        let active = i == dialog.selected;
+        if i == first || results[i - 1].category() != b.category() {
+            frame.render_widget(b.category().dim(), Rect { y, ..group });
+        }
+        let disabled = b.disabled(app, controls).is_some();
+        let label = match b.command {
+            Command::Footer if controls.prefs.footer => "Hide footer",
+            Command::Footer => "Show footer",
+            _ => b.label,
+        };
+        let style = if active {
+            Style::new().reversed().bold()
+        } else if disabled {
+            Style::new().dim()
         } else {
-            hint
-        },
-        hints,
-    );
+            Style::new()
+        };
+        frame
+            .buffer_mut()
+            .set_style(Rect::new(rows.x, y, rows.width, 1), style);
+        if active {
+            frame.render_widget(">", Rect { y, ..pointer });
+        }
+        let ellipsis = if theme == Theme::Ascii { "~" } else { "…" };
+        let mut name = label.to_owned();
+        if Span::raw(label).width() > names.width as usize {
+            while Span::raw(&name).width() >= names.width as usize && !name.is_empty() {
+                name.pop();
+            }
+            name.push_str(ellipsis);
+        }
+        frame.render_widget(name, Rect { y, ..names });
+        let mut shortcuts = String::new();
+        for key in &b.keys {
+            let token = format!("[{key}]");
+            if Span::raw(&shortcuts).width()
+                + Span::raw(&token).width()
+                + usize::from(!shortcuts.is_empty())
+                > keys.width as usize
+            {
+                break;
+            }
+            if !shortcuts.is_empty() {
+                shortcuts.push(' ')
+            }
+            shortcuts.push_str(&token);
+        }
+        frame.render_widget(shortcuts.fg(accent), Rect { y, ..keys });
+        if active {
+            let (caption, description) = match b.disabled(app, controls) {
+                Some(reason) => ("Unavailable", reason),
+                None => ("Description", b.description()),
+            };
+            let info = Line::from(vec![
+                Span::styled(format!("{caption}: "), Style::new().bold()),
+                Span::raw(description),
+            ]);
+            frame.render_widget(Paragraph::new(info).wrap(Wrap { trim: true }), detail);
+        }
+    }
+    let mut footer = vec![];
+    if !dialog.query.is_empty() && hints.width >= 60 {
+        footer.extend([Span::raw("[Ctrl+U]").fg(accent), Span::raw(" Clear  ")]);
+    }
+    if hints.width >= 43 {
+        footer.extend([Span::raw("[Up/Down]").fg(accent), Span::raw(" Select  ")])
+    }
+    if results
+        .get(dialog.selected)
+        .is_some_and(|b| b.disabled(app, controls).is_none())
+    {
+        footer.extend([Span::raw("[Enter]").fg(accent), Span::raw(" Run  ")]);
+    }
+    footer.extend([Span::raw("[Esc]").fg(accent), Span::raw(" Cancel")]);
+    frame.render_widget(Line::from(footer), hints);
 }
 
 fn modal_hints(
@@ -1487,6 +1610,34 @@ mod tests {
     }
 
     #[test]
+    fn palette_aligns_shortcuts_and_separates_the_selected_description() {
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let mut controls = Controls::default();
+        let _ = controls.invoke(&mut app, Command::Palette);
+        for width in [40, 72, 120] {
+            let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            term.draw(|f| draw(f, &app, &mut controls, &mut Hits::default()))
+                .unwrap();
+            let lines: Vec<String> = term
+                .backend()
+                .buffer()
+                .content
+                .chunks(width as usize)
+                .map(|cells| cells.iter().map(|c| c.symbol()).collect())
+                .collect();
+            let line = |s: &str| lines.iter().find(|l| l.contains(s)).unwrap();
+            assert!(
+                lines.iter().any(|l| l.contains('╭') && l.contains('╮')),
+                "{lines:#?}"
+            );
+            let x = line("Shortcut").find("Shortcut").unwrap();
+            assert_eq!(line("Find in file").find("[Ctrl+F]"), Some(x));
+            assert_eq!(line("Find in change").find("[Ctrl+Alt+F]"), Some(x));
+            assert!(line("Description").contains("Search"));
+        }
+    }
+    #[test]
     fn wide_text_cannot_cross_dialog_boundary() {
         let mut app = App::load(&Demo);
         app.changes[0].title = "界".repeat(80);
@@ -1498,7 +1649,7 @@ mod tests {
                 .draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
                 .unwrap();
             let buf = terminal.backend().buffer();
-            let x = buf.area.centered(Max(72), Max(17)).x;
+            let x = palette_area(buf.area).x;
             assert_eq!(buf[(x, 2)].symbol(), "│");
             assert!(
                 Line::from(buf[(x - 1, 2)].symbol()).width() <= 1,

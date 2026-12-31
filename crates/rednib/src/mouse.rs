@@ -14,6 +14,7 @@ pub enum Target {
     Divider(Rect, bool),
     List(Option<Pane>, usize),
     Result(usize),
+    Category,
     Text(u16),
     Preview,
     Source(usize, rednib_core::source::Side),
@@ -130,6 +131,7 @@ impl Pointer {
         };
         let invoke = |app: &mut App, c: &mut Controls, a| c.invoke(app, Command::Review(a));
         match target {
+            Target::Category => c.cycle_category(app, wheel == Some(Action::Up)),
             Target::Shortcut(Command::Explore(action @ ("tab next" | "tab previous")))
                 if event
                     .modifiers
