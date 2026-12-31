@@ -133,6 +133,36 @@ mod tests {
     use std::io::{BufRead, BufReader};
 
     #[test]
+    fn lifecycle_events_do_not_repaint_and_disconnect_stops_the_child() {
+        use std::io::Write;
+        use std::time::Duration;
+        let source = crate::Demo::pinned(&rednib_app::Inbox::changes(&crate::Demo)[0]).unwrap();
+        let approved = Preview::new("work", &source, &Work::default(), &Review::default())
+            .approve()
+            .unwrap();
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let feed = Sent(approved).follow(child, output);
+        writeln!(input, r#"{{"type":"step_start"}}"#).unwrap();
+        writeln!(input, r#"{{"type":"tool_use","part":{{"tool":"review_read","state":{{"status":"completed"}}}}}}"#).unwrap();
+        let update = feed.updates.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(update.tools.reads, 1);
+        assert_eq!(update.status, rednib_core::findings::Status::Running);
+        drop(feed);
+        writeln!(input, r#"{{"type":"error"}}"#).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while input.write_all(b"\n").is_ok() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
     fn failed_exit_and_oversized_output_keep_valid_evidence() {
         let source = crate::Demo::pinned(&rednib_app::Inbox::changes(&crate::Demo)[0]).unwrap();
         for (exit, oversized) in [("1", false), ("0", true)] {

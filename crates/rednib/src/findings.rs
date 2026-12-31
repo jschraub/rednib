@@ -495,6 +495,52 @@ fn standalone_findings_reach_the_panel_during_manual_review() {
 }
 
 #[test]
+fn single_and_batch_confirmation_replace_only_the_matching_feed() {
+    let app = App::load(&Demo);
+    let home = tempfile::tempdir().unwrap();
+    let mut controls = Controls::default();
+    controls.config = Some(home.path().join("config.toml"));
+    controls.reload();
+    controls.findings.demo = true;
+    controls.prepare_agent(&app);
+    assert!(!controls.findings.running());
+    controls.findings_key(&app, KeyCode::Enter);
+    assert_eq!(controls.findings.active_count(), 1);
+    let first = &app.changes[0];
+    let second = &app.changes[1];
+    let overview = controls.findings.overview("default", first).unwrap();
+    assert_eq!((overview.approved, overview.omitted), (2, 0));
+    controls.findings.runs[0].report.status = Status::Incomplete;
+    controls.findings.toggle(first);
+    controls.findings.toggle(second);
+    controls.prepare_agent(&app);
+    assert_eq!(controls.findings.eligible(), 2);
+    controls.findings_key(&app, KeyCode::Enter);
+    assert_eq!(controls.findings.runs.len(), 2);
+    assert_eq!(controls.findings.active_count(), 2);
+    assert!(controls.findings.visible("default", second).is_some());
+    assert!(controls.findings.visible("other", second).is_none());
+    assert!(controls.findings.marks.is_empty());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while controls.findings.running() {
+        assert!(std::time::Instant::now() < until);
+        if !controls.poll_findings(&app) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    for source in [first, second] {
+        let report = controls.findings.visible("default", source).unwrap();
+        assert_eq!(report.status, Status::Complete);
+        assert_eq!(report.findings.len(), 2);
+        assert!(
+            report
+                .covered
+                .contains(&format!("src/{}.rs", source.project))
+        );
+    }
+}
+
+#[test]
 fn live_results_and_progress_are_scoped_to_the_review() {
     let app = App::load(&Demo);
     let change = &app.changes[0];
