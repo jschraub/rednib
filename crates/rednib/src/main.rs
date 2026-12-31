@@ -139,7 +139,11 @@ fn run(
             path = None;
         }
         app.state.preview_hidden = controls.prefs.preview_hidden;
-        controls.diff = controls.prefs.diff;
+        controls.diff = app
+            .state
+            .review
+            .as_ref()
+            .map_or(controls.prefs.diff, |v| v.options);
         let mut saved = controls.prefs;
         terminal::enable_raw_mode()?;
         let _screen = Screen;
@@ -152,6 +156,22 @@ fn run(
         let mut pointer = mouse::Pointer::default();
         let mut captured = false;
         loop {
+            if controls
+                .submitted
+                .as_ref()
+                .is_some_and(|a| a.starts_with("tab ") || a.starts_with("tabs") || a == "pause")
+            {
+                let cmd = controls.submitted.take().unwrap();
+                match controls.tab(&app, &cmd) {
+                    Ok(Some(id)) => {
+                        options.args = vec!["resume".into(), id.to_string()];
+                        continue 'workspace;
+                    }
+                    Ok(None) if cmd == "pause" => app.state.review = None,
+                    Ok(None) => (),
+                    Err(err) => controls.notice = err,
+                }
+            }
             if let Some(index) = app.state.index(&app.changes)
                 && let Some(v) = &mut app.state.review
                 && let Some(action) = controls.submitted.take()
@@ -234,6 +254,14 @@ fn run(
             }
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
+                if !controls.overlay()
+                    && controls
+                        .local
+                        .changed
+                        .is_some_and(|t| t.elapsed().as_millis() >= 500)
+                {
+                    controls.save_position(&app);
+                }
                 if controls.flush_editor(false) {
                     break;
                 }
@@ -260,6 +288,9 @@ fn run(
             }
             if !event::poll(Duration::ZERO)? {
                 continue;
+            }
+            if controls.local.active.is_some() {
+                controls.local.changed = Some(std::time::Instant::now())
             }
             match event::read()? {
                 Event::Key(key)
@@ -342,8 +373,11 @@ fn run(
                         && let Some(s) = &controls.resolved
                         && s.settings.workspaces.len() > 1
                     {
-                        let names: Vec<_> = s.settings.workspaces.keys().collect();
-                        let current = names.iter().position(|k| **k == s.label).unwrap_or(0);
+                        let names: Vec<_> = s.settings.workspaces.keys().cloned().collect();
+                        let current = names.iter().position(|k| *k == s.label).unwrap_or(0);
+                        if !controls.save_position(&app) {
+                            continue;
+                        }
                         options.workspace = Some(names[(current + 1) % names.len()].clone());
                         options.args.clear();
                         continue 'workspace;

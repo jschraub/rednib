@@ -16,6 +16,13 @@ fn encode<T: serde::Serialize>(v: &T) -> io::Result<String> {
     Ok(serde_json::to_string(v)?)
 }
 impl Journal {
+    pub fn tabs(&self) -> io::Result<Vec<(i64, String)>> {
+        let mut q=self.db.prepare("SELECT id, repo || ' #' || json_extract(source,'$.number') || CASE WHEN json_array_length(work,'$.items')+json_array_length(work,'$.unfinished')>0 THEN '*' ELSE '' END FROM reviews WHERE state IN ('open','paused') ORDER BY coalesce(json_extract(work,'$.tab'),0),id").map_err(Error::other)?;
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(Error::other)?
+            .collect::<Result<_, _>>()
+            .map_err(Error::other)
+    }
     pub fn open(dir: &Path) -> io::Result<Self> {
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -87,7 +94,7 @@ impl Journal {
         self.load(id)
     }
     pub fn save(&mut self, s: &mut Session) -> io::Result<()> {
-        let n=self.db.execute("UPDATE reviews SET work=?,version=version+1,updated=unixepoch() WHERE id=? AND version=?",params![encode(&s.work)?,s.id,s.version]).map_err(Error::other)?;
+        let n=self.db.execute("UPDATE reviews SET work=?,state=?,version=version+1,updated=unixepoch() WHERE id=? AND version=?",params![encode(&s.work)?,if s.work.paused{"paused"}else{"open"},s.id,s.version]).map_err(Error::other)?;
         if n != 1 {
             return Err(Error::other("Review changed in another terminal"));
         }

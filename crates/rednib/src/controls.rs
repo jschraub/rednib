@@ -154,6 +154,19 @@ pub fn bindings() -> Vec<Binding> {
         ),
         (Explore("function"), "Enclosing function", "context", ""),
         (Explore("forward"), "Forward", "history", ""),
+        (
+            Explore("tab next"),
+            "Next review tab",
+            "switch session",
+            "Ctrl+N",
+        ),
+        (
+            Explore("tab previous"),
+            "Previous review tab",
+            "switch session",
+            "Ctrl+B",
+        ),
+        (Explore("pause"), "Pause review", "session", ""),
         (Explore("suggest"), "Propose replacement", "suggestion", "S"),
         (Explore("items"), "All annotations", "local items", ""),
         (
@@ -562,6 +575,11 @@ impl Controls {
                     self.notice = note;
                 } else {
                     return app.dispatch(Action::Open);
+                }
+            }
+            Command::Review(action @ (Action::Back | Action::Quit)) => {
+                if self.save_position(app) {
+                    return app.dispatch(action);
                 }
             }
             Command::Review(action) => return app.dispatch(action),

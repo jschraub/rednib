@@ -129,6 +129,14 @@ fn full(path: String, side: Side, bytes: Vec<u8>) -> Result<Diff, String> {
     })
 }
 impl Explorer {
+    pub fn origin(&mut self, c: Change, view: Review) {
+        self.back.push(Snapshot {
+            files: c.files,
+            revision: c.tree_revision,
+            listing: None,
+            view,
+        })
+    }
     fn start(
         &mut self,
         v: &Review,

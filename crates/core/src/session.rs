@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Work {
+    pub paused: bool,
+    pub tab: i64,
+    pub context: Option<(Change, Review)>,
     pub unfinished: Vec<(Option<usize>, crate::annotation::Item)>,
     pub items: Vec<crate::annotation::Item>,
     pub progress: Progress,
