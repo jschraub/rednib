@@ -7,6 +7,11 @@ use std::ops::ControlFlow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    Find,
+    FindChange,
+    FindRepo,
+    Next,
+    Previous,
     Fold,
     Split,
     Review(Action),
@@ -37,6 +42,15 @@ impl Binding {
         use Action::*;
         let pane = app.state.review.as_ref().map(|v| v.focus);
         match self.command {
+            Command::Find
+            | Command::FindChange
+            | Command::FindRepo
+            | Command::Next
+            | Command::Previous
+                if pane.is_none() || app.showing_details() =>
+            {
+                Some("Open a diff first")
+            }
             Command::Split | Command::Fold if pane.is_none() || app.showing_details() => {
                 Some("Open a diff first")
             }
@@ -78,6 +92,16 @@ pub fn bindings() -> Vec<Binding> {
     use Action::*;
     use Command::*;
     [
+        (Find, "Find in file", "search symbol line", "Ctrl+F"),
+        (FindChange, "Find in change", "search path", "Ctrl+Alt+F"),
+        (
+            FindRepo,
+            "Find in repository",
+            "search cached",
+            "F Ctrl+Shift+F",
+        ),
+        (Next, "Next match", "search", "n"),
+        (Previous, "Previous match", "search", "N"),
         (Split, "Split diff", "unified before after", "D"),
         (Fold, "Fold or reveal", "hunk collapse expand", "Z"),
         (Review(Open), "Open", "change file diff", "Enter"),
@@ -128,6 +152,14 @@ pub fn bindings() -> Vec<Binding> {
 }
 
 pub fn key_name(key: KeyEvent) -> Option<String> {
+    if matches!(key.code, KeyCode::Char('f' | 'F')) {
+        if key.modifiers == KeyModifiers::CONTROL | KeyModifiers::ALT {
+            return Some("Ctrl+Alt+F".into());
+        }
+        if key.modifiers == KeyModifiers::CONTROL | KeyModifiers::SHIFT {
+            return Some("Ctrl+Shift+F".into());
+        }
+    }
     let mods = key.modifiers;
     match key.code {
         KeyCode::F(5) if mods.is_empty() => Some("F5".into()),
@@ -316,6 +348,11 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
+            Command::Find => self.prompt = Some("find ".into()),
+            Command::FindChange => self.prompt = Some("change ".into()),
+            Command::FindRepo => self.prompt = Some("search ".into()),
+            Command::Next => self.submitted = Some("next".into()),
+            Command::Previous => self.submitted = Some("previous".into()),
             Command::Fold => self.submitted = Some("fold".into()),
             Command::Split => self.diff.split = !self.diff.split,
             Command::Queue => self.prompt = Some(String::new()),
@@ -402,6 +439,17 @@ impl Controls {
     pub fn key(&mut self, app: &mut App, key: KeyEvent) -> ControlFlow<()> {
         if let Some(query) = &mut self.prompt {
             match key.code {
+                KeyCode::Tab => {
+                    if let Some((scope, value)) = query.split_once(' ') {
+                        let next = match scope {
+                            "find" => "change",
+                            "change" => "search",
+                            "search" => "find",
+                            _ => return ControlFlow::Continue(()),
+                        };
+                        *query = format!("{next} {value}");
+                    }
+                }
                 KeyCode::Esc => self.prompt = None,
                 KeyCode::Enter => self.submitted = self.prompt.take(),
                 KeyCode::Backspace => {

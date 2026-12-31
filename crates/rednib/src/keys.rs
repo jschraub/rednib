@@ -82,6 +82,9 @@ fn resolve(settings: &Keyboard, local: &Overrides) -> Result<Vec<Binding>, Strin
 }
 
 fn supported(key: &str) -> bool {
+    if matches!(key, "Ctrl+Alt+F" | "Ctrl+Shift+F") {
+        return true;
+    }
     if matches!(
         key,
         "Enter" | "Esc" | "Tab" | "Up" | "Down" | "Left" | "Right" | "F5"
