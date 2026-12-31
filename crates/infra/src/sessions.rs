@@ -110,7 +110,7 @@ impl Journal {
             lease: None,
         })
     }
-    fn submission_lock(&self, id: i64) -> io::Result<std::fs::File> {
+    fn submission_lock(&self, id: i64) -> io::Result<SubmissionLock> {
         use std::os::unix::fs::OpenOptionsExt;
         let file = std::fs::File::options()
             .create(true)
@@ -120,14 +120,14 @@ impl Journal {
             .open(self.dir.join(format!("submit-{id}.lock")))?;
         file.try_lock()
             .map_err(|_| Error::other("Submission in progress"))?;
-        Ok(file)
+        Ok(SubmissionLock(file))
     }
     pub(crate) fn reserve(
         &mut self,
         s: &mut Session,
         uid: u64,
         next: Work,
-    ) -> io::Result<std::fs::File> {
+    ) -> io::Result<SubmissionLock> {
         let lock = self.submission_lock(s.id)?;
         let (_, g) = self
             .lease
@@ -395,6 +395,14 @@ mod tests {
         assert_eq!(db.list().unwrap().len(), 2);
     }
 }
+pub(crate) struct SubmissionLock(std::fs::File);
+impl Drop for SubmissionLock {
+    fn drop(&mut self) {
+        // A concurrently forked child can retain the descriptor until exec.
+        let _ = self.0.unlock();
+    }
+}
+
 #[test]
 fn submission_is_exclusive_and_exact() {
     let home = tempfile::tempdir().unwrap();
