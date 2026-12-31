@@ -1,3 +1,4 @@
+pub mod annotation;
 pub mod comparison;
 pub mod fold;
 pub mod presentation;

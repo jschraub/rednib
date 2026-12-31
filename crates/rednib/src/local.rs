@@ -5,6 +5,7 @@ use rednib_infra::{sessions::Journal, settings};
 use std::io::{self, Error};
 #[derive(Default)]
 pub struct Local {
+    pub editor: Option<crate::editor::Editor>,
     pub active: Option<Session>,
     pub db: Option<Journal>,
 }
@@ -28,6 +29,7 @@ impl Controls {
         self.local = Local {
             active: Some(s),
             db: Some(db),
+            ..Default::default()
         };
         Ok(())
     }
@@ -37,6 +39,47 @@ impl Controls {
         v: &mut Review,
         action: &str,
     ) -> Result<String, String> {
+        use rednib_core::annotation::{Destination, Item, Location};
+        let (name, scope) = action.split_once(' ').unwrap_or((action, ""));
+        if let Some(destination) = Destination::parse(name) {
+            self.local_action(c, v, "start")?;
+            let original = Location::capture(c, v, scope)?;
+            self.local.editor = Some(crate::editor::Editor::new(
+                Item {
+                    destination,
+                    original,
+                    text: String::new(),
+                    copied_from: None,
+                },
+                None,
+            ));
+            return Ok("Local only".into());
+        }
+        if matches!(name, "edit" | "copy" | "convert") {
+            let (num, target) = scope.split_once(' ').unwrap_or((scope, ""));
+            let i = num
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .ok_or("Specify item number")?;
+            let mut item = self
+                .local
+                .active
+                .as_ref()
+                .and_then(|s| s.work.items.get(i))
+                .ok_or("Unknown item")?
+                .clone();
+            if name != "edit" {
+                item.destination =
+                    Destination::parse(target).ok_or("Choose comment, instruction or note")?;
+                item.copied_from = Some(i + 1);
+            }
+            self.local.editor = Some(crate::editor::Editor::new(
+                item,
+                (name != "copy").then_some(i),
+            ));
+            return Ok("Editing locally".into());
+        }
         if matches!(
             action,
             "review file" | "review next" | "review hunk" | "undo mark"
@@ -84,6 +127,7 @@ impl Controls {
             self.local = Local {
                 active: Some(s),
                 db: Some(db),
+                ..Default::default()
             };
         }
         Ok(format!(

@@ -790,6 +790,42 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         }
         frame.render_widget(Paragraph::new(text), footer);
     }
+    if let Some(e) = &controls.local.editor {
+        hits.clear();
+        let area = Rect::new(
+            body.x,
+            body.bottom().saturating_sub((body.height / 2).max(3)),
+            body.width,
+            (body.height / 2).max(3),
+        )
+        .intersection(body);
+        clear_overlay(frame, area);
+        let a = &e.item.original;
+        let block = rule(Borders::ALL, theme)
+            .title(format!(
+                " {} / {:?} {}:{}-{} ",
+                e.item.destination.label(),
+                a.side,
+                safe(&a.path),
+                a.first,
+                a.last
+            ))
+            .title_bottom(" Ctrl+S Save   Tab Destination   Esc Cancel ");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let text = e.display();
+        let scroll = e.item.text[..e.cursor]
+            .matches('\n')
+            .count()
+            .saturating_sub(usize::from(inner.height.saturating_sub(1)));
+        frame.render_widget(
+            Paragraph::new(description_lines(&text).collect::<Vec<_>>())
+                .wrap(Wrap { trim: false })
+                .scroll((scroll as u16, 0)),
+            inner,
+        );
+        return;
+    }
     if let Some(input) = &controls.prompt {
         hits.clear();
         let area = frame.area().centered(Max(76), Max(6));
