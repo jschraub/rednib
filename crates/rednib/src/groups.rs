@@ -65,14 +65,9 @@ impl Groups {
             };
             if !all
                 && !loc.path.is_empty()
-                && !a.as_ref().is_some_and(|a| {
-                    a.path == loc.path
-                        && (loc.first == 0
-                            || a.revision == loc.revision.as_deref()
-                                && a.side == loc.side
-                                && a.last >= loc.first
-                                && a.first <= loc.last)
-                })
+                && !a
+                    .as_ref()
+                    .is_some_and(|a| (loc.first == 0 && a.path == loc.path) || item.covers(a))
             {
                 continue;
             }

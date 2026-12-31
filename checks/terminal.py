@@ -716,6 +716,11 @@ def annotations(binary, home):
         saved = step(fd, b"\x13")
         assert b"saved" in saved
         assert "saved.get" in header(headers[fd], target=6), "summary hid the next source line"
+        step(fd, DOWN)
+        assert header(headers[fd], target=4)[25] == "●"
+        assert header(headers[fd], target=5)[25] == "▶"
+        step(fd, b"\x1b[<0;26;4M")
+        assert "1 review draft" in header(headers[fd], target=5)
         del headers[fd]
         assert b"qwerty" in step(fd, b"\r")
         step(fd, b"\x1b")

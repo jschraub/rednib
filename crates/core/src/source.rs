@@ -201,14 +201,27 @@ pub struct Anchor<'a> {
 use crate::{Change, Review};
 impl Review {
     pub fn anchor<'a>(&self, change: &'a Change) -> Option<Anchor<'a>> {
+        let mut anchor = self.line_anchor(change, self.line, self.side)?;
+        if let Some(origin) = self.origin {
+            let start = change.files[self.open]
+                .lines
+                .get(origin)?
+                .number(anchor.side)?;
+            anchor.first = anchor.first.min(start);
+            anchor.last = anchor.last.max(start);
+        }
+        Some(anchor)
+    }
+    pub fn line_anchor<'a>(
+        &self,
+        change: &'a Change,
+        index: usize,
+        preferred: Side,
+    ) -> Option<Anchor<'a>> {
         let f = change.files.get(self.open)?;
-        let line = f.lines.get(self.line)?;
-        let side = line.side(self.side);
+        let line = f.lines.get(index)?;
+        let side = line.side(preferred);
         let current = line.number(side)?;
-        let start = f
-            .lines
-            .get(self.origin.unwrap_or(self.line))?
-            .number(side)?;
         let comparison = change
             .comparison
             .as_ref()
@@ -232,8 +245,8 @@ impl Review {
                 .or(revision),
             path,
             side,
-            first: start.min(current),
-            last: start.max(current),
+            first: current,
+            last: current,
         })
     }
     pub fn clear_range(&mut self) {
