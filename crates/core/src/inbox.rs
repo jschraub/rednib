@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Pull {
+    pub outside: bool,
     pub id: u64,
     pub number: u64,
     pub repo: String,
@@ -51,7 +52,14 @@ impl Pull {
                 age
             ),
             status,
-            description: self.body.clone(),
+            description: if self.outside {
+                format!(
+                    "Outside monitored repositories. {}\nAdd {} to repositories to enroll.",
+                    self.body, self.repo
+                )
+            } else {
+                self.body.clone()
+            },
             excerpt: format!("{} -> {} / {}", self.source, self.target, self.revision),
             ..Default::default()
         }

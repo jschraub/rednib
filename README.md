@@ -8,6 +8,8 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
+Combine `repositories = ["org/api"]`, `organizations = ["org"]`, `exclude = ["org/archive"]` and `account_requests = true` inside a workspace. Direct requests outside the monitored set are marked. Add a repository to `repositories` to enroll it. An incomplete refresh keeps the last complete snapshot on disk.
+
 Choose `--workspace NAME` with multiple named workspaces. Press `w` to cycle. Set a unique, stable `id` under each `[workspaces.NAME]` to retain its local data across renames. Use a new ID when reusing a name. Restore the old ID explicitly to reconnect. Without an ID the label is the storage key. Use `doctor` for local checks and `doctor --network` to verify an account.
 
 `github = "sam"` defaults to `gh`. To override it set `credentials.sam = { environment = "SAM_GITHUB_TOKEN" }`, `{ keyring = "rednib" }` (macOS Keychain or Linux `secret-tool`) or `{ command = ["/absolute/path/to/helper"] }` inside the workspace. Only use trusted settings. Credential commands execute locally and must return the token on stdout.
