@@ -11,7 +11,7 @@ use ratatui::{
 };
 use rednib_app::App;
 use rednib_core::{Action, Pane, Review};
-use rednib_infra::settings::Theme;
+use rednib_infra::{config::Accent, settings::Theme};
 
 fn safe(text: &str) -> String {
     text.chars()
@@ -24,10 +24,29 @@ fn description_lines(text: &str) -> impl Iterator<Item = Line<'static>> + '_ {
         .map(|line| Line::from(safe(&line.replace('\t', "    "))))
 }
 
-const GOLD: Color = Color::Rgb(255, 213, 115);
+const fn rgb(Accent([r, g, b]): Accent) -> Color {
+    Color::Rgb(r, g, b)
+}
+// Resolve this shared foreground in the final theme pass.
+const ACCENT: Color = rgb(Accent::ROSE);
+
+// Only apply shortcut styling to interface labels, never source or user text.
+fn hotkeys(mut text: &str) -> Line<'_> {
+    let mut spans = Vec::new();
+    while let Some((prefix, rest)) = text.split_once('[')
+        && let Some(end) = rest.find(']')
+    {
+        let (key, tail) = text[prefix.len()..].split_at(end + 2);
+        spans.push(Span::raw(prefix));
+        spans.push(Span::raw(key).fg(ACCENT));
+        text = tail;
+    }
+    spans.push(Span::raw(text));
+    Line::from(spans)
+}
 
 fn draw_pointer(frame: &mut Frame, area: Rect) {
-    frame.render_widget("▶".fg(GOLD).bold(), area);
+    frame.render_widget("▶".fg(ACCENT).bold(), area);
 }
 
 fn row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool) {
@@ -475,7 +494,7 @@ fn code_line(
             draw_pointer(frame, area)
         } else if index != view.line {
             let marker = if theme == Theme::Ascii { "|" } else { "┃" };
-            frame.render_widget(marker.fg(Color::Rgb(255, 145, 200)), area);
+            frame.render_widget(marker.fg(ACCENT), area);
         }
     }
 }
@@ -914,11 +933,7 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
     };
     let area = palette_area(frame.area());
     let theme = controls.prefs.theme;
-    let accent = if matches!(theme, Theme::Dark | Theme::Enhanced) {
-        Color::Rgb(255, 145, 200)
-    } else {
-        Color::Magenta
-    };
+    let accent = ACCENT;
     let block = rule(Borders::ALL, theme)
         .padding(Padding::horizontal(1))
         .title(if dialog.help { " Help " } else { " Commands " });
@@ -1094,7 +1109,7 @@ fn modal_hints(
             continue;
         }
         let rect = Rect::new(x, area.y, width, 1);
-        frame.render_widget(text.fg(Color::Reset), rect);
+        frame.render_widget(hotkeys(&text).fg(Color::Reset), rect);
         hits.add(rect, Target::Shortcut(action.command));
         x += width;
         shown += 1;
@@ -1202,20 +1217,16 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     let full = format!("  {}  /  {}", safe(&controls.workspace), identity);
     let fits = Span::raw(&full).width() + commands.len() + logo_width as usize <= left as usize;
     let title = if fits { full } else { format!("  {identity}") };
+    let mut heading = hotkeys(&commands);
+    heading.spans.insert(
+        0,
+        Span::raw(logo)
+            .bold()
+            .fg(if mono { Color::Reset } else { Color::Red }),
+    );
+    heading.spans.push(title.into());
     frame.render_widget(
-        Line::from(vec![
-            Span::raw(logo)
-                .bold()
-                .fg(if mono { Color::Reset } else { Color::Red }),
-            Span::raw(commands).fg(if mono {
-                Color::Reset
-            } else if matches!(theme, Theme::Dark | Theme::Enhanced) {
-                Color::Rgb(255, 145, 200)
-            } else {
-                Color::Magenta
-            }),
-            title.into(),
-        ]),
+        heading,
         Rect {
             width: left,
             ..header
@@ -1230,7 +1241,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             )
         }
     }
-    frame.render_widget(tag, rect);
+    frame.render_widget(hotkeys(&tag), rect);
     if header.height > 1 {
         let notice = safe(&controls.notice);
         let status = if let Some(refresh) = &controls.refresh_status {
@@ -1296,7 +1307,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             width: focused.width,
             ..footer
         };
-        let mut text = String::from("\n");
+        let mut text = String::new();
         let mut hints = hints;
         if footer.width < 66
             && let Some(i) = hints.iter().position(|cmd| *cmd == Review(Back))
@@ -1315,13 +1326,13 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                     _ => b.label,
                 };
                 let hint = format!(" [{key}] {label}  ");
-                if text.len() - 1 + hint.trim_end().len() > usize::from(footer.width) {
+                if text.len() + hint.trim_end().len() > usize::from(footer.width) {
                     continue;
                 }
                 if footer.height == 2 {
                     hits.add(
                         Rect::new(
-                            footer.x + (text.len() - 1) as u16,
+                            footer.x + text.len() as u16,
                             footer.y + 1,
                             hint.len() as u16,
                             1,
@@ -1333,7 +1344,10 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                 text.push_str(&hint);
             }
         }
-        frame.render_widget(Paragraph::new(text), footer);
+        frame.render_widget(
+            Paragraph::new(vec![Line::default(), hotkeys(&text)]),
+            footer,
+        );
     }
     if let Some(g) = &controls.local.groups
         && let Some(s) = &controls.local.active
@@ -1466,12 +1480,13 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             hits.add(command_rect, Target::Shortcut(Palette));
         }
         clear_overlay(frame, body);
-        let block =
-            rule(Borders::ALL, theme).title(if controls.board.preview && controls.board.fresh {
-                " Esc Back / F8 Confirm GitHub action "
+        let block = rule(Borders::ALL, theme).title(hotkeys(
+            if controls.board.preview && controls.board.fresh {
+                " [Esc] Back / [F8] Confirm GitHub action "
             } else {
-                " GitHub / Esc Back "
-            });
+                " GitHub / [Esc] Back "
+            },
+        ));
         let inner = block.inner(body);
         frame.render_widget(block, body);
         let bar = if theme == Theme::Ascii { "-" } else { "─" };
@@ -1523,16 +1538,16 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         } else {
             " [Enter] Continue  [Esc] Cancel"
         };
-        frame.render_widget(help, keys);
+        frame.render_widget(hotkeys(help), keys);
     } else if let Some(input) = &controls.prompt {
         hits.clear();
         let area = frame.area().centered(Max(76), Max(6));
         clear_overlay(frame, area);
-        let block = rule(Borders::ALL, theme).title(if app.state.review.is_some() {
+        let block = rule(Borders::ALL, theme).title(hotkeys(if app.state.review.is_some() {
             " Review [Enter] Run [Esc] Cancel "
         } else {
             " Local inbox [Enter] Apply [Esc] Cancel "
-        });
+        }));
         let [entry, help] = Layout::vertical([Length(1), Fill(1)]).areas(block.inner(area));
         frame.render_widget(block, area);
         input_line(frame, entry, ": ", input);
@@ -1581,7 +1596,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         } else {
             " Configuration [Esc] Back [Up/Down] Move "
         };
-        let block = rule(Borders::ALL, theme).title(title);
+        let block = rule(Borders::ALL, theme).title(hotkeys(title));
         let inner = block.inner(area);
         frame.render_widget(block, area);
         reader(
@@ -1602,10 +1617,18 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
     }
     let theme = controls.prefs.theme;
     let mono = controls.plain || matches!(theme, Theme::Mono | Theme::Ascii);
+    let accent = rgb(controls
+        .resolved
+        .as_ref()
+        .and_then(|r| r.settings.appearance.accent)
+        .unwrap_or(Accent::ROSE));
     for cell in &mut frame.buffer_mut().content {
-        let pointer = cell.fg == GOLD && cell.symbol() == "▶";
-        if pointer && !controls.prefs.show_icons() {
+        let accented = cell.fg == ACCENT;
+        if accented && cell.symbol() == "▶" && !controls.prefs.show_icons() {
             cell.set_symbol(">");
+        }
+        if accented {
+            cell.fg = accent;
         }
         if mono {
             cell.fg = Color::Reset;
@@ -1614,7 +1637,9 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
             cell.modifier.remove(Modifier::REVERSED);
             if cell.bg == Color::Reset {
                 cell.bg = Color::Rgb(66, 66, 66);
-                cell.fg = if pointer { GOLD } else { Color::White };
+                if !accented {
+                    cell.fg = Color::White;
+                }
             }
         } else if theme == Theme::Light {
             if cell.bg == Color::Reset {
@@ -2295,6 +2320,45 @@ mod tests {
     }
 
     #[test]
+    fn configured_accent_tracks_reload_and_respects_no_color() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut c = Controls::default();
+        c.config = Some(path.clone());
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        app.state.review.as_mut().unwrap().origin = Some(1);
+        let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        for (config, expected) in [
+            ("[appearance]\naccent='#12ab45'", Color::Rgb(18, 171, 69)),
+            ("[appearance]\naccent='broken'", Color::Rgb(18, 171, 69)),
+            ("", Color::Rgb(255, 145, 200)),
+        ] {
+            std::fs::write(&path, config).unwrap();
+            c.reload();
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let buf = term.backend().buffer();
+            assert_eq!(buf[(25, 3)].fg, expected);
+            assert_eq!(buf[(25, 4)].fg, expected);
+            for y in [0, 23] {
+                let x = (0..120).find(|&x| buf[(x, y)].symbol() == "[").unwrap();
+                assert_eq!(buf[(x + 1, y)].fg, expected);
+            }
+        }
+        c.plain = true;
+        term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+            .unwrap();
+        assert!(
+            term.backend()
+                .buffer()
+                .content
+                .iter()
+                .all(|cell| cell.fg == Color::Reset)
+        );
+    }
+
+    #[test]
     fn selecting_code_changes_only_its_background() {
         let mut app = App::load(&Demo);
         let _ = app.dispatch(Action::Open);
@@ -2338,7 +2402,7 @@ mod tests {
             let buf = term.backend().buffer();
             let y = 3 + i as u16;
             assert_eq!(buf[(25, y)].symbol(), "▶");
-            assert_eq!(buf[(25, y)].fg, GOLD);
+            assert_eq!(buf[(25, y)].fg, Color::Rgb(255, 145, 200));
             assert_eq!(buf[(26, y)].bg, color);
             assert_eq!(buf[(36, y)].bg, color);
             assert_eq!(buf[(38, y)].bg, Color::Rgb(66, 66, 66));
@@ -2346,7 +2410,7 @@ mod tests {
     }
 
     #[test]
-    fn pointer_is_gold_and_source_operators_are_unchanged() {
+    fn pointer_is_rose_and_source_operators_are_unchanged() {
         let mut app = App::load(&Demo);
         let _ = app.dispatch(Action::Open);
         app.changes[0].files[0].lines[0].text = "if a > b {".into();
@@ -2358,7 +2422,7 @@ mod tests {
                 .unwrap();
             let buf = term.backend().buffer();
             assert_eq!(buf[(25, 3)].symbol(), symbol);
-            assert_eq!(buf[(25, 3)].fg, Color::Rgb(255, 213, 115));
+            assert_eq!(buf[(25, 3)].fg, Color::Rgb(255, 145, 200));
             assert_eq!(buf[(25, 3)].bg, Color::Rgb(66, 66, 66));
             assert_eq!(buf[(26, 3)].bg, Color::DarkGray);
             let text: String = buf.content.iter().map(|cell| cell.symbol()).collect();
@@ -2430,7 +2494,7 @@ mod tests {
                     }
                     assert_eq!(buf[(right - 1, y as u16)].fg, color);
                     assert_eq!(buf[(right - 1, bottom)].fg, color);
-                    assert_eq!(buf[(x + 2, bottom)].fg, Color::Reset);
+                    assert_eq!(buf[(x + 2, bottom)].fg, Color::Rgb(255, 145, 200));
                     assert_eq!(buf[(x + 1, y as u16 + 1)].fg, Color::Reset);
                     controls.edit_key(crossterm::event::KeyCode::Tab.into());
                 }

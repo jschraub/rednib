@@ -23,7 +23,7 @@ Default to Unicode with ASCII fallback. Offer an Enhanced preset with optional N
 
 ## Layout
 
-Use Comfortable spacing throughout. Separate adjacent panes with shared rules. Keep workspace, change identity, important warnings and Ctrl+P in a compact header. Use the same full-width graphite selection and gold pointer in setup, inbox, file lists, command palette and both diff panes. Stop at the pane edge. Keep bulk marks and range markers distinct. Use reverse video and a visible pointer in monochrome. The accepted dark palette uses `#424242` for focus, `#FFD573` for the pointer and `#FF91C8` for the accent.
+Use Comfortable spacing throughout. Separate adjacent panes with shared rules. Keep workspace, change identity, important warnings and Ctrl+P in a compact header. Use the same full-width graphite selection (`#424242`) and pointer in setup, inbox, file lists, command palette and both diff panes. Stop at the pane edge. Keep bulk marks and range markers distinct. Use reverse video and a visible pointer in monochrome. Hotkeys, the pointer and the multi-line range marker share `appearance.accent`, which defaults to rose (`#FF91C8`).
 
 Pin up to three clickable shortcut hints to the bottom of the focused pane. Leave a blank row above them and stop dividers before that row. Moving the selection within a pane keeps the footer in place. When a dialog or editor takes focus, show its controls there instead. Use bracketed accent keys and neutral labels. Leave a gap around titles and shortcuts embedded in editor borders. Draw only the exposed border segments.
 

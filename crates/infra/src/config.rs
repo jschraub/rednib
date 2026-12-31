@@ -11,9 +11,35 @@ use std::{
 };
 use toml::Value;
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Accent(pub [u8; 3]);
+
+impl Accent {
+    pub const ROSE: Self = Self([255, 145, 200]);
+}
+
+impl TryFrom<String> for Accent {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        const INVALID: &str = "Expected an accent color in #RRGGBB format";
+        let digits = value
+            .strip_prefix('#')
+            .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or(INVALID)?;
+        let [_, r, g, b] = u32::from_str_radix(digits, 16)
+            .map_err(|_| INVALID)?
+            .to_be_bytes();
+        Ok(Self([r, g, b]))
+    }
+}
+
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Appearance {
+    /// Hotkeys, cursor and multi-line selection marker. Defaults to #FF91C8.
+    #[schemars(with = "Option<String>", regex(pattern = r"^#[0-9A-Fa-f]{6}$"))]
+    pub accent: Option<Accent>,
     pub preset: Option<Theme>,
     pub footer: Option<bool>,
     pub icons: Option<bool>,
@@ -240,6 +266,7 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         .cloned()
         .unwrap_or_default();
     let mut explanation = format!("Workspace {label}; files in order: {}", sources.join(", "));
+    let mut accent = None;
     for (scope, appearance, review, writing) in [
         (
             "global",
@@ -261,6 +288,8 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         ),
     ] {
         settings.footer = appearance.footer.or(settings.footer);
+        accent = appearance.accent.or(accent);
+        let [r, g, b] = accent.unwrap_or(Accent::ROSE).0;
         settings.icons = appearance.icons.or(settings.icons);
         settings.theme = appearance.preset.or(settings.theme);
         settings.mouse = appearance.mouse.or(settings.mouse);
@@ -278,7 +307,7 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         }
         settings.review.max_retries = review.max_retries.or(settings.review.max_retries);
         explanation.push_str(&format!(
-            "\n{scope}: footer={} mouse={} theme={:?} icons={} retries={} skills={} criteria={}",
+            "\n{scope}: footer={} mouse={} theme={:?} icons={} accent=#{r:02X}{g:02X}{b:02X} retries={} skills={} criteria={}",
             settings.footer.unwrap_or(true),
             settings.mouse.unwrap_or(true),
             settings.theme.unwrap_or_default(),
@@ -288,6 +317,7 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
             settings.review.criteria.as_ref().map_or(0, Vec::len)
         ));
     }
+    settings.appearance.accent = accent;
     Ok(Resolved {
         settings,
         workspace,
@@ -385,6 +415,21 @@ mod tests {
             original
         );
     }
+    #[test]
+    fn accent_inherits_and_rejects_invalid_colors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path,"[appearance]\naccent='#1234ab'\n[workspace.overrides.'org/api'.appearance]\naccent='#00CC88'").unwrap();
+        let global = resolve(&path, None, None).unwrap();
+        assert!(global.explanation.contains("accent=#1234AB"));
+        let repo = resolve(&path, None, Some("org/api")).unwrap();
+        assert!(repo.explanation.contains("accent=#00CC88"));
+        for bad in ["123456", "#123", "#aaaaag", "#12345678", "#+12345"] {
+            fs::write(&path, format!("[appearance]\naccent='{bad}'")).unwrap();
+            assert!(resolve(&path, None, None).is_err());
+        }
+    }
+
     #[test]
     fn included_paths_and_replacements() {
         let d = tempfile::tempdir().unwrap();

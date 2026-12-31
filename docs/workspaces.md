@@ -30,6 +30,7 @@ Use `[workspace]` for the default workspace or `[workspaces.<name>]` for named w
 ```toml
 [appearance]
 preset = "enhanced"
+accent = "#FF91C8"
 footer = false
 
 [workspace]

@@ -167,6 +167,13 @@ Click a row to select, double-click to open, or press `m` to release mouse captu
 
 Choose **Hide icons** in Commands if your font lacks the pin or header glyphs. Pinned rows show `Pin` at the right edge instead of 📌. **Show icons** restores the glyphs. The ASCII theme always uses text.
 
+Hotkeys, the cursor arrow and the multi-line selection marker share a rose accent (`#FF91C8`). Set a six-digit RGB color in `config.toml` to change them together:
+
+```toml
+[appearance]
+accent = "#72D6C9"
+```
+
 Interface choices are saved separately in `$XDG_STATE_HOME/rednib/interface.toml` (default `~/.local/state/rednib/interface.toml`). Top-level `mouse`, `footer`, `icons` and `theme` in `config.toml` override saved choices on launch and reload. Themes: `terminal`, `dark`, `light`, `enhanced` (Powerline font), `mono`, `ascii`. `NO_COLOR` disables color.
 
 ### Verify M1
