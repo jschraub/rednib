@@ -10,6 +10,8 @@ from terminal import session, command, receive, step, paste
 
 base, head = "a" * 40, "b" * 40
 date = "2026-01-01T00:00:00Z"
+replies = ("partial", "quota", "cancel", "denied")
+corrections = ("conflict", "permission", "delete")
 pull = dict(id=91, number=9, state="open", title="TestReview", user=dict(login="ren"),
             created_at=date, updated_at=date, draft=False, requested_reviewers=[dict(login="sam")],
             labels=[], assignees=[], head=dict(sha=head, ref="topic"),
@@ -54,7 +56,15 @@ class Host(BaseHTTPRequestHandler):
                 return
             if self.server.mode == "lost":
                 return
+            if self.server.mode == "delete":
+                return
+            if "resolveReviewThread" in query:
+                self.send_error(403)
+                return
             if "addPullRequestReviewThreadReply" in query:
+                if self.server.mode == "cancel":
+                    self.server.accepted.set()
+                    assert self.server.release.wait(5)
                 if self.server.mode == "quota":
                     self.send_error(429)
                     return
@@ -70,6 +80,12 @@ class Host(BaseHTTPRequestHandler):
         else:
             field = next(f for f in ("reviewThreads", "reviews", "comments") if f+"(" in query)
             nodes = []
+            if field == "comments" and self.server.mode in corrections:
+                changed = self.server.reads >= 3
+                nodes.append(dict(id="mine", body="intervening" if changed and self.server.mode == "conflict" else "old",
+                    author=dict(login="sam"), authorAssociation="MEMBER", viewerDidAuthor=True,
+                    viewerCanUpdate=not (changed and self.server.mode == "permission"), viewerCanDelete=True,
+                    url="https://github.com/org/ui/pull/9", createdAt=date, updatedAt=date))
             pending = self.server.mode == "pending" and self.server.reads > 1
             if field == "reviews" and ((self.server.mode in ("lost", "crash") and self.server.writes) or pending):
                 nodes.append(dict(id="result", state="PENDING" if pending else "COMMENTED", body="Looks good",
@@ -83,7 +99,7 @@ class Host(BaseHTTPRequestHandler):
                 nodes.append(dict(id="old", path="prior.rs", diffSide="LEFT", originalLine=7,
                     isOutdated=True, isResolved=False, viewerCanReply=False, viewerCanResolve=False,
                     viewerCanUnresolve=False, comments=dict(nodes=[], pageInfo=dict(hasNextPage=False))))
-                if self.server.mode in ("partial", "quota"):
+                if self.server.mode in replies:
                     messages = [dict(id="root", state="SUBMITTED", body="Review this",
                         author=dict(login="ren"), authorAssociation="MEMBER", viewerDidAuthor=False,
                         viewerCanUpdate=False, viewerCanDelete=False, url="https://github.com/org/ui/pull/9",
@@ -91,14 +107,14 @@ class Host(BaseHTTPRequestHandler):
                     for i, request in enumerate(self.server.writes, 1):
                         messages.append(dict(messages[0], id=str(i), viewerDidAuthor=True,
                                              body=request["variables"]["input"]["body"]))
-                    nodes.append(dict(nodes[0], id="active", isOutdated=False, viewerCanReply=True,
+                    nodes.append(dict(nodes[0], id="active", isOutdated=False, viewerCanReply=True, viewerCanResolve=True,
                                       comments=dict(nodes=messages, pageInfo=dict(hasNextPage=False))))
             data = dict(node={field: dict(nodes=nodes, pageInfo=dict(hasNextPage=more, endCursor="more"))})
         self.reply(dict(data=data))
 
 
 def workflow(test):
-    for mode in ("success", "lost", "crash", "pending", "push", "partial", "quota"):
+    for mode in ("success", "lost", "crash", "pending", "push", *replies, *corrections):
         scenario(test, mode)
 
 
@@ -107,6 +123,7 @@ def scenario(test, mode):
         host.writes = []
         host.reads = host.pages = 0
         host.mode = mode
+        host.accepted, host.release = threading.Event(), threading.Event()
         threading.Thread(target=host.serve_forever, daemon=True).start()
         args = [test, "--ignored", "--exact", "manual_review", "--nocapture"]
         with session(args, home, port=host.server_port, crash=mode=="crash") as (fd, process, initial):
@@ -118,18 +135,31 @@ def scenario(test, mode):
             if b"Submission" not in command(fd, b"submit"):
                 receive(fd, b"Submission")
             command(fd, b"summary Looks good")
-            if mode in ("partial", "quota"):
+            if mode in replies:
                 for i in range(3):
                     command(fd, b"reply 2")
                     paste(fd, f"Reply {i}".encode())
                     step(fd, b"\x13")
                 command(fd, b"approve")
+                if mode == "denied":
+                    if b"F8" not in command(fd, b"reply-resolve 1"):
+                        receive(fd, b"F8")
+            elif mode in corrections:
+                action = b"delete g1" if mode == "delete" else b"revise g1 updated"
+                if b"F8" not in command(fd, action):
+                    receive(fd, b"F8")
             else:
                 command(fd, b"comment-only")
             assert not host.writes
             os.write(fd, b"\x1b[19~\x1b[19~")
+            if mode == "cancel":
+                assert host.accepted.wait(5)
+                os.write(fd, b"\x1b")
+                receive(fd, b"topping")
+                host.release.set()
             if mode != "crash":
-                receive(fd, {"success": b"Reviewed", "lost": b"Uncertain"}.get(mode, b"Failed"))
+                receive(fd, {"success": b"Reviewed", "lost": b"Uncertain", "delete": b"Uncertain",
+                             "cancel": b"Cancelled"}.get(mode, b"Failed"))
                 process.terminate()
         if mode in ("lost", "crash"):
             with sqlite3.connect(next(Path(home).rglob("reviews.sqlite"))) as db:
@@ -144,15 +174,23 @@ def scenario(test, mode):
                 os.write(fd, b"q")
         host.shutdown()
         assert host.pages
-        if mode in ("push", "pending", "partial", "quota"):
-            count = {"partial": 3, "quota": 1}.get(mode, 0)
-            assert [r["variables"]["input"] for r in host.writes] == [
-                dict(pullRequestReviewThreadId="active", body=f"Reply {i}") for i in range(count)]
+        if mode in ("push", "pending", *replies, *corrections):
+            count = {"partial": 3, "quota": 1, "cancel": 1, "denied": 1}.get(mode, 0)
+            expected = [dict(pullRequestReviewThreadId="active", body=f"Reply {i}") for i in range(count)]
+            if mode == "denied":
+                expected.append(dict(threadId="active"))
+            if mode == "delete":
+                expected.append(dict(id="mine", clientMutationId="mine"))
+            assert [r["variables"]["input"] for r in host.writes] == expected
             with sqlite3.connect(next(Path(home).rglob("reviews.sqlite"))) as db:
                 state, work = db.execute("select state,work from reviews").fetchone()
                 assert state == "open" and json.loads(work)["selection"]["summary"] == "Looks good"
+                outcomes = [r["outcome"] for r in json.loads(work)["records"]]
+                if mode == "denied":
+                    assert outcomes == [{"Published": "1"}, {"Failed": "GitHub HTTP 403"}]
+                if mode == "cancel":
+                    assert outcomes == [{"Published": "1"}] + ["Cancelled"] * 3
                 if mode == "partial":
-                    outcomes = [r["outcome"] for r in json.loads(work)["records"]]
                     assert outcomes[:3] == [{"Published": str(i)} for i in range(1, 4)]
                     assert "Failed" in outcomes[3]
             return

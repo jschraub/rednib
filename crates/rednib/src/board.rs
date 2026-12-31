@@ -13,6 +13,7 @@ pub enum After {
 }
 #[derive(Default)]
 pub struct Board {
+    rendered: Option<(i64, i64, Preview)>,
     pub after: After,
     pub waiting: bool,
     pub completed: Option<(rednib_core::publication::Verdict, usize)>,
@@ -477,7 +478,8 @@ impl Controls {
         }
         true
     }
-    pub fn board_text(&self) -> String {
+    pub fn board_text(&mut self) -> String {
+        self.board.rendered = None;
         if self.sending() {
             return "Submitting / Esc stops subsequent operations. Published feedback stays public."
                 .into();
@@ -506,8 +508,12 @@ impl Controls {
         if self.board.preview
             && let (Some(s), Some(d)) = (&self.local.active, &self.board.data)
         {
-            return rednib_core::publication::Preview::prepare(s, d, &self.board.intent)
-                .render(s, d);
+            let plan = Preview::prepare(s, d, &self.board.intent);
+            let text = plan.render(s, d);
+            if self.board.fresh && self.prompt.is_none() {
+                self.board.rendered = Some((s.id, s.version, plan));
+            }
+            return text;
         }
         self.board.data.as_ref().map_or_else(
             || "No cached discussions".into(),
@@ -580,7 +586,14 @@ impl Controls {
             .clone()
             .ok_or("Read GitHub discussions first")?;
         let session = self.local.active.clone().ok_or("No review")?;
-        let plan = Preview::prepare(&session, &data, &self.board.intent);
+        let (id, version, plan) = self
+            .board
+            .rendered
+            .take()
+            .ok_or("Inspect the refreshed preview first")?;
+        if (id, version) != (session.id, session.version) || plan.intent != self.board.intent {
+            return Err("Review changed / inspect the refreshed preview".into());
+        }
         plan.confirm(&session, &data)?;
         let mut db = self.local.db.take().ok_or("No review writer")?;
         let stop = Arc::<AtomicBool>::default();

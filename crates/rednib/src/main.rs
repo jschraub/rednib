@@ -353,6 +353,8 @@ fn run(
                         if controls.board.visible
                             && controls.prompt.is_none()
                             && controls.local.editor.is_none()
+                            && controls.local.groups.is_none()
+                            && controls.dialog.is_none()
                             && key.kind != KeyEventKind::Release =>
                     {
                         controls.board_key(key.code)
