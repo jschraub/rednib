@@ -81,3 +81,5 @@ Diff::parse("CHANGELOG.md".into(),&format!("@@ -1,3 +1,3 @@\n # Unreleased\n \n-
         .collect()
     }
 }
+
+pub mod repository;
