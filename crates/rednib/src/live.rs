@@ -20,11 +20,12 @@ pub fn now() -> i64 {
         .as_secs() as i64
 }
 enum Page {
-    Repositories(Vec<Repo>),
+    Repositories(u64, Vec<Repo>),
     Pulls(u64, Discovery),
 }
 #[derive(Clone)]
 struct Source {
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pages: rednib_infra::github::PageCache,
     section: Section,
     target: Option<u64>,
@@ -39,7 +40,35 @@ struct Source {
     login: String,
     repo: Option<String>,
 }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ViewPosition {
+    section: &'static str,
+    hidden: bool,
+    filtered: bool,
+}
+
 impl Source {
+    fn position(&self) -> ViewPosition {
+        ViewPosition {
+            section: self.section.key(),
+            hidden: self.hidden,
+            filtered: !self.views.current.query.is_empty(),
+        }
+    }
+    fn navigation(&self, c: &mut Controls) {
+        let filtered = !self.views.current.query.is_empty();
+        (c.inbox_label, c.inbox_back) = match self.repo.as_deref() {
+            None => ("Repositories", None),
+            Some(_) if self.target.is_some() => ("Linked pull request", Some("repository")),
+            Some(_) if filtered => ("Filtered", Some("filter")),
+            Some(_) if self.hidden => ("Hidden", Some("hidden")),
+            Some(_) if self.section == Section::Mine => ("Mine", Some("inbox")),
+            Some(_) if self.section == Section::History => ("History", Some("inbox")),
+            Some("monitored") => ("Inbox", None),
+            Some(_) => ("Inbox", Some("repositories")),
+        };
+    }
+
     fn rows(&self, pulls: &[Pull], decisions: &Decisions) -> Vec<Change> {
         let time = now();
         let view = &self.views.current;
@@ -125,6 +154,7 @@ impl Source {
     }
     fn read(&self, previous: Vec<Pull>) -> Result<Page, Failure> {
         let mut api = Github::authenticate(&self.login, &self.credential)?;
+        api.cancel_when(self.cancelled.clone());
         api.pages = self.pages.clone();
         if self.uid.is_some_and(|id| id != api.account.id) {
             return Err(Failure::Mismatch);
@@ -170,7 +200,9 @@ impl Source {
                     },
                 )
             }),
-            None => api.repositories().map(Page::Repositories),
+            None => api
+                .repositories()
+                .map(|r| Page::Repositories(api.account.id, r)),
         }?;
         if let Page::Pulls(_, batch) = &mut page {
             let ids: std::collections::HashSet<_> = batch.pulls.iter().map(|p| p.id).collect();
@@ -214,11 +246,14 @@ impl Source {
     }
 }
 pub struct Live {
+    selections: std::collections::BTreeMap<ViewPosition, u64>,
+    repositories: Vec<Repo>,
     next: i64,
     heartbeat: i64,
     version: i64,
     observe: std::time::Instant,
     retry: i64,
+    limited_until: i64,
     follow_on_open: bool,
     decisions: Decisions,
     opened: Option<u64>,
@@ -227,6 +262,13 @@ pub struct Live {
     source: Source,
     pending: Option<Receiver<Result<Page, Failure>>>,
     pulls: Vec<Pull>,
+}
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.source
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 impl Live {
     fn alert(&self, p: &Pull, event: Event, key: &str, c: &mut Controls) {
@@ -295,6 +337,11 @@ impl Live {
         if args.is_empty() || args == ["--demo"] || cfg!(test) {
             return Ok(None);
         }
+        if c.resolved.is_none() {
+            return Err(io::Error::other(
+                "Cannot connect: check configuration and select --workspace NAME",
+            ));
+        }
         if !(2..=3).contains(&args.len())
             || args[0] != "--github"
             || !name(&args[1])
@@ -309,11 +356,7 @@ impl Live {
             .as_ref()
             .map_or("default", |s| s.label.as_str())
             .to_string();
-        let id = c
-            .resolved
-            .as_ref()
-            .and_then(|s| s.workspace.id.as_deref())
-            .unwrap_or(&workspace);
+        let id = c.storage.as_deref().unwrap_or(&workspace);
         let dir = settings::location("XDG_STATE_HOME", ".local/state")
             .ok_or(io::Error::other("Missing state directory"))?
             .join(id);
@@ -330,6 +373,7 @@ impl Live {
             || !config.organizations.is_empty()
             || config.account_requests;
         let source = Source {
+            cancelled: Default::default(),
             pages: Default::default(),
             section: Section::Inbox,
             target,
@@ -365,12 +409,16 @@ impl Live {
         let pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
         app.changes = source.rows(&pulls, &decisions);
         app.state = State::initial(&app.changes);
+        source.navigation(c);
         let mut live = Self {
+            selections: Default::default(),
+            repositories: vec![],
             next: 0,
             heartbeat: 0,
             version: -1,
             observe: std::time::Instant::now(),
             retry: 0,
+            limited_until: 0,
             follow_on_open,
             decisions,
             opened: None,
@@ -387,7 +435,17 @@ impl Live {
         }
         Ok(Some(live))
     }
-    pub fn refresh(&mut self, c: &mut Controls) {
+    pub fn retry(&mut self, c: &mut Controls) {
+        if self
+            .source
+            .cancelled
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            self.retry = 0;
+        }
+        self.refresh(c);
+    }
+    fn refresh(&mut self, c: &mut Controls) {
         if self.source.target.is_none()
             && let Some(scope) = &self.source.repo
             && !self.cache.owns()
@@ -398,13 +456,15 @@ impl Live {
             self.heartbeat = 0;
             return;
         }
-        if now() < self.retry {
-            c.notice = format!("Backoff: retry in {}s", self.retry - now());
+        let retry = self.retry.max(self.limited_until);
+        if now() < retry {
+            c.notice = format!("Backoff: retry in {}s", retry - now());
             return;
         }
         if self.pending.is_some() {
             return;
         }
+        self.source.cancelled = Default::default();
         let mut source = self.source.clone();
         source.follows = self
             .decisions
@@ -413,8 +473,14 @@ impl Live {
             .filter_map(|d| d.location.clone())
             .collect();
         c.workspace = format!(
-            "{} / loading @{} [Esc] Cancel",
-            source.workspace, source.login
+            "{} / loading @{} [Esc] {}",
+            source.workspace,
+            source.login,
+            if c.inbox_back.is_some() {
+                "Back"
+            } else {
+                "Cancel"
+            }
         );
         if let Some(t) = self.updated {
             c.workspace = format!(
@@ -452,7 +518,7 @@ impl Live {
                     if (request
                         || time >= self.next
                         || self.updated.is_some_and(|t| time - t >= interval))
-                        && time >= self.retry
+                        && time >= self.retry.max(self.limited_until)
                         && self.pending.is_none()
                     {
                         self.next = time + interval;
@@ -461,6 +527,9 @@ impl Live {
                     }
                 }
                 Ok(None) => {
+                    self.source
+                        .cancelled
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
                     self.pending = None;
                     if self.version < 0 {
                         c.workspace = format!(
@@ -476,12 +545,7 @@ impl Live {
                 }
             }
         }
-        if self.observe.elapsed().as_millis() >= 150
-            && app.state.review.is_none()
-            && c.dialog.is_none()
-            && c.prompt.is_none()
-            && !c.inspect
-        {
+        if self.observe.elapsed().as_millis() >= 150 && app.state.review.is_none() && !c.overlay() {
             self.observe = std::time::Instant::now();
             if let Ok(version) = self.cache.version()
                 && version != self.version
@@ -507,20 +571,101 @@ impl Live {
         changed
     }
     fn render(&mut self, app: &mut App) {
+        let previous = app.state.index(&app.changes).unwrap_or(0);
         app.changes = self.source.rows(&self.pulls, &self.decisions);
         self.source
             .marks
             .retain(|id| app.changes.iter().any(|r| r.id == *id));
         if app.state.index(&app.changes).is_none() {
-            app.state.selected = app.changes.first().map(|c| c.id);
+            app.state.selected = app
+                .changes
+                .get(previous)
+                .or_else(|| app.changes.last())
+                .map(|c| c.id);
         }
     }
+    fn leave_scope(&mut self) {
+        self.selections.clear();
+        self.source
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.pending = None;
+        self.cache.release();
+        self.source.marks.clear();
+        self.version = -1;
+        self.next = 0;
+        self.retry = 0;
+        self.heartbeat = 0;
+    }
+
+    fn show_repositories(&mut self, app: &mut App, c: &mut Controls) {
+        let Some(repo) = self.source.repo.take() else {
+            return;
+        };
+        self.leave_scope();
+        let repo_id = self.pulls.first().map_or(0, |p| p.repo_id);
+        self.pulls.clear();
+        self.updated = None;
+        self.source.navigation(c);
+        c.repository = None;
+        app.changes = self
+            .repositories
+            .iter()
+            .cloned()
+            .map(repository_row)
+            .collect();
+        if app.changes.is_empty() {
+            // A restored inbox can be opened before the first repository listing.
+            app.changes.push(repository_row(Repo {
+                id: repo_id,
+                full_name: repo.clone(),
+            }));
+        }
+        app.state.selected = app.changes.iter().find(|r| r.project == repo).map(|r| r.id);
+        if self.repositories.is_empty() {
+            self.refresh(c);
+        }
+        c.workspace = format!(
+            "{} / @{} / Choose repository",
+            self.source.workspace, self.source.login
+        );
+    }
+
+    fn change_view(&mut self, app: &mut App, update: impl FnOnce(&mut Source)) {
+        let previous = self.source.position();
+        update(&mut self.source);
+        let next = self.source.position();
+        if previous != next {
+            if let Some(id) = app.state.selected {
+                self.selections.insert(previous, id);
+            }
+            if let Some(id) = self.selections.get(&next) {
+                app.state.selected = Some(*id);
+            }
+        }
+        self.render(app);
+    }
+
     pub fn action(&mut self, action: &str, app: &mut App, c: &mut Controls) {
         if app.state.review.is_some() || self.source.repo.is_none() {
             c.notice = "Return to the inbox first".into();
             return;
         }
         c.notice.clear();
+        if action == "repositories" && c.inbox_back == Some("repositories") {
+            self.show_repositories(app, c);
+            return;
+        }
+        if action == "repository" && self.source.target.is_some() {
+            if let Some(repo) = self.source.repo.clone() {
+                self.open_repository(repo, app, c);
+            }
+            return;
+        }
+        if self.source.target.is_some() && !matches!(action, "follow" | "unfollow") {
+            c.notice = "Go back to the repository inbox first".into();
+            return;
+        }
         if let Some(section) = match action {
             "mine" => Some(Section::Mine),
             "history" => Some(Section::History),
@@ -529,12 +674,12 @@ impl Live {
         } {
             match self.cache.local(section.key()) {
                 Ok(views) => {
-                    self.source.views = views;
-                    self.source.section = section;
-                    self.source.hidden = false;
-                    self.source.marks.clear();
-                    self.render(app);
-                    c.notice = format!("View: {action}");
+                    self.change_view(app, |source| {
+                        source.views = views;
+                        source.section = section;
+                        source.hidden = false;
+                        source.marks.clear();
+                    });
                 }
                 Err(_) => c.notice = "Cannot load view".into(),
             }
@@ -550,15 +695,21 @@ impl Live {
                     c.notice = "Cannot save views".into();
                     return;
                 }
-                self.source.views = next;
-                self.render(app);
+                self.change_view(app, |source| source.views = next);
                 return;
             }
             Ok(None) => (),
         }
+        if self.source.section != Section::Inbox && matches!(action, "hidden" | "mark") {
+            c.notice = "Use :inbox first".into();
+            return;
+        }
         if action == "hidden" {
-            self.source.hidden = !self.source.hidden;
-            self.source.marks.clear();
+            self.change_view(app, |source| {
+                source.hidden = !source.hidden;
+                source.marks.clear();
+            });
+            return;
         } else if let Some(id) = app.state.selected {
             if action == "mark" {
                 if !self.source.marks.insert(id) {
@@ -579,20 +730,23 @@ impl Live {
                         return;
                     }
                 }
-                if self.cache.save("queue", &next).is_err() {
-                    c.notice = "Cannot save queue".into();
+                if self.cache.update_queue(&self.decisions, &next).is_err() {
+                    c.notice = "Queue changed or unavailable. Check storage and retry.".into();
                     return;
                 }
                 self.decisions = next;
                 self.source.marks.clear();
             }
+        } else {
+            c.notice = "No pull request selected".into();
         }
         self.render(app);
     }
     pub fn after_input(&mut self, app: &mut App, c: &mut Controls) {
+        self.source.navigation(c);
         if app.state.review.is_none() {
             if self.opened.take().is_some() {
-                app.changes = self.source.rows(&self.pulls, &self.decisions);
+                self.render(app);
             }
         } else if self.opened.is_none()
             && let Some(p) = self.pulls.iter().find(|p| Some(p.id) == app.state.selected)
@@ -600,7 +754,7 @@ impl Live {
             self.opened = Some(p.id);
             let mut next = self.decisions.clone();
             next.entry(p.id).or_default().mark(p);
-            if self.cache.save("queue", &next).is_ok() {
+            if self.cache.update_queue(&self.decisions, &next).is_ok() {
                 self.decisions = next;
             } else {
                 c.notice = "Cannot save seen state".into();
@@ -610,16 +764,42 @@ impl Live {
             && app.state.review.is_some()
             && let Some(i) = app.state.index(&app.changes)
         {
-            self.source.repo = Some(app.changes[i].project.clone());
-            self.heartbeat = 0;
-            app.state = Default::default();
-            app.changes.clear();
-            self.pending = None;
-            self.schedule(app, c);
+            self.open_repository(app.changes[i].project.clone(), app, c);
         }
+    }
+    fn open_repository(&mut self, repo: String, app: &mut App, c: &mut Controls) {
+        let snapshot = match self.cache.load(&repo) {
+            Ok(snapshot) => snapshot,
+            Err(_) => {
+                app.state.review = None;
+                c.notice = "Cannot load repository cache".into();
+                return;
+            }
+        };
+        self.leave_scope();
+        c.notice.clear();
+        self.updated = snapshot.as_ref().map(|s| s.updated);
+        self.pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
+        self.source.target = None;
+        self.follow_on_open = false;
+        c.repository = Some(repo.clone());
+        c.workspace = format!(
+            "{} / @{} / {repo}",
+            self.source.workspace, self.source.login
+        );
+        self.source.repo = Some(repo);
+        self.source.navigation(c);
+        app.state.review = None;
+        app.state.selected = None;
+        self.render(app);
+        self.schedule(app, c);
     }
     pub fn cancel(&mut self, c: &mut Controls) {
         if self.pending.take().is_some() {
+            self.source
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            self.retry = now() + self.source.config.sync.inbox;
             c.workspace = "Cancelled [r] Retry".into();
         }
     }
@@ -627,25 +807,33 @@ impl Live {
         if self.schedule(app, c) {
             return true;
         }
-        if app.state.review.is_some() || c.dialog.is_some() || c.prompt.is_some() || c.inspect {
+        if app.state.review.is_some() || c.overlay() {
             return false;
         }
         let time = now();
         let mut woke = vec![];
+        let mut modified = None;
         for p in &self.pulls {
-            if let Some(d) = self.decisions.get_mut(&p.id)
+            if let Some(d) = self.decisions.get(&p.id)
                 && d.hidden.is_some()
             {
-                let trigger = format!("{:?}", d.hidden);
-                if d.wake(p, time) {
-                    woke.push((p, trigger));
+                let mut next = d.clone();
+                if next.wake(p, time) {
+                    woke.push((p, format!("{:?}", d.hidden)));
+                }
+                if next.hidden != d.hidden {
+                    modified
+                        .get_or_insert_with(|| self.decisions.clone())
+                        .insert(p.id, next);
                 }
             }
         }
-        if !woke.is_empty() {
-            if self.cache.save("queue", &self.decisions).is_err() {
+        if let Some(next) = modified {
+            if self.cache.update_queue(&self.decisions, &next).is_err() {
                 c.notice = "Cannot save wake state".into();
+                return false;
             } else {
+                self.decisions = next;
                 for (p, key) in woke {
                     self.alert(p, Event::Wake, &key, c);
                 }
@@ -668,17 +856,19 @@ impl Live {
             self.source.workspace, self.source.login
         );
         match result {
-            Ok(Page::Repositories(repos)) => {
-                app.changes = repos
-                    .into_iter()
-                    .map(|r| Change {
-                        id: r.id,
-                        project: r.full_name.clone(),
-                        title: r.full_name,
-                        status: "Enter to browse pull requests".into(),
-                        ..Default::default()
-                    })
-                    .collect()
+            Ok(Page::Repositories(uid, repos)) => {
+                self.source.uid = Some(uid);
+                let selected = app
+                    .state
+                    .index(&app.changes)
+                    .map(|i| &app.changes[i].project);
+                app.state.selected = repos
+                    .iter()
+                    .find(|r| Some(&r.full_name) == selected)
+                    .map(|r| r.id);
+                app.changes = repos.iter().cloned().map(repository_row).collect();
+                self.repositories = repos;
+                c.notice.clear();
             }
             Ok(Page::Pulls(
                 uid,
@@ -701,11 +891,10 @@ impl Live {
                     return true;
                 }
                 if let Some((scope, error)) = failures.first() {
-                    self.retry = t + if failures.iter().any(|(_, e)| *e == Failure::Limited) {
-                        3600
-                    } else {
-                        60
-                    };
+                    self.retry = t + 60;
+                    if failures.iter().any(|(_, e)| *e == Failure::Limited) {
+                        self.limited_until = t + 3600;
+                    }
                     c.workspace = format!("Incomplete {scope}: {} [r] Retry", error.advice());
                     let fresh: std::collections::HashSet<_> = pulls.iter().map(|p| p.id).collect();
                     pulls.extend(
@@ -733,8 +922,15 @@ impl Live {
                 self.render(app);
             }
             Err(e) => {
-                if self.source.repo.is_some() && self.source.target.is_none() {
-                    self.retry = now() + if e == Failure::Limited { 3600 } else { 60 };
+                if e == Failure::Limited {
+                    self.limited_until = now() + 3600;
+                }
+                if self.source.repo.is_none() {
+                    c.notice = format!("Cannot list repositories: {} [r] Retry", e.advice());
+                    return true;
+                }
+                if self.source.target.is_none() {
+                    self.retry = now() + 60;
                 }
                 c.workspace = format!(
                     "{}: {} [r] Retry",
@@ -752,5 +948,15 @@ impl Live {
             app.state.selected = State::initial(&app.changes).selected;
         }
         true
+    }
+}
+
+fn repository_row(repo: Repo) -> Change {
+    Change {
+        id: repo.id,
+        project: repo.full_name.clone(),
+        title: repo.full_name,
+        status: "Enter to browse pull requests".into(),
+        ..Default::default()
     }
 }

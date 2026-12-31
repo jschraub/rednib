@@ -1,12 +1,18 @@
 # RedNib
 
-RedNib is a planned Rust terminal application for reviewing GitHub pull requests and GitLab merge requests on Linux and macOS.
+RedNib is a Rust terminal application for reviewing proposed changes on Linux and macOS. The current build supports a read-only GitHub.com inbox and a synthetic diff walkthrough.
 
 Start with a queue of review requests, read the diff, and submit feedback from the terminal. Reviewers can ask an agent to check a change against their usual criteria and instructions specific to that review. The reviewer controls what gets published. Manual review works independently of agent setup.
 
 The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next comes GitLab with Claude Code on macOS. Standalone Codex support follows.
 
 ## Project status
+
+Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` or `b` to return from pull request details to the inbox, then again to choose another repository. On an unconfigured launch you can also type `:connect LOGIN` and press Enter. No Git checkout of the reviewed repository is needed.
+
+In pull request details, use Up/Down, the wheel or a click to move the highlighted row. Files and Code shortcuts apply only to a diff. In the inbox, scroll over the preview to read more without changing the selected pull request. Back clears the active filter before leaving a view. From Mine, History or Hidden, Back returns to the inbox and restores the previous selection when it still exists.
+
+### Inbox reference
 
 `[workspace.alerts]` defaults to in-app delivery. Set `events = ["direct", "requested_again", "reply", "mention", "wake", "agent_complete", "agent_failed"]` to specify the default list explicitly. Optional events include `team`, `commit`, `ci`, `resolved`, `merged`, `closed`. A repository `alerts` table replaces the workspace policy. `bell = true`, `desktop = true` and `command = ["/absolute/path/to/helper"]` opt into external delivery. The helper receives one additional argument. `detail` is `minimal` by default, `restricted` for workspace and event or `full` for pull details. Conversation and agent signals are currently synthetic.
 
@@ -26,7 +32,7 @@ Monitored inboxes default to direct requests (including drafts), ready team requ
 
 Combine `repositories = ["org/api"]`, `organizations = ["org"]`, `exclude = ["org/archive"]` and `account_requests = true` inside a workspace. Direct requests outside the monitored set are marked. Add a repository to `repositories` to enroll it. An incomplete refresh keeps the last complete snapshot on disk.
 
-Choose `--workspace NAME` with multiple named workspaces. Press `w` to cycle. Set a unique, stable `id` under each `[workspaces.NAME]` to retain its local data across renames. Use a new ID when reusing a name. Restore the old ID explicitly to reconnect. Without an ID the label is the storage key. Use `doctor` for local checks and `doctor --network` to verify an account.
+Choose `--workspace NAME` with multiple named workspaces. Press `w` to cycle. Set a unique, stable `id` under each `[workspaces.NAME]` to retain its local data across renames. Use a new ID when reusing a name. Restore the old ID explicitly to reconnect. Without an ID RedNib assigns a local directory and retires the association when it sees the name removed from that configuration. It cannot detect removal and reuse between launches. Use `doctor` for local checks and `doctor --network` to verify an account.
 
 `github = "sam"` defaults to `gh`. To override it set `credentials.sam = { environment = "SAM_GITHUB_TOKEN" }`, `{ keyring = "rednib" }` (macOS Keychain or Linux `secret-tool`) or `{ command = ["/absolute/path/to/helper"] }` inside the workspace. Only use trusted settings. Credential commands execute locally and must return the token on stdout.
 
@@ -38,7 +44,9 @@ Use `rednib --github LOGIN` to connect the default workspace through an existing
 
 RedNib is in early development. Follow the [V1 roadmap](https://github.com/jschraub/rednib/issues/24) and [Wayfinder map](https://github.com/jschraub/rednib/issues/1).
 
-Run `cargo run --locked` from the checkout in a Linux or macOS terminal with current stable Rust. The inbox uses synthetic changes only. It needs no account, agent or Git access. Press `q` to quit.
+### Local development
+
+Use current stable Rust. Press `q` to quit. With no arguments a configured workspace connects automatically. Use `--demo` to stay offline.
 
 Run `cargo test --locked --workspace` for Rust tests. After `cargo build --locked`, run `python3 checks/terminal.py target/debug/rednib` to check terminal restoration with a disposable home.
 

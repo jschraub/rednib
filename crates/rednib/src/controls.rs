@@ -31,16 +31,32 @@ pub struct Binding {
 }
 
 impl Binding {
-    pub fn disabled(&self, app: &App) -> Option<&'static str> {
+    pub fn disabled(&self, app: &App, controls: &Controls) -> Option<&'static str> {
         use Action::*;
         let pane = app.state.review.as_ref().map(|v| v.focus);
         match self.command {
+            Command::Review(Open | Left | Right)
+            | Command::Zoom
+            | Command::Collapse
+            | Command::Grow
+            | Command::Shrink
+                if app.showing_details() =>
+            {
+                Some("No diff panes in details")
+            }
+            Command::Queue if pane.is_some() => Some("Return to the inbox first"),
+            Command::Review(Up | Down) if pane.is_none() && app.changes.is_empty() => {
+                Some("No rows to select")
+            }
             Command::Review(Open) if app.state.index(&app.changes).is_none() => {
                 Some("No change selected")
             }
             Command::Review(Open) if pane == Some(Pane::Code) => Some("Select a file in Files"),
             Command::Review(TogglePreview) if pane.is_some() => Some("Available in Inbox"),
-            Command::Review(Back | Left | Right) if pane.is_none() => Some("Open a change first"),
+            Command::Review(Back) if pane.is_none() && controls.inbox_back.is_none() => {
+                Some("Already at the top level")
+            }
+            Command::Review(Left | Right) if pane.is_none() => Some("Open a change first"),
             Command::Review(Left) if pane == Some(Pane::Files) => Some("Already in Files"),
             Command::Review(Right) if pane == Some(Pane::Code) => Some("Already in code"),
             _ => None,
@@ -61,7 +77,7 @@ pub fn bindings() -> Vec<Binding> {
             "show hide inbox",
             "p",
         ),
-        (Review(Back), "Back", "return inbox", "b Esc"),
+        (Review(Back), "Back", "return inbox repositories", "b Esc"),
         (Review(Up), "Move up", "previous", "Up"),
         (Review(Down), "Move down", "next", "Down"),
         (Palette, "Commands", "palette search", "Ctrl+P"),
@@ -137,7 +153,26 @@ fn fuzzy(query: &str, text: &str) -> bool {
         .all(|q| chars.any(|c| c == q))
 }
 
+#[derive(Default)]
+pub struct Reader {
+    pub row: u16,
+    pub last: u16,
+}
+
+impl Reader {
+    pub fn move_by(&mut self, delta: i16) {
+        self.row = self.row.saturating_add_signed(delta).min(self.last);
+    }
+}
+
 pub struct Controls {
+    pub preview_id: Option<u64>,
+    pub preview_offset: u16,
+    pub details: Reader,
+    pub configuration: Reader,
+    pub inbox_back: Option<&'static str>,
+    pub inbox_label: &'static str,
+    pub storage: Option<String>,
     pub prompt: Option<String>,
     pub submitted: Option<String>,
     pub config: Option<std::path::PathBuf>,
@@ -159,8 +194,15 @@ pub struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
+            preview_id: None,
+            preview_offset: 0,
+            details: Reader::default(),
+            configuration: Reader::default(),
+            inbox_back: None,
+            inbox_label: "Inbox",
             map: Keymap::resolve(&settings::Keyboard::default()).unwrap(),
             workspace: "Synthetic workspace".into(),
+            storage: None,
             prompt: None,
             submitted: None,
             config: None,
@@ -180,6 +222,10 @@ impl Default for Controls {
 }
 
 impl Controls {
+    pub fn overlay(&self) -> bool {
+        self.dialog.is_some() || self.inspect || self.prompt.is_some()
+    }
+
     pub fn reload(&mut self) {
         let Some(file) = &self.config else {
             return;
@@ -237,7 +283,7 @@ impl Controls {
         matches.sort_by_key(|b| {
             (
                 !b.label.eq_ignore_ascii_case(&dialog.query),
-                b.disabled(app).is_some(),
+                b.disabled(app, self).is_some(),
                 !b.label
                     .to_lowercase()
                     .starts_with(&dialog.query.to_lowercase()),
@@ -247,7 +293,7 @@ impl Controls {
     }
 
     pub fn invoke(&mut self, app: &mut App, command: Command) -> ControlFlow<()> {
-        if self.binding(app, command).disabled(app).is_some() {
+        if self.binding(app, command).disabled(app, self).is_some() {
             return ControlFlow::Continue(());
         }
         self.dialog = None;
@@ -292,7 +338,25 @@ impl Controls {
                 };
             }
             Command::Reload => self.reload(),
-            Command::Inspect => self.inspect = true,
+            Command::Inspect => {
+                self.configuration = Reader::default();
+                self.inspect = true;
+            }
+            Command::Review(Action::Up | Action::Down) if app.showing_details() => {
+                self.details
+                    .move_by(if command == Command::Review(Action::Up) {
+                        -1
+                    } else {
+                        1
+                    });
+            }
+            Command::Review(Action::Back) if app.showing_details() => {
+                self.details = Reader::default();
+                return app.dispatch(Action::Back);
+            }
+            Command::Review(Action::Back) if app.state.review.is_none() => {
+                self.submitted = self.inbox_back.map(str::to_owned);
+            }
             Command::Review(action) => return app.dispatch(action),
             Command::Palette | Command::Help => {
                 self.dialog = Some(Dialog {
@@ -320,8 +384,11 @@ impl Controls {
             return ControlFlow::Continue(());
         }
         if self.inspect {
-            if key.code == KeyCode::Esc {
-                self.inspect = false;
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('b') => self.inspect = false,
+                KeyCode::Up | KeyCode::Char('k') => self.configuration.move_by(-1),
+                KeyCode::Down | KeyCode::Char('j') => self.configuration.move_by(1),
+                _ => (),
             }
             return ControlFlow::Continue(());
         }

@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Constraint::*, Layout, Rect},
     style::{Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Padding, Paragraph, Wrap},
 };
 use rednib_app::App;
 use rednib_core::{Action, Pane, Review};
@@ -16,6 +16,11 @@ fn safe(text: &str) -> String {
     text.chars()
         .map(|ch| if ch.is_control() { '�' } else { ch })
         .collect()
+}
+
+fn description_lines(text: &str) -> impl Iterator<Item = Line<'static>> + '_ {
+    text.lines()
+        .map(|line| Line::from(safe(&line.replace('\t', "    "))))
 }
 
 fn row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool) {
@@ -29,10 +34,12 @@ fn row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool) {
         Style::new()
     };
     let pointer = if active { "> " } else { "  " };
-    frame.render_widget(
-        Paragraph::new(format!("{pointer}{}", safe(text))).style(style),
-        target,
-    );
+    frame.buffer_mut().set_style(target, style);
+    let content = Rect {
+        width: target.width.saturating_sub(1),
+        ..target
+    };
+    frame.render_widget(Paragraph::new(format!("{pointer}{}", safe(text))), content);
 }
 
 fn page(index: usize, height: u16) -> usize {
@@ -58,22 +65,32 @@ fn rule(borders: Borders, theme: Theme) -> Block<'static> {
     }
 }
 
-fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, c: &Controls) -> Rect {
+fn inbox(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    hits: &mut Hits,
+    controls: &mut Controls,
+) -> Rect {
+    if controls.preview_id != app.state.selected {
+        controls.preview_id = app.state.selected;
+        controls.preview_offset = 0;
+    }
     let Some(index) = app.state.index(&app.changes) else {
         frame.render_widget("No proposed changes", area);
         return area;
     };
-    let list = if app.state.preview_hidden || c.zoom || area.height < 5 {
+    let list = if app.state.preview_hidden || controls.zoom || area.height < 5 {
         area
     } else {
         let (layout, border) = if area.width >= 96 {
             (
-                Layout::horizontal([Percentage(c.prefs.inbox.clamp(25, 75)), Fill(1)]),
+                Layout::horizontal([Percentage(controls.prefs.inbox.clamp(25, 75)), Fill(1)]),
                 Borders::LEFT,
             )
         } else {
             (
-                Layout::vertical([Percentage(c.prefs.inbox.clamp(25, 75)), Fill(1)]),
+                Layout::vertical([Percentage(controls.prefs.inbox.clamp(25, 75)), Fill(1)]),
                 Borders::TOP,
             )
         };
@@ -91,22 +108,34 @@ fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, c: &Controls
             }
         };
         hits.add(edge, Target::Divider(area, vertical));
-        let block = rule(border, c.prefs.theme);
+        let block = rule(border, controls.prefs.theme).padding(Padding::horizontal(1));
+        let inner = block.inner(preview);
+        hits.add(inner, Target::Preview);
         let c = &app.changes[index];
-        let lines = vec![
-            Line::from(format!(" {}  #{}", safe(&c.project), c.id)).bold(),
-            Line::from(format!(" {}", safe(&c.status))).italic(),
+        let mut lines = vec![
+            Line::from(if c.id == 0 {
+                safe(&c.project)
+            } else {
+                format!("{}  #{}", safe(&c.project), c.id)
+            })
+            .bold(),
+            Line::from(safe(&c.status)).italic(),
             Line::default(),
-            Line::from(format!(" {}", safe(&c.description))),
-            Line::default(),
-            Line::from(format!(" + {}", safe(&c.excerpt))),
         ];
-        frame.render_widget(
-            Paragraph::new(lines)
-                .block(block)
-                .wrap(Wrap { trim: false }),
-            preview,
-        );
+        lines.extend(description_lines(&c.description));
+        lines.push(Line::default());
+        lines.push(Line::from(format!("+ {}", safe(&c.excerpt))));
+        let text = Paragraph::new(lines).wrap(Wrap { trim: false });
+        if controls.preview_offset > 0 {
+            let last = text
+                .line_count(inner.width)
+                .saturating_sub(inner.height.into());
+            controls.preview_offset = controls
+                .preview_offset
+                .min(u16::try_from(last).unwrap_or(u16::MAX));
+        }
+        frame.render_widget(block, preview);
+        frame.render_widget(text.scroll((controls.preview_offset, 0)), inner);
         list
     };
     let first = page(index, list.height);
@@ -127,10 +156,44 @@ fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, c: &Controls
             } else {
                 format!("#{}  {}", c.id, c.title)
             },
-            index == first + y,
+            !controls.overlay() && index == first + y,
         );
     }
     list
+}
+
+fn reader(
+    frame: &mut Frame,
+    area: Rect,
+    text: Paragraph,
+    cursor: &mut crate::controls::Reader,
+    hits: &mut Hits,
+    focused: bool,
+) {
+    if area.is_empty() {
+        return;
+    }
+    let content = Rect {
+        x: area.x + 2,
+        width: area.width.saturating_sub(3),
+        ..area
+    };
+    let text = text.wrap(Wrap { trim: false });
+    cursor.last =
+        u16::try_from(text.line_count(content.width).saturating_sub(1)).unwrap_or(u16::MAX);
+    cursor.row = cursor.row.min(cursor.last);
+    let first = (page(cursor.row.into(), area.height) as u16)
+        .min(cursor.last.saturating_sub(area.height - 1));
+    frame.render_widget(text.scroll((first, 0)), content);
+    if !focused {
+        return;
+    }
+    let active = Rect::new(area.x, area.y + (cursor.row - first), area.width, 1);
+    frame.render_widget(">", active);
+    frame
+        .buffer_mut()
+        .set_style(active, Style::new().reversed().bold());
+    hits.add(area, Target::Text(first));
 }
 
 fn review(
@@ -139,12 +202,37 @@ fn review(
     area: Rect,
     view: &Review,
     hits: &mut Hits,
-    c: &Controls,
+    c: &mut Controls,
 ) -> Rect {
     let Some(change) = app.state.index(&app.changes).map(|i| &app.changes[i]) else {
         return area;
     };
     let files = &change.files;
+    let Some(file) = files.get(view.open) else {
+        if files.is_empty() && !change.excerpt.is_empty() {
+            let mut lines = vec![
+                Line::from(safe(&change.title)),
+                Line::from(safe(&change.status)),
+                Line::from(safe(&change.excerpt)),
+                Line::default(),
+            ];
+            lines.extend(description_lines(&change.description));
+            lines.push(Line::default());
+            lines.push(Line::from("Diff unavailable in this milestone"));
+            let focused = !c.overlay();
+            reader(
+                frame,
+                area,
+                Paragraph::new(lines),
+                &mut c.details,
+                hits,
+                focused,
+            );
+        } else {
+            frame.render_widget("No changed files", area);
+        }
+        return area;
+    };
     let (tree, code) = if area.width >= 56 && !c.zoom && !c.prefs.collapsed {
         let [tree, divider, code] = Layout::horizontal([
             Length(c.prefs.files.clamp(14, area.width - 32)),
@@ -174,35 +262,17 @@ fn review(
                 tree,
                 i - first,
                 &file.path,
-                view.focus == Pane::Files && i == view.highlighted,
+                !c.overlay() && view.focus == Pane::Files && i == view.highlighted,
             );
         }
     }
-    let Some(file) = files.get(view.open) else {
-        if change.files.is_empty() && !change.excerpt.is_empty() {
-            frame.render_widget(
-                Paragraph::new(format!(
-                    "{}\n{}\n{}\n\n{}\n\nDiff unavailable in this milestone",
-                    safe(&change.title),
-                    safe(&change.status),
-                    safe(&change.excerpt),
-                    safe(&change.description)
-                ))
-                .wrap(Wrap { trim: false }),
-                area,
-            );
-        } else {
-            frame.render_widget("No changed files", area);
-        }
-        return area;
-    };
     if code.is_empty() {
         return tree;
     }
     let [name, lines] = Layout::vertical([Length(1), Fill(1)]).areas(code);
-    frame.render_widget(Line::from(safe(&file.path)).bold(), name);
+    frame.render_widget(Line::from(format!("  {}", safe(&file.path))).bold(), name);
     if file.lines.is_empty() {
-        frame.render_widget("Diff unavailable", lines);
+        frame.render_widget("  Diff unavailable", lines);
     }
     let first = page(view.line, lines.height);
     hits.add(lines, Target::List(Some(Pane::Code), first));
@@ -218,7 +288,7 @@ fn review(
             lines,
             i - first,
             text,
-            view.focus == Pane::Code && view.line == i,
+            !c.overlay() && view.focus == Pane::Code && view.line == i,
         );
     }
     if view.focus == Pane::Files {
@@ -228,8 +298,31 @@ fn review(
     }
 }
 
+fn clear_overlay(frame: &mut Frame, area: Rect) {
+    // Clear also the leading cell if the dialog starts on a wide glyph's second cell.
+    if area.x > frame.area().x && !area.is_empty() {
+        for y in area.top()..area.bottom() {
+            let cell = &mut frame.buffer_mut()[(area.x - 1, y)];
+            if Span::raw(cell.symbol()).width() > 1 {
+                cell.reset();
+            }
+        }
+    }
+    frame.render_widget(ratatui::widgets::Clear, area);
+}
+
+fn input_line(frame: &mut Frame, area: Rect, prefix: &str, value: &str) {
+    let [label, input] = Layout::horizontal([Length(prefix.len() as u16), Fill(1)]).areas(area);
+    frame.render_widget(prefix, label);
+    let line = Line::from(safe(value));
+    if line.width() > usize::from(input.width) {
+        frame.render_widget(line.right_aligned(), input);
+    } else {
+        frame.render_widget(line, input);
+    }
+}
+
 fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
-    use ratatui::widgets::Clear;
     let Some(dialog) = &controls.dialog else {
         return;
     };
@@ -240,10 +333,10 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
         " Commands "
     });
     let inner = block.inner(area);
-    frame.render_widget(Clear, area);
+    clear_overlay(frame, area);
     frame.render_widget(block, area);
     let [query, rows, hints] = Layout::vertical([Length(1), Fill(1), Length(1)]).areas(inner);
-    frame.render_widget(format!(" / {}", safe(&dialog.query)), query);
+    input_line(frame, query, " / ", &dialog.query);
     let first = page(dialog.selected, rows.height);
     hits.clear();
     hits.add(rows, Target::Result(first));
@@ -269,14 +362,18 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
                 b.label
             },
             b.keys.join(", "),
-            b.disabled(app).unwrap_or("")
+            b.disabled(app, controls).unwrap_or("")
         );
         row(frame, rows, i - first, &text, i == dialog.selected);
     }
-    frame.render_widget(" [Up/Down] Select  [Enter] Run  [Esc] Cancel", hints);
+    let hint = results
+        .get(dialog.selected)
+        .and_then(|b| b.disabled(app, controls))
+        .unwrap_or(" [Up/Down] Select  [Enter] Run  [Esc] Cancel");
+    frame.render_widget(hint, hints);
 }
 
-pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
+pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits) {
     use Action::*;
     use Command::{Help, Palette, Review};
     let show = controls.prefs.footer && frame.area().height >= 7;
@@ -325,10 +422,15 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) 
             format!(
                 "  {}  /  {}",
                 safe(&controls.workspace),
-                if app.state.review.is_some() {
+                if app.state.review.is_some()
+                    && let Some(i) = app.state.index(&app.changes)
+                    && app.changes[i].files.is_empty()
+                {
+                    safe(&app.changes[i].project)
+                } else if app.state.review.is_some() {
                     format!("#{}", app.state.selected.unwrap_or_default())
                 } else {
-                    "Inbox".into()
+                    controls.inbox_label.into()
                 }
             )
             .into(),
@@ -344,19 +446,34 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) 
     let (focused, hints) = if let Some(view) = &app.state.review {
         (
             review(frame, app, body, view, hits, controls),
-            match view.focus {
-                Pane::Files => [Review(Open), Review(Right), Review(Back)],
-                Pane::Code => [Review(Left), Review(Back), Help],
+            if app.showing_details() {
+                [Review(Back), Review(Up), Review(Down)]
+            } else {
+                match view.focus {
+                    Pane::Files => [Review(Open), Review(Right), Review(Back)],
+                    Pane::Code => [Review(Left), Review(Back), Help],
+                }
             },
         )
     } else {
         (
             inbox(frame, app, body, hits, controls),
-            [Review(Open), Review(TogglePreview), Review(Quit)],
+            [
+                Review(Open),
+                Review(TogglePreview),
+                Review(if controls.inbox_back.is_some() {
+                    Back
+                } else {
+                    Quit
+                }),
+            ],
         )
     };
-    if controls.dialog.is_some() {
-        palette(frame, app, controls, hits);
+    if controls.overlay() {
+        hits.clear();
+        if controls.dialog.is_some() {
+            palette(frame, app, controls, hits);
+        }
     } else {
         let footer = Rect {
             x: focused.x,
@@ -366,6 +483,9 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) 
         let mut text = String::from("\n");
         for command in hints {
             let b = controls.binding(app, command);
+            if b.disabled(app, controls).is_some() {
+                continue;
+            }
             if let Some(key) = b.keys.first() {
                 let hint = format!(" [{key}] {}  ", b.label);
                 if text.len() - 1 + hint.trim_end().len() > usize::from(footer.width) {
@@ -391,22 +511,31 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) 
     if let Some(input) = &controls.prompt {
         hits.clear();
         let area = frame.area().centered(Max(76), Max(6));
-        frame.render_widget(ratatui::widgets::Clear, area);
-        frame.render_widget(Paragraph::new(format!(": {}\nmark | pin | unpin | seen | follow | unfollow | hidden | restore\nsnooze MINUTES | commit | ready | passing | request | update | dismiss",safe(input))).wrap(Wrap{trim:false}).block(rule(Borders::ALL,theme).title(" Local inbox [Enter] Apply [Esc] Cancel ")),area);
+        clear_overlay(frame, area);
+        let block = rule(Borders::ALL, theme).title(" Local inbox [Enter] Apply [Esc] Cancel ");
+        let [entry, help] = Layout::vertical([Length(1), Fill(1)]).areas(block.inner(area));
+        frame.render_widget(block, area);
+        input_line(frame, entry, ": ", input);
+        frame.render_widget(Paragraph::new("mark | pin | unpin | seen | follow | unfollow | hidden | restore\nsnooze MINUTES | commit | ready | passing | request | update | dismiss").wrap(Wrap{trim:false}),help);
     }
     if controls.inspect {
         hits.clear();
         let area = frame.area().centered(Max(90), Max(16));
-        frame.render_widget(ratatui::widgets::Clear, area);
+        clear_overlay(frame, area);
         let text = controls
             .resolved
             .as_ref()
             .map_or("Configuration unavailable", |s| &s.explanation);
-        frame.render_widget(
-            Paragraph::new(text)
-                .wrap(Wrap { trim: false })
-                .block(rule(Borders::ALL, theme).title(" Configuration [Esc] Back ")),
-            area,
+        let block = rule(Borders::ALL, theme).title(" Configuration [Esc] Back [Up/Down] Move ");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        reader(
+            frame,
+            inner,
+            Paragraph::new(text),
+            &mut controls.configuration,
+            hits,
+            true,
         );
     }
     if !mono && theme != Theme::Terminal {
@@ -444,7 +573,7 @@ mod tests {
     fn screen(app: &App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|f| draw(f, app, &Controls::default(), &mut Hits::default()))
+            .draw(|f| draw(f, app, &mut Controls::default(), &mut Hits::default()))
             .unwrap();
         terminal
             .backend()
@@ -486,7 +615,7 @@ mod tests {
         assert!(!screen(&app, 44, 18).contains("CHANGELOG"));
         let _ = c.invoke(&mut app, Command::Zoom);
         let mut term = Terminal::new(TestBackend::new(110, 24)).unwrap();
-        term.draw(|f| draw(f, &app, &c, &mut Hits::default()))
+        term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
             .unwrap();
         assert!(
             !term
@@ -501,6 +630,209 @@ mod tests {
         let _ = c.invoke(&mut app, Command::Zoom);
         assert_eq!(app.state, original);
         assert_eq!(screen(&app, 110, 24), wide);
+    }
+
+    #[test]
+    fn preview_and_details_preserve_description_layout() {
+        let mut app = App::load(&Demo);
+        app.changes[0].files.clear();
+        app.changes[0].description =
+            "## Summary\r\n\r\n\tqueue → rows\n## Evidence\n\x1b[2J".into();
+        let preview = screen(&app, 120, 30);
+        let _ = app.dispatch(Action::Open);
+        for text in [preview, screen(&app, 120, 30)] {
+            let cells: Vec<_> = text.chars().collect();
+            let lines: Vec<String> = cells.chunks(120).map(|row| row.iter().collect()).collect();
+            let start = lines
+                .iter()
+                .position(|line| line.contains("## Summary"))
+                .unwrap();
+            let column = lines[start]
+                .split_once("## Summary")
+                .unwrap()
+                .0
+                .chars()
+                .count();
+            for (offset, expected) in ["## Summary", "", "    queue → rows", "## Evidence", "�[2J"]
+                .iter()
+                .enumerate()
+            {
+                let line: String = lines[start + offset].chars().skip(column).collect();
+                assert_eq!(line.trim_end(), *expected);
+            }
+        }
+    }
+
+    #[test]
+    fn preview_wheel_scrolls_without_moving_the_inbox_selection() {
+        let mut app = App::load(&Demo);
+        app.changes[0].description = "long description\n".repeat(30);
+        let mut c = Controls::default();
+        let mut term = Terminal::new(TestBackend::new(120, 16)).unwrap();
+        let mut hits = Hits::default();
+        term.draw(|f| draw(f, &app, &mut c, &mut hits)).unwrap();
+        let initial = term.backend().buffer().clone();
+        let before = app.state.clone();
+        let mut pointer = crate::mouse::Pointer::default();
+        let wheel = crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::ScrollDown,
+            column: 80,
+            row: 5,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = pointer.handle(wheel, &hits, &mut c, &mut app);
+        term.draw(|f| draw(f, &app, &mut c, &mut hits)).unwrap();
+        assert_eq!(before, app.state);
+        assert!(term.backend().buffer() != &initial);
+        for action in [Action::Down, Action::Up] {
+            let _ = app.dispatch(action);
+            term.draw(|f| draw(f, &app, &mut c, &mut hits)).unwrap();
+        }
+        assert_eq!(term.backend().buffer(), &initial);
+    }
+
+    #[test]
+    fn dialog_takes_focus_and_keeps_the_end_of_long_input_visible() {
+        let mut app = App::load(&Demo);
+        let mut c = Controls::default();
+        let _ = c.invoke(&mut app, Command::Queue);
+        c.prompt = Some(format!("filter {}TAIL", "界".repeat(120)));
+        let mut term = Terminal::new(TestBackend::new(50, 24)).unwrap();
+        term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+            .unwrap();
+        let cells = &term.backend().buffer().content;
+        let text: String = cells.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("TAIL"));
+        assert!(!text.contains("Toggle preview"));
+        assert!(
+            !cells
+                .iter()
+                .any(|cell| cell.modifier.contains(Modifier::REVERSED))
+        );
+    }
+
+    #[test]
+    fn details_mouse_and_keys_share_one_cursor() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let mut app = App::load(&Demo);
+        app.changes[0].files.clear();
+        let mut c = Controls::default();
+        let _ = c.invoke(&mut app, Command::Review(Action::Open));
+        let mut term = Terminal::new(TestBackend::new(96, 18)).unwrap();
+        let mut hits = Hits::default();
+        term.draw(|f| draw(f, &app, &mut c, &mut hits)).unwrap();
+        let mut pointer = crate::mouse::Pointer::default();
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 5,
+            row: 4,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        let _ = pointer.handle(click, &hits, &mut c, &mut app);
+        assert_eq!(c.details.row, 2);
+        let _ = pointer.handle(
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                ..click
+            },
+            &hits,
+            &mut c,
+            &mut app,
+        );
+        assert_eq!(c.details.row, 3);
+        let _ = c.invoke(&mut app, Command::Review(Action::Up));
+        assert_eq!(c.details.row, 2);
+    }
+
+    #[test]
+    fn details_have_one_visible_cursor_and_no_file_commands() {
+        use Action::*;
+        let mut app = App::load(&Demo);
+        app.changes[0].files.clear();
+        app.changes[0].description = format!("{}END", "wrapped words ".repeat(80));
+        let mut c = Controls::default();
+        let _ = c.invoke(&mut app, Command::Review(Open));
+        let mut term = Terminal::new(TestBackend::new(48, 12)).unwrap();
+        let mut hits = Hits::default();
+        let mut render = |app: &App, c: &mut Controls| {
+            term.draw(|f| draw(f, app, c, &mut hits)).unwrap();
+            term.backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        let before = render(&app, &mut c);
+        for action in [Left, Right, Open] {
+            let _ = c.invoke(&mut app, Command::Review(action));
+            assert_eq!(render(&app, &mut c), before);
+        }
+        assert!(before.contains("> ") && before.contains("Back") && !before.contains("Files"));
+        let _ = c.invoke(&mut app, Command::Review(Down));
+        assert_ne!(before, render(&app, &mut c));
+        for _ in 0..100 {
+            let _ = c.invoke(&mut app, Command::Review(Down));
+        }
+        assert!(render(&app, &mut c).contains("> Diff unavailable"));
+        let _ = c.invoke(&mut app, Command::Review(Back));
+        assert!(app.state.review.is_none());
+    }
+
+    #[test]
+    fn metadata_has_no_files_boundary() {
+        let mut app = App::load(&Demo);
+        app.changes[0].files.clear();
+        app.changes[0].title = "A long title that crosses the old Files pane".into();
+        let _ = app.dispatch(Action::Open);
+        let text = screen(&app, 96, 18);
+        assert!(!text.contains('│'), "orphaned Files divider in metadata");
+    }
+
+    #[test]
+    fn boundary_clearance() {
+        let mut app = App::load(&Demo);
+        app.changes[0].title = "X".repeat(150);
+        app.changes[0].description = "body ".repeat(50);
+        let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        terminal
+            .draw(|f| draw(f, &app, &mut Controls::default(), &mut Hits::default()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        for y in 2..32 {
+            assert_eq!(buf[(66, y)].symbol(), "│");
+            assert_eq!(
+                buf[(65, y)].symbol(),
+                " ",
+                "text against left of divider at {y}"
+            );
+            assert_eq!(
+                buf[(67, y)].symbol(),
+                " ",
+                "text against right of divider at {y}"
+            );
+        }
+    }
+
+    #[test]
+    fn wide_text_cannot_cross_dialog_boundary() {
+        let mut app = App::load(&Demo);
+        app.changes[0].title = "界".repeat(80);
+        let mut c = Controls::default();
+        let _ = c.invoke(&mut app, Command::Palette);
+        for width in 96..102 {
+            let mut terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
+            terminal
+                .draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let x = buf.area.centered(Max(72), Max(17)).x;
+            assert_eq!(buf[(x, 2)].symbol(), "│");
+            assert!(
+                Line::from(buf[(x - 1, 2)].symbol()).width() <= 1,
+                "wide character spans border at {x}"
+            );
+        }
     }
 
     #[test]

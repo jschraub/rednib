@@ -14,7 +14,7 @@ pub struct Decision {
     pub requested: bool,
     pub updated: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Until {
     Time(i64),
     Passing,

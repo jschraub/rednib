@@ -4,6 +4,7 @@ pub mod config;
 pub mod github;
 pub mod notify;
 pub mod settings;
+pub mod workspaces;
 use rednib_core::{Change, Diff};
 
 pub struct Demo;
