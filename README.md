@@ -8,6 +8,8 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
+`rednib open https://github.com/org/api/pull/42 --github sam` opens a temporary selection. Use `follow` instead of `open` to include it in future monitored refreshes. `:unfollow` removes the local association. Use `--workspace NAME` to disambiguate. Enrollment is explicit through the workspace `repositories` list. GitHub subscriptions are unchanged.
+
 In the live inbox press `:` and type an action. `mark` toggles bulk selection. Use `pin`, `seen`, `follow`, `snooze 60`, `commit`, `request`, `passing`, `ready`, `update` or `dismiss`. Toggle `hidden` to inspect hidden rows and `restore` to wake one.
 
 Try `filter repo:api draft:false lines:<200`, `sort recent`, `group` (by repository), `columns` (compact), `save small` and `view small`. `filter` alone clears the search. Other terms: `author`, `label`, `status`, `age` (days), `files`, `ci`, `discussions`, `findings`. Unknown counts never match zero. File-defined views use `[workspace.views]` with entries like `ready = "draft:false"`.

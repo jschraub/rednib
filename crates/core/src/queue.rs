@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Decision {
+    pub location: Option<(String, u64)>,
     pub pinned: bool,
     pub followed: bool,
     pub hidden: Option<Until>,
@@ -47,7 +48,10 @@ impl Decision {
         match action {
             "pin" => self.pinned = true,
             "unpin" => self.pinned = false,
-            "follow" => self.followed = true,
+            "follow" => {
+                self.followed = true;
+                self.location = Some((p.repo.clone(), p.number));
+            }
             "unfollow" => self.followed = false,
             "seen" => self.mark(p),
             "restore" => self.hidden = None,

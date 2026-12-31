@@ -23,6 +23,8 @@ enum Page {
 }
 #[derive(Clone)]
 struct Source {
+    target: Option<u64>,
+    follows: Vec<(String, u64)>,
     views: rednib_core::view::Views,
     hidden: bool,
     marks: std::collections::BTreeSet<u64>,
@@ -48,7 +50,7 @@ impl Source {
                 {
                     return None;
                 }
-                if !view.matches(p, time).unwrap_or(false) {
+                if self.target.is_none() && !view.matches(p, time).unwrap_or(false) {
                     return None;
                 }
                 let mut row = p.row(time);
@@ -113,9 +115,37 @@ impl Source {
         if self.uid.is_some_and(|id| id != api.account.id) {
             return Err(Failure::Mismatch);
         }
+        if let (Some(number), Some(repo)) = (self.target, &self.repo) {
+            return Ok(Page::Pulls(
+                api.account.id,
+                Discovery {
+                    pulls: vec![api.pull(repo, number)?],
+                    ..Default::default()
+                },
+            ));
+        }
         match &self.repo {
             Some(repo) if repo == "monitored" => {
-                Ok(Page::Pulls(api.account.id, api.discover(&self.config)))
+                let mut batch = api.discover(&self.config);
+                for (repo, number) in &self.follows {
+                    if self
+                        .config
+                        .exclude
+                        .iter()
+                        .any(|r| r.eq_ignore_ascii_case(repo))
+                        || batch
+                            .pulls
+                            .iter()
+                            .any(|p| p.repo.eq_ignore_ascii_case(repo) && p.number == *number)
+                    {
+                        continue;
+                    }
+                    match api.pull(repo, *number) {
+                        Ok(p) => batch.pulls.push(p),
+                        Err(e) => batch.failures.push((repo.clone(), e)),
+                    }
+                }
+                Ok(Page::Pulls(api.account.id, batch))
             }
             Some(repo) => api.pulls(repo).map(|pulls| {
                 Page::Pulls(
@@ -131,6 +161,7 @@ impl Source {
     }
 }
 pub struct Live {
+    follow_on_open: bool,
     decisions: Decisions,
     opened: Option<u64>,
     cache: Cache,
@@ -145,6 +176,37 @@ impl Live {
         c: &mut Controls,
         mut args: Vec<String>,
     ) -> io::Result<Option<Self>> {
+        let mut target = None;
+        let mut follow_on_open = false;
+        if args
+            .first()
+            .is_some_and(|s| matches!(s.as_str(), "open" | "follow"))
+        {
+            let (repo, number) = args
+                .get(1)
+                .and_then(|url| rednib_infra::github::parse_url(url))
+                .ok_or(io::Error::other(
+                    "Expected https://github.com/OWNER/REPO/pull/NUMBER",
+                ))?;
+            let workspace = &c
+                .resolved
+                .as_ref()
+                .ok_or(io::Error::other(
+                    "Select --workspace NAME before opening a URL",
+                ))?
+                .workspace;
+            let login = match &args[2..] {
+                [] => workspace
+                    .github
+                    .clone()
+                    .ok_or(io::Error::other("Specify --github LOGIN"))?,
+                [flag, login] if flag == "--github" => login.clone(),
+                _ => return Err(io::Error::other("Use open URL [--github LOGIN]")),
+            };
+            follow_on_open = args[0] == "follow";
+            target = Some(number);
+            args = vec!["--github".into(), login, repo];
+        }
         if args.is_empty()
             && let Some(resolved) = &c.resolved
             && let Some(login) = &resolved.workspace.github
@@ -183,10 +245,14 @@ impl Live {
             .as_ref()
             .map(|s| s.workspace.clone())
             .unwrap_or_default();
-        let monitored = !config.repositories.is_empty()
+        let decisions: Decisions = cache.local("queue").map_err(io::Error::other)?;
+        let monitored = decisions.values().any(|d| d.followed)
+            || !config.repositories.is_empty()
             || !config.organizations.is_empty()
             || config.account_requests;
         let source = Source {
+            target,
+            follows: vec![],
             views: cache.local("views").map_err(io::Error::other)?,
             hidden: false,
             marks: Default::default(),
@@ -209,16 +275,17 @@ impl Live {
         let snapshot = source
             .repo
             .as_deref()
+            .filter(|_| target.is_none())
             .map(|r| cache.load(r))
             .transpose()
             .map_err(io::Error::other)?
             .flatten();
         let updated = snapshot.as_ref().map(|s| s.updated);
         let pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
-        let decisions = cache.local("queue").map_err(io::Error::other)?;
         app.changes = source.rows(&pulls, &decisions);
         app.state = State::initial(&app.changes);
         let mut live = Self {
+            follow_on_open,
             decisions,
             opened: None,
             cache,
@@ -234,7 +301,13 @@ impl Live {
         if self.pending.is_some() {
             return;
         }
-        let source = self.source.clone();
+        let mut source = self.source.clone();
+        source.follows = self
+            .decisions
+            .values()
+            .filter(|d| d.followed)
+            .filter_map(|d| d.location.clone())
+            .collect();
         c.workspace = format!(
             "{} / loading @{} [Esc] Cancel",
             source.workspace, source.login
@@ -405,6 +478,18 @@ impl Live {
                 },
             )) => {
                 let t = now();
+                if self.source.target.is_some() {
+                    self.pulls = pulls;
+                    self.render(app);
+                    if self.follow_on_open && app.state.selected.is_some() {
+                        self.action("follow", app, c);
+                        self.follow_on_open = false;
+                    }
+                    if app.state.selected.is_some() {
+                        let _ = app.dispatch(rednib_core::Action::Open);
+                    }
+                    return true;
+                }
                 if let Some((scope, error)) = failures.first() {
                     c.workspace = format!("Incomplete {scope}: {} [r] Retry", error.advice());
                     let fresh: std::collections::HashSet<_> = pulls.iter().map(|p| p.id).collect();
