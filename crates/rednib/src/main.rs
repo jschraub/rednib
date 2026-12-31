@@ -4,6 +4,7 @@ use crossterm::{
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
+mod board;
 mod cli;
 mod editor;
 mod explore;
@@ -180,6 +181,7 @@ fn run(
         let mut captured = false;
         'frames: loop {
             controls.heartbeat();
+            controls.board_poll();
             if controls
                 .submitted
                 .as_ref()
@@ -242,6 +244,7 @@ fn run(
                 live.poll(&mut app, &mut controls);
             }
             if app.state.review.is_none() {
+                controls.board = Default::default();
                 if !resume {
                     controls.local = Default::default();
                 }
@@ -288,6 +291,9 @@ fn run(
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
                 controls.heartbeat();
+                if controls.board_poll() {
+                    break;
+                }
                 if !controls.overlay()
                     && controls
                         .local
@@ -327,6 +333,14 @@ fn run(
             let mut event = event::read()?;
             loop {
                 match event {
+                    Event::Key(key)
+                        if controls.board.visible
+                            && controls.prompt.is_none()
+                            && controls.local.editor.is_none()
+                            && key.kind != KeyEventKind::Release =>
+                    {
+                        controls.board_key(key.code)
+                    }
                     Event::Key(key)
                         if controls.dialog.is_some() && key.kind != KeyEventKind::Release =>
                     {

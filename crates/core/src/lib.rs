@@ -254,4 +254,5 @@ pub mod inbox;
 pub mod queue;
 pub mod view;
 
+pub mod discussion;
 pub mod search;

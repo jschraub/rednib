@@ -216,6 +216,12 @@ pub fn bindings() -> Vec<Binding> {
             "hide annotations",
             "",
         ),
+        (
+            Explore("threads"),
+            "GitHub discussions",
+            "threads replies",
+            "",
+        ),
         (Explore("comment"), "Draft comment", "annotate", "c"),
         (Explore("note"), "Private note", "annotate", "A"),
         (Explore("instruction"), "Save instruction", "question", "I"),
@@ -372,6 +378,7 @@ impl Reader {
 }
 
 pub struct Controls {
+    pub board: crate::board::Board,
     pub local: crate::local::Local,
     pub review_info: bool,
     pub explorer: crate::explore::Explorer,
@@ -405,6 +412,7 @@ pub struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
+            board: Default::default(),
             explorer: Default::default(),
             local: Default::default(),
             review_info: false,
@@ -439,7 +447,8 @@ impl Default for Controls {
 
 impl Controls {
     pub fn overlay(&self) -> bool {
-        self.local.groups.is_some()
+        self.board.visible
+            || self.local.groups.is_some()
             || self.local.editor.is_some()
             || self.dialog.is_some()
             || self.inspect
