@@ -60,6 +60,14 @@ One live synthetic review reused the installed OpenAI sign-in through a temporar
 
 ## Required validation before enabling an integration
 
+The Linux supplied-context integration test runs with `cargo test --locked
+-p rednib-infra standalone_supplied_context -- --ignored`. It requires
+Bubblewrap, user namespaces, Python and OpenCode v2 under `/usr/bin`. The
+provider runs on a private loopback interface with a dummy key. The test
+checks the exact number of completion requests, absence of tools and exclusion
+of a synthetic `.env` file. Only the test supplies simulated subscription
+evidence. It cannot establish live subscription compatibility.
+
 Use disposable repositories and simulated publication endpoints. Evaluate the [platform isolation candidates](architecture.md#managed-agents) in [prototype #23](https://github.com/jschraub/rednib/issues/23) before production agent execution. Gate each runtime and platform independently. Until verified, keep manual review available and explain why assistance is disabled.
 
 - Verify credential isolation, refresh, expiry and cleanup without invalidating the installed sign-in. Verify provider-only network access and prevent unauthorized auxiliary inference.
