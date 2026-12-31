@@ -4,6 +4,7 @@ use crossterm::{
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
+mod cli;
 mod live;
 mod mouse;
 mod ui;
@@ -42,6 +43,9 @@ impl Drop for Screen {
 }
 
 fn main() -> io::Result<()> {
+    if cli::Options::read()?.offline()? {
+        return Ok(());
+    }
     run(|term, app, controls, hits| {
         term.draw(|frame| ui::draw(frame, app, controls, hits))?;
         Ok(())
@@ -61,7 +65,10 @@ fn run(
     }
     let mut app = App::load(&Demo);
     let mut controls = Controls::default();
-    let mut live = live::Live::start(&mut app, &mut controls)?;
+    let options = cli::Options::read()?;
+    controls.config = Some(options.file.clone());
+    controls.selected = options.workspace.clone();
+    controls.repository = options.args.get(2).cloned();
     let mut path =
         settings::location("XDG_STATE_HOME", ".local/state").map(|p| p.join("interface.toml"));
     let loaded = path.as_ref().map(|p| settings::restore(p)).transpose();
@@ -70,6 +77,7 @@ fn run(
     }
     controls.plain = std::env::var_os("NO_COLOR").is_some();
     controls.reload();
+    let mut live = live::Live::start(&mut app, &mut controls, options.args)?;
     if loaded.is_err() {
         controls.notice = "Cannot load interface preferences. Saving disabled.".into();
         path = None;
