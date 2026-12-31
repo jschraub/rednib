@@ -11,6 +11,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Preference(usize),
+    ReviewTab(usize),
     Owner(usize),
     Reveal(usize),
     Divider(Rect, bool),
@@ -142,6 +143,21 @@ impl Pointer {
         };
         let invoke = |app: &mut App, c: &mut Controls, a| c.invoke(app, Command::Review(a));
         match target {
+            Target::ReviewTab(i) => {
+                if let Some(direction) = wheel {
+                    use crossterm::event::KeyCode;
+                    c.tabs_key(
+                        if direction == Action::Up {
+                            KeyCode::Up
+                        } else {
+                            KeyCode::Down
+                        }
+                        .into(),
+                    );
+                } else {
+                    c.choose_tab(i)
+                }
+            }
             Target::Preference(index) => {
                 if wheel.is_none() {
                     c.choose_preference(index)

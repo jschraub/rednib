@@ -30,7 +30,7 @@ To remove an accidental visit, select the repository under **Recently opened** a
 
 In the PR inbox, **✎** between the number and title marks a draft. With icons disabled, the column shows **D**.
 
-Press **Ctrl+P** or click **Commands**. Type words in any order to search names, descriptions, categories and shortcuts. Use **Tab** and **Shift+Tab** to cycle through matching categories, or click the category beside the search field. **Ctrl+U** clears the search. **Esc** cancels.
+Press **Ctrl+P** or click **Commands** at the top right, beside the agent status. Narrow screens show just the clickable shortcut. Type words in any order to search names, descriptions, categories and shortcuts. Use **Tab** and **Shift+Tab** to cycle through matching categories, or click the category beside the search field. **Ctrl+U** clears the search. **Esc** cancels.
 
 Choose **Filter inbox** and enter the search text, or choose **Snooze** and enter the number of minutes. The palette also works inside GitHub discussions and the submission preview. The `:` forms below remain available as shortcuts.
 
@@ -118,7 +118,7 @@ Open a comparison and press `c` on a line or range. The editor opens just below 
 | Edit | Ctrl+S saves locally. Esc keeps unfinished text, Ctrl+D cancels the edit. Ctrl+Z/Y undo and redo. F2 previews, F3 expands, Ctrl+E opens the configured editor. |
 | Suggest a replacement | `S` starts from selected source. In F2 preview, `a` toggles inclusion. Return with F2 and save. Editing clears approval. |
 | Inspect | Click a summary or press Enter on a covered line. Left/Right switches tabs, Up/Down cycles items and PgUp/PgDn scrolls. Enter edits, Esc returns to the code. Use **All annotations** for the whole review or **Toggle reading mode** to hide summaries. |
-| Switch reviews | `<` or Ctrl+B opens the previous review. `>` or Ctrl+N opens the next. Click either shortcut beside the local review and PR number. `:tabs TEXT` filters unfinished reviews. `:tab ID` opens a session. `:pause` saves and leaves the review. |
+| Switch reviews | `<` or Ctrl+B opens the previous review. `>` or Ctrl+N opens the next. **Ctrl+P → List review tabs** opens a searchable list. Type to filter, use Up/Down and Enter or click a review. Esc cancels. |
 | Finish | `:complete --confirm` ends a local round. `:discard --confirm` makes it eligible for cleanup after 30 days. Neither changes the host. |
 
 Diff gutters show `+` and `-` by default. Use **Ctrl+P → Hide diff signs** to rely on red and green line numbers in both layouts. RedNib remembers the choice. Monochrome and ASCII modes always show the signs.
@@ -246,7 +246,7 @@ Open = ["Enter", "g o"]
 
 Use command labels from help. Lists replace earlier bindings, `[]` unbinds, and removing an entry restores its default. `inbox`, `files` and `code` override `bindings`. Separate strokes with spaces. Supported keys include printable ASCII, arrows, Enter, Esc, Tab, F5 and Ctrl+letter except ambiguous Ctrl+H/I/J/M. Keep a shortcut for Commands.
 
-Click a row to select, double-click to open, or press `m` to release mouse capture. Files expands on focus and returns to its saved width when you return to code. Long paths keep the filename visible. Wider sidebars show aligned addition and deletion counts. Drag a divider or use `+` and `-` to resize the inbox or Files. Resizing while Files has focus adjusts its expanded width for this session. Ctrl+L collapses or restores the secondary pane. `z` zooms the focused pane. Click Commands or press Ctrl+P for footer visibility and layout reset. Ctrl+T cycles themes.
+Click a row to select, double-click to open, or press `m` to release mouse capture. Files expands on focus and returns to its saved width when you return to code. Long paths keep the filename visible. Wider sidebars show aligned addition and deletion counts. Drag a divider or use `+` and `-` to resize the inbox or Files. Resizing while Files has focus adjusts its expanded width for this session. Ctrl+L collapses or restores the secondary pane. `z` zooms the focused pane. Press Ctrl+P for footer visibility and layout reset. Ctrl+T cycles themes.
 
 Choose **Hide icons** in Commands if your font lacks the pin or header glyphs. Pinned rows show `Pin` at the right edge instead of 📌. **Show icons** restores the glyphs. The ASCII theme always uses text.
 

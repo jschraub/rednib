@@ -92,6 +92,15 @@ fn page(index: usize, height: u16) -> usize {
     index / count * count
 }
 
+fn diff_divider(theme: Theme) -> Block<'static> {
+    let style = match theme {
+        Theme::Dark | Theme::Enhanced => Style::new().fg(Color::Rgb(78, 78, 78)),
+        Theme::Light => Style::new().fg(Color::Rgb(196, 200, 205)),
+        Theme::Terminal | Theme::Mono | Theme::Ascii => Style::new().dim(),
+    };
+    rule(Borders::LEFT, theme).border_style(style)
+}
+
 fn rule(borders: Borders, theme: Theme) -> Block<'static> {
     let block = Block::new().borders(borders);
     if theme == Theme::Ascii {
@@ -920,7 +929,7 @@ fn review(
         };
         let [tree, divider, code] =
             Layout::horizontal([Length(width), Length(1), Fill(1)]).areas(area);
-        frame.render_widget(rule(Borders::LEFT, c.prefs.theme), divider);
+        frame.render_widget(diff_divider(c.prefs.theme), divider);
         hits.add(divider, Target::Divider(area, false));
         (tree, code)
     } else if view.focus == Pane::Files {
@@ -1057,7 +1066,7 @@ fn review(
     if view.split {
         let [before, divider, after] =
             Layout::horizontal([Fill(1), Length(1), Fill(1)]).areas(code);
-        frame.render_widget(rule(Borders::LEFT, c.prefs.theme), divider);
+        frame.render_widget(diff_divider(c.prefs.theme), divider);
         columns = vec![(before, Before), (after, After)];
     }
     let mut labels = view.options.labels();
@@ -1674,7 +1683,6 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         (true, Theme::Enhanced) => " {✒} RedNib \u{e0b0} ",
         _ => " {✒} RedNib ",
     };
-    let keys = controls.palette_keys(app);
     let modal = controls.local.editor.is_some() || controls.local.groups.is_some();
     let current = app
         .state
@@ -1726,8 +1734,16 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     let indicator = progress
         .as_ref()
         .map_or_else(String::new, |s| format!(" {} ", s.indicator()));
-    let badge_width = (Span::raw(&indicator).width() as u16).min(header.width);
-    let left = header.width - badge_width;
+    let keys = controls.palette_keys(app);
+    let badge_width = Span::raw(&indicator).width() as u16;
+    let mut commands = format!(" [{}] Commands ", keys.join(", "));
+    if header.width.saturating_sub(badge_width) < commands.len() as u16 + 36 {
+        commands = format!(" [{}] ", keys[0]);
+    }
+    let command_width = (commands.len() as u16).min(header.width);
+    let command_rect = Rect::new(header.right() - command_width, header.y, command_width, 1);
+    let badge_width = badge_width.min(header.width - command_width);
+    let left = header.width - badge_width - command_width;
     let shortcut = |action| {
         if session.is_none() || modal || left < 56 {
             return String::new();
@@ -1740,40 +1756,32 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     };
     let prev = shortcut("tab previous");
     let next = shortcut("tab next");
-    let identity = if let Some(label) = &session {
+    let identity = if let Some(label) = &session
+        && label.len() + identity.len() + 5 <= usize::from(left)
+    {
         format!("{label} / {identity}")
     } else {
         identity
     };
     let nav_width =
         prev.len() + next.len() + usize::from(!prev.is_empty()) + usize::from(!next.is_empty());
-    let logo = if left >= 47 || (current.is_none() && progress.is_none()) {
+    let logo = if left >= 47 || (current.is_none() && progress.is_none() && left >= 29) {
         logo
     } else {
         ""
     };
     let logo_width = Span::raw(logo).width() as u16;
-    let mut commands = format!(" [{}] Commands", keys.join(", "));
     let room = left
         .saturating_sub(logo_width)
         .saturating_sub((Span::raw(&identity).width() + nav_width + 2) as u16);
-    if commands.len() > room as usize {
-        commands = format!(" [{}]", keys[0])
-    }
-    if commands.len() > room as usize {
-        commands.clear()
-    }
-    let command_rect = Rect::new(header.x + logo_width, header.y, commands.len() as u16, 1);
-    hits.add(command_rect, Target::Shortcut(Palette));
     let workspace = format!("{}  /  ", safe(&controls.workspace));
-    let fits = Span::raw(&workspace).width() + commands.len() <= usize::from(room);
-    let mut heading = hotkeys(&commands);
-    heading.spans.insert(
-        0,
-        Span::raw(logo)
-            .bold()
-            .fg(if mono { Color::Reset } else { Color::Red }),
-    );
+    let fits = Span::raw(&workspace).width() <= usize::from(room);
+    let mut heading =
+        Line::from(
+            Span::raw(logo)
+                .bold()
+                .fg(if mono { Color::Reset } else { Color::Red }),
+        );
     heading.push_span("  ");
     if fits && !(session.is_some() && controls.workspace.starts_with("Local review ")) {
         heading.push_span(workspace);
@@ -1803,6 +1811,8 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         },
     );
     let badge = Rect::new(header.x + left, header.y, badge_width, 1);
+    frame.render_widget(hotkeys(&commands), command_rect);
+    hits.add(command_rect, Target::Shortcut(Palette));
     if !badge.is_empty() {
         frame.render_widget(indicator.fg(ACCENT), badge);
         if !controls.overlay() {
@@ -2609,6 +2619,52 @@ fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) 
 
 pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits) {
     surface(frame, app, controls, hits);
+    if let Some(t) = &controls.local.tabs {
+        hits.clear();
+        let area = frame.area().centered(Max(78), Max(16));
+        clear_overlay(frame, area);
+        let block = rule(Borders::ALL, controls.prefs.theme)
+            .title(" Review tabs ")
+            .padding(Padding::horizontal(1));
+        let [search, rows, keys] =
+            Layout::vertical([Length(1), Fill(1), Length(1)]).areas(block.inner(area));
+        frame.render_widget(block, area);
+        frame.render_widget(
+            if t.query.is_empty() {
+                "Type to filter".dim()
+            } else {
+                format!("Filter: {}", safe(&t.query)).into()
+            },
+            search,
+        );
+        let first = page(t.selected, rows.height);
+        if t.matches().next().is_none() {
+            frame.render_widget(
+                if t.query.is_empty() {
+                    "No unfinished reviews"
+                } else {
+                    "No matching reviews"
+                },
+                rows,
+            );
+        }
+        for (y, (id, label)) in t.matches().skip(first).take(rows.height.into()).enumerate() {
+            let current = controls.local.active.as_ref().is_some_and(|s| s.id == *id);
+            marked_row(
+                frame,
+                rows,
+                y,
+                &format!("{id:>3}  {}", safe(label)),
+                first + y == t.selected,
+                if current { "current" } else { "" },
+            );
+            hits.add(
+                Rect::new(rows.x, rows.y + y as u16, rows.width, 1),
+                Target::ReviewTab(first + y),
+            );
+        }
+        frame.render_widget(hotkeys("[Enter] Open  [Esc] Cancel"), keys);
+    }
     if let Some((current, selected)) = controls.preference {
         use crate::controls::Preference;
         use rednib_infra::settings::{AnnotationHints::*, Startup};
@@ -3662,6 +3718,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn split_dividers_share_a_subdued_style() {
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        app.state.review.as_mut().unwrap().split = true;
+        let mut c = Controls::default();
+        let mut term = Terminal::new(TestBackend::new(140, 24)).unwrap();
+        for theme in [Theme::Terminal, Theme::Dark, Theme::Light, Theme::Ascii] {
+            c.prefs.theme = theme;
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let buf = term.backend().buffer();
+            for x in [24, 82] {
+                let cell = &buf[(x, 4)];
+                assert_eq!(cell.symbol(), if theme == Theme::Ascii { "|" } else { "│" });
+                match theme {
+                    Theme::Dark => assert_eq!(cell.fg, Color::Rgb(78, 78, 78)),
+                    Theme::Light => assert_eq!(cell.fg, Color::Rgb(196, 200, 205)),
+                    _ => assert!(cell.modifier.contains(Modifier::DIM)),
+                }
+            }
+        }
+    }
     #[test]
     fn split_gutter_uses_only_its_side_and_aligns_continuations() {
         use rednib_core::source::Side;

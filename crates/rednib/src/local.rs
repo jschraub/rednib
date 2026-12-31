@@ -3,8 +3,22 @@ use rednib_app::App;
 use rednib_core::{Change, Review, session::Session};
 use rednib_infra::{sessions::Journal, settings};
 use std::io::{self, Error};
+pub struct Tabs {
+    entries: Vec<(i64, String)>,
+    pub query: String,
+    pub selected: usize,
+}
+impl Tabs {
+    pub fn matches(&self) -> impl Iterator<Item = &(i64, String)> {
+        let q = self.query.to_lowercase();
+        self.entries.iter().filter(move |(id, label)| {
+            q.is_empty() || id.to_string().contains(&q) || label.to_lowercase().contains(&q)
+        })
+    }
+}
 #[derive(Default)]
 pub struct Local {
+    pub tabs: Option<Tabs>,
     pub approval: Option<rednib_core::context::Approval>,
     pub seen_version: Option<i64>,
     pub other_revision: Option<i64>,
@@ -181,12 +195,87 @@ impl Controls {
         }
         true
     }
+    pub fn choose_tab(&mut self, index: usize) {
+        let Some(t) = &self.local.tabs else { return };
+        let Some(&(id, _)) = t.matches().nth(index) else {
+            return;
+        };
+        self.local.tabs = None;
+        if self.local.active.as_ref().is_none_or(|s| s.id != id) {
+            self.submitted = Some(format!("tab {id}"));
+        }
+    }
+    pub fn tabs_key(&mut self, key: crossterm::event::KeyEvent) {
+        use crossterm::event::{KeyCode::*, KeyModifiers};
+        let Some(t) = &mut self.local.tabs else {
+            return;
+        };
+        let n = t.matches().count().max(1);
+        let i = t.selected;
+        match key.code {
+            Esc => self.local.tabs = None,
+            Enter => self.choose_tab(i),
+            Down => t.selected = (i + 1) % n,
+            Up => t.selected = (i + n - 1) % n,
+            Backspace => {
+                t.query.pop();
+                t.selected = 0;
+            }
+            Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                t.query.clear();
+                t.selected = 0;
+            }
+            Char(ch) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => {
+                t.query.push(ch);
+                t.selected = 0;
+            }
+            _ => (),
+        }
+    }
     pub fn tab(&mut self, app: &App, action: &str) -> Result<Option<i64>, String> {
-        if !self.save_position(app) {
+        let query = action.strip_prefix("tabs").map(str::trim);
+        if query.is_none() && !self.save_position(app) {
             return Err("Switch blocked by failed save".into());
         }
+        let active = self.local.active.as_ref().map(|s| s.id);
+        let reviewer = self.reviewer();
+        let storage = self.storage.as_deref().unwrap_or("default");
+        if self.local.db.is_none()
+            && settings::location("XDG_STATE_HOME", ".local/state")
+                .is_some_and(|root| root.join(storage).join("reviews.sqlite").is_file())
+        {
+            self.local.db = Some(journal(storage).map_err(|e| e.to_string())?);
+        }
+        let tabs = match &self.local.db {
+            Some(db) => db
+                .tabs(active, reviewer.as_deref())
+                .map_err(|e| e.to_string())?,
+            None => vec![],
+        };
+        if let Some(query) = query {
+            let mut picker = Tabs {
+                entries: tabs,
+                query: query.into(),
+                selected: 0,
+            };
+            let selected = picker
+                .matches()
+                .position(|(id, _)| Some(*id) == active)
+                .unwrap_or_default();
+            picker.selected = selected;
+            self.local.tabs = Some(picker);
+            return Ok(None);
+        }
+        if let Some(value) = action.strip_prefix("tab ")
+            && let Ok(id) = value.parse::<i64>()
+        {
+            return tabs
+                .iter()
+                .any(|(i, _)| *i == id)
+                .then_some(Some(id))
+                .ok_or_else(|| "No matching tab".into());
+        }
         let db = self.local.db.as_mut().ok_or("Start a session first")?;
-        let tabs = db.tabs().map_err(|e| e.to_string())?;
         let s = self.local.active.as_mut().ok_or("No session")?;
         let at = tabs
             .iter()
@@ -212,24 +301,7 @@ impl Controls {
                 self.confirm_action("Review saved");
                 Ok(None)
             }
-            _ if action.starts_with("tab ") => {
-                let id = action[4..].parse::<i64>().map_err(|_| "Choose a tab ID")?;
-                if tabs.iter().any(|(i, _)| *i == id) {
-                    Ok(Some(id))
-                } else {
-                    Err("No matching tab".into())
-                }
-            }
-            _ => {
-                let q = action.strip_prefix("tabs").unwrap_or("").trim();
-                let matches = tabs
-                    .iter()
-                    .filter(|(_, label)| label.contains(q))
-                    .map(|(id, label)| format!("{id} {label}"))
-                    .collect::<Vec<_>>();
-                self.notice = matches.join(" / ");
-                Ok(None)
-            }
+            _ => Err("Choose a tab ID".into()),
         }
     }
     pub fn resume(&mut self, app: &mut App, id: i64) -> io::Result<()> {
