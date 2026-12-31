@@ -135,6 +135,13 @@ pub struct Store {
     pub(crate) offline: PathBuf,
     pub repo: String,
 }
+pub(crate) struct Mutation(File);
+impl Drop for Mutation {
+    fn drop(&mut self) {
+        // A concurrent fork can hold a duplicate until exec closes it.
+        let _ = self.0.unlock();
+    }
+}
 impl Store {
     pub fn repair(&self, stop: &Stop) -> io::Result<String> {
         let _lock = self.lock()?;
@@ -297,7 +304,7 @@ impl Store {
             repo: repo.into(),
         })
     }
-    pub(crate) fn lock(&self) -> io::Result<File> {
+    pub(crate) fn lock(&self) -> io::Result<Mutation> {
         fs::create_dir_all(&self.root)?;
         let lock = File::options()
             .create(true)
@@ -306,7 +313,7 @@ impl Store {
             .open(self.root.join("mutation.lock"))?;
         lock.try_lock()
             .map_err(|_| io::Error::other("Repository busy; retry after transfer"))?;
-        Ok(lock)
+        Ok(Mutation(lock))
     }
     pub fn current(&self) -> io::Result<PathBuf> {
         let id = fs::read_to_string(self.root.join("current"))?;
@@ -567,6 +574,15 @@ mod tests {
             store.search(&pins.head, "original", &stop).unwrap()[0].lines[0].after,
             Some(1)
         );
+    }
+    #[test]
+    fn inherited_descriptor_cannot_extend_a_finished_mutation() {
+        let (_root, _dev, store, _) = fixture();
+        let guard = store.lock().unwrap();
+        let _inherited = guard.0.try_clone().unwrap();
+        assert!(store.lock().is_err());
+        drop(guard);
+        assert!(store.lock().is_ok());
     }
     #[test]
     fn clean_and_dirty_detached_siblings() {
