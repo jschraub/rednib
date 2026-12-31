@@ -109,7 +109,13 @@ fn run(
         }
         controls.plain = std::env::var_os("NO_COLOR").is_some();
         controls.reload();
-        let mut live = live::Live::start(&mut app, &mut controls, options.args.clone())?;
+        let offline = options.args.first().is_some_and(|a| a == "offline");
+        let mut live = if offline {
+            explore::reopen(&options.args, &mut app, &mut controls)?;
+            None
+        } else {
+            live::Live::start(&mut app, &mut controls, options.args.clone())?
+        };
         if live.is_none() && options.args.is_empty() && controls.notice.is_empty() {
             controls.notice =
                 "Try the demo or type :connect LOGIN to verify an existing GitHub sign-in".into();
@@ -149,8 +155,8 @@ fn run(
             if let Some(action) = controls.submitted.as_deref()
                 && let Some(login) = action.strip_prefix("connect ")
             {
-                if options.args == ["--demo"] {
-                    controls.notice = "Restart without --demo to connect".into();
+                if options.args == ["--demo"] || offline {
+                    controls.notice = "Restart in connected mode to connect".into();
                 } else if rednib_infra::github::name(login) && controls.resolved.is_some() {
                     options.args = vec!["--github".into(), login.into()];
                     continue 'workspace;
@@ -170,7 +176,13 @@ fn run(
                 live.poll(&mut app, &mut controls);
             }
             if app.state.review.is_none() {
-                controls.explorer = Default::default();
+                if offline {
+                    let access = controls.explorer.access.take();
+                    controls.explorer = Default::default();
+                    controls.explorer.access = access;
+                } else {
+                    controls.explorer = Default::default();
+                }
             } else if !controls.overlay()
                 && let Some(note) = controls.explorer.poll(&mut app)
             {
@@ -249,6 +261,7 @@ fn run(
                     if controls.dialog.is_none()
                         && !controls.inspect
                         && options.args != ["--demo"]
+                        && !offline
                         && key.code == event::KeyCode::Char('w')
                         && let Some(s) = &controls.resolved
                         && s.settings.workspaces.len() > 1

@@ -20,7 +20,7 @@ fn check(stop: &Stop) -> io::Result<()> {
         Ok(())
     }
 }
-fn nonce() -> String {
+pub(crate) fn nonce() -> String {
     format!(
         "{}-{}",
         std::process::id(),
@@ -132,6 +132,7 @@ fn independent(dir: &Path) -> io::Result<u64> {
 #[derive(Clone, Debug)]
 pub struct Store {
     root: PathBuf,
+    pub(crate) offline: PathBuf,
     pub repo: String,
 }
 impl Store {
@@ -250,6 +251,7 @@ impl Store {
         }
         Ok(Self {
             root: root.join(workspace).join("git").join(login).join(repo),
+            offline: root.join(workspace).join("offline").join(login).join(repo),
             repo: repo.into(),
         })
     }
@@ -417,6 +419,13 @@ impl Store {
             let _ = fs::remove_dir_all(dir);
         }
         result
+    }
+    pub fn history(&self, revision: &Commit) -> io::Result<String> {
+        Ok(String::from_utf8_lossy(&output(
+            &self.current()?,
+            &["log", "--format=%H %s", revision.id(), "--"],
+        )?)
+        .into_owned())
     }
     pub fn read(&self, revision: &Commit, path: &str, limit: u64) -> io::Result<Vec<u8>> {
         let dir = self.current()?;
