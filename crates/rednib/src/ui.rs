@@ -1117,7 +1117,10 @@ fn review(
     let start = page(center, lines.height).saturating_sub(height);
     let mut visual = vec![];
     let opened = c.local.groups.as_ref().filter(|g| !g.all);
-    let groups = if c.local.editor.is_none()
+    let mode = c.prefs.annotation_hints;
+    let markers_only = mode == rednib_infra::settings::AnnotationHints::MarkersOnly;
+    let mut groups = if !markers_only
+        && c.local.editor.is_none()
         && c.local.groups.is_none()
         && view.focus == Pane::Code
         && !c.local.reading
@@ -1143,6 +1146,7 @@ fn review(
         .filter(|_| c.explorer.preview.is_none() && lines.height > 2)
         .map_or(&[][..], |report| report.findings.as_slice());
     let mut cursor = 0;
+    let mut cursor_end = 0;
     for pair in rows.into_iter().skip(start).take(height * 3) {
         if let Some(i) = pair[0]
             && let Some(fold) = view.fold_at(file.lines[i].aligned)
@@ -1173,43 +1177,58 @@ fn review(
         for n in 0..height {
             visual.push((pair, n as u16, [None; 2]))
         }
-        if c.local.reading
+        if markers_only
+            || c.local.reading
             || c.explorer.preview.is_some()
             || lines.height <= 2
-            || (findings.is_empty() && saved.items.is_empty() && saved.unfinished.is_empty())
+            || (groups.is_none()
+                && findings.is_empty()
+                && saved.items.is_empty()
+                && saved.unfinished.is_empty())
         {
             continue;
         }
-        let mut summary = [None; 2];
+        let mut summaries = [Vec::new(), Vec::new()];
         for side in [Before, After] {
             let col = usize::from(view.split && side == After);
             let Some(i) = pair[col] else { continue };
             if file.lines[i].number(side).is_none() {
                 continue;
             }
-            if i == view.line
-                && side == selected
-                && (groups.is_some() || opened.is_some() || editing.is_some())
-            {
+            let current_line = i == view.line && side == selected;
+            if current_line && (opened.is_some() || editing.is_some()) {
                 continue;
             }
-            if let Some(anchor) = view.line_anchor(change, i, side)
-                && let Some(g) =
-                    crate::groups::Groups::ending_at(saved, anchor, &file.path, findings)
-            {
-                if summary[col].is_some() {
-                    visual.push(([None; 2], 0, summary));
-                    summary = [None; 2];
-                }
-                summary[col] = Some(hints.len());
-                hints.push((i, side, g));
+            let focused = current_line && groups.is_some();
+            let group = if focused {
+                groups.take()
+            } else {
+                view.line_anchor(change, i, side)
+                    .and_then(|a| crate::groups::Groups::ending_at(saved, a, &file.path, findings))
+            };
+            if let Some(g) = group {
+                let index = hints.len();
+                let rows = g.hints(mode, usize::from(lines.height));
+                summaries[col].extend(
+                    rows.into_iter()
+                        .enumerate()
+                        .map(|(n, row)| (index, row, n == 0)),
+                );
+                hints.push(((!focused).then_some((i, side)), g));
             }
         }
-        if summary != [None; 2] {
-            visual.push(([None; 2], 0, summary));
+        for n in 0..summaries[0].len().max(summaries[1].len()) {
+            visual.push((
+                [None; 2],
+                0,
+                [summaries[0].get(n).copied(), summaries[1].get(n).copied()],
+            ));
+        }
+        if pair.contains(&Some(view.line)) {
+            cursor_end = visual.len();
         }
     }
-    let mut first = page(cursor, lines.height);
+    let mut first = page(cursor, lines.height).max(cursor_end.saturating_sub(height).min(cursor));
     let active_range = opened
         .and_then(|g| g.finding())
         .map(|f| f.first..=f.last)
@@ -1232,7 +1251,7 @@ fn review(
     {
         annotations::height(g, saved, pane_width)
     } else {
-        u16::from(groups.is_some())
+        0
     }
     .min(lines.height.saturating_sub(1));
     if reserved > 0
@@ -1251,11 +1270,7 @@ fn review(
             pane.width,
             reserved,
         );
-        if let Some(groups) = groups {
-            annotations::summaries(frame, slot, hits, &groups, saved, c.prefs.theme, None);
-        } else {
-            *inline = Some(slot);
-        }
+        *inline = Some(slot);
         visual.splice(
             after..after,
             std::iter::repeat_n(([None, None], 0, [None; 2]), usize::from(reserved)),
@@ -1280,17 +1295,21 @@ fn review(
             .take(body.height.into())
             .enumerate()
         {
-            if let Some(index) = summary[col] {
-                let (i, source_side, g) = &hints[index];
+            if let Some((index, row, first)) = summary[col] {
+                let (source, g) = &hints[index];
                 let slot = Rect::new(body.x, body.y + y as u16, body.width, 1);
-                annotations::summaries(
+                annotations::summary(
                     frame,
                     slot,
                     hits,
-                    g,
+                    annotations::Hint {
+                        groups: g,
+                        row,
+                        first,
+                        source: *source,
+                    },
                     saved,
                     c.prefs.theme,
-                    Some((*i, *source_side)),
                 );
                 continue;
             }
@@ -1344,7 +1363,7 @@ fn review(
                 highlighted.then_some(theme),
             );
             if *n == 0
-                && !highlighted
+                && (!highlighted || markers_only)
                 && !rect.is_empty()
                 && c.explorer.preview.is_none()
                 && !c.local.reading
@@ -1375,7 +1394,15 @@ fn review(
                     mark = marker(if side == After { Before } else { After });
                 }
                 if let Some((marked_side, color)) = mark {
-                    let cell = Rect { width: 1, ..rect };
+                    let cell = Rect {
+                        x: if highlighted {
+                            rect.x + gutter(side).width().min(rect.width) - 1
+                        } else {
+                            rect.x
+                        },
+                        width: 1,
+                        ..rect
+                    };
                     let symbol = if c.prefs.show_icons() && theme != Theme::Ascii {
                         "●"
                     } else {
@@ -2520,25 +2547,32 @@ fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) 
 
 pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits) {
     surface(frame, app, controls, hits);
-    if let Some(selected) = controls.startup_choice {
-        use rednib_infra::settings::Startup;
-        let area = frame.area().centered(Max(56), Max(9));
+    if let Some((current, selected)) = controls.preference {
+        use crate::controls::Preference;
+        use rednib_infra::settings::{AnnotationHints::*, Startup};
+        let choices = current.choices();
+        let count = choices.len() as u16;
+        let area = frame.area().centered(Max(56), Max(count + 6));
         clear_overlay(frame, area);
         hits.clear();
         let block = rule(Borders::ALL, controls.prefs.theme)
             .padding(Padding::horizontal(1))
-            .title(" Startup preferences ");
+            .title(match current {
+                Preference::Startup(_) => " Startup preferences ",
+                Preference::Hints(_) => " Annotation hints ",
+            });
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let [rows, detail, keys] = Layout::vertical([Length(3), Fill(1), Length(1)]).areas(inner);
+        let [rows, detail, keys] =
+            Layout::vertical([Length(count), Fill(1), Length(1)]).areas(inner);
         let first = page(selected, rows.height);
-        for (y, choice) in Startup::CHOICES
+        for (y, choice) in choices
             .iter()
             .skip(first)
             .take(rows.height.into())
             .enumerate()
         {
-            let label = if controls.startup() == *choice {
+            let label = if current == *choice {
                 format!("{}  (current)", choice.label())
             } else {
                 choice.label().into()
@@ -2546,13 +2580,25 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
             row(frame, rows, y, &label, first + y == selected);
             hits.add(
                 Rect::new(rows.x, rows.y + y as u16, rows.width, 1),
-                Target::Startup(first + y),
+                Target::Preference(first + y),
             );
         }
-        let description = match Startup::CHOICES[selected] {
-            Startup::Repositories => "Choose from pinned, recent and grouped repositories.",
-            Startup::LastRepository => "Open the last repository inbox for this account.",
-            Startup::LastReview => "Resume the last active local review. Skip paused reviews.",
+        let description = match choices[selected] {
+            Preference::Startup(Startup::Repositories) => {
+                "Choose from pinned, recent and grouped repositories."
+            }
+            Preference::Startup(Startup::LastRepository) => {
+                "Open the last repository inbox for this account."
+            }
+            Preference::Startup(Startup::LastReview) => {
+                "Resume the last active local review. Skip paused reviews."
+            }
+            Preference::Hints(MarkersOnly) => "Keep gutter markers. Press Enter to read items.",
+            Preference::Hints(OneLine) => "Preview one item or show counts for multiple items.",
+            Preference::Hints(PerType) => {
+                "Preview each type separately. Show a count when several items share a type."
+            }
+            Preference::Hints(PerItem) => "Show the first line of every item beneath the code.",
         };
         frame.render_widget(
             Paragraph::new(description).wrap(Wrap { trim: true }).dim(),

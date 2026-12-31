@@ -68,36 +68,73 @@ pub(super) fn height(g: &Groups, work: &Work, width: u16) -> u16 {
     (3 + lines) as u16 + u16::from(g.ordered().nth(1).is_some())
 }
 
-pub(super) fn summaries(
+pub(super) struct Hint<'a> {
+    pub groups: &'a Groups,
+    pub row: crate::groups::HintRow,
+    pub first: bool,
+    pub source: Option<(usize, rednib_core::source::Side)>,
+}
+pub(super) fn summary(
     frame: &mut Frame,
     area: Rect,
     hits: &mut Hits,
-    g: &Groups,
+    hint: Hint<'_>,
     work: &Work,
     theme: Theme,
-    source: Option<(usize, rednib_core::source::Side)>,
 ) {
-    let target = |group| match source {
-        Some((line, side)) => Target::Hint(line, side, group),
-        None => Target::Annotation(group, None),
+    use crate::groups::HintRow::*;
+    let Hint {
+        groups: g,
+        row,
+        first,
+        source,
+    } = hint;
+    let (only, pos) = match row {
+        Total => (None, None),
+        Type(group) => (Some(group), None),
+        Item(group, pos) => (Some(group), Some(pos)),
     };
-    hits.add(area, target(g.active().0));
+    let target = |group| match source {
+        Some((line, side)) => Target::Hint(line, side, group, pos),
+        None => Target::Annotation(group, pos),
+    };
+    let group = only.unwrap_or(g.active().0);
+    hits.add(area, target(group));
     let mut line = Line::from("  ");
     if source.is_none() {
-        line.push_span("[Enter] ".fg(ACCENT));
+        line.push_span(if first {
+            "[Enter] ".fg(ACCENT)
+        } else {
+            Span::raw("        ")
+        });
     }
-    let single = g.ordered().nth(1).is_none();
-    let compact = !single && (area.width < 53 || (g.types().count() > 2 && area.width < 74));
+    let single = match row {
+        Total => g.ordered().nth(1).is_none(),
+        Type(group) => g.count(group) == 1,
+        Item(..) => true,
+    };
+    let compact = (!single && (area.width < 53 || (g.types().count() > 2 && area.width < 74)))
+        || (only.is_some() && area.width < 44);
     let labels = if compact {
         ["draft", "note", "ask", "finding"]
     } else {
         ["review draft", "private note", "instruction", "finding"]
     };
-    for (i, (group, n)) in g.types().enumerate() {
+    for (i, (group, n)) in g
+        .types()
+        .filter(|(group, _)| only.is_none_or(|v| v == *group))
+        .enumerate()
+    {
         if i > 0 {
             line.push_span(if theme == Theme::Ascii { " / " } else { " · " }.dim());
         }
-        let label = format!("{n} {}{}", labels[group], if n == 1 { "" } else { "s" });
+        let label = if let Some(p) = pos
+            && n > 1
+        {
+            format!("{} {}/{}", labels[group], p + 1, n)
+        } else {
+            format!("{n} {}{}", labels[group], if n == 1 { "" } else { "s" })
+        };
         let rect = Rect::new(
             area.x.saturating_add(line.width() as u16),
             area.y,
@@ -109,10 +146,11 @@ pub(super) fn summaries(
         line.push_span(label.fg(ink(group)).bold());
     }
     if single {
-        let (unfinished, text) = if g.active().0 == FINDINGS {
-            (false, &g.finding_at(0).message)
+        let p = pos.unwrap_or_default();
+        let (unfinished, text) = if group == FINDINGS {
+            (false, &g.finding_at(p).message)
         } else {
-            let (draft, item) = g.item(work, g.active());
+            let (draft, item) = g.item(work, (group, p));
             (draft, &item.text)
         };
         if unfinished {

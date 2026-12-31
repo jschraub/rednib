@@ -66,7 +66,6 @@ pub enum Startup {
     LastReview,
 }
 impl Startup {
-    pub const CHOICES: [Self; 3] = [Self::Repositories, Self::LastRepository, Self::LastReview];
     pub fn label(self) -> &'static str {
         match self {
             Self::Repositories => "Repositories",
@@ -74,6 +73,16 @@ impl Startup {
             Self::LastReview => "Last review",
         }
     }
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationHints {
+    MarkersOnly,
+    #[default]
+    OneLine,
+    PerType,
+    PerItem,
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -87,6 +96,7 @@ pub enum Reveal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
+    pub annotation_hints: AnnotationHints,
     pub reveal: Reveal,
     pub startup: Option<Startup>,
     pub diff: rednib_core::presentation::Options,
@@ -104,6 +114,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             startup: None,
+            annotation_hints: Default::default(),
             reveal: Reveal::Live,
             diff: Default::default(),
             footer: true,

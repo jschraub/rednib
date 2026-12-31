@@ -10,7 +10,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
-    Startup(usize),
+    Preference(usize),
     Owner(usize),
     Reveal(usize),
     Divider(Rect, bool),
@@ -22,7 +22,7 @@ pub enum Target {
     Preview,
     Source(usize, rednib_core::source::Side),
     Shortcut(Command),
-    Hint(usize, rednib_core::source::Side, usize),
+    Hint(usize, rednib_core::source::Side, usize, Option<usize>),
 }
 
 #[derive(Default)]
@@ -142,9 +142,9 @@ impl Pointer {
         };
         let invoke = |app: &mut App, c: &mut Controls, a| c.invoke(app, Command::Review(a));
         match target {
-            Target::Startup(index) => {
+            Target::Preference(index) => {
                 if wheel.is_none() {
-                    c.choose_startup(index)
+                    c.choose_preference(index)
                 }
             }
             Target::Owner(index) => {
@@ -233,17 +233,24 @@ impl Pointer {
                     self.drag = Some((area, vertical));
                 }
             }
-            Target::Hint(line, side, group) => {
+            Target::Hint(line, side, group, pos) => {
                 if wheel.is_none()
                     && let Some(i) = app.state.index(&app.changes)
                     && let Some(view) = &mut app.state.review
                     && let Some(file) = app.changes[i].files.get(view.open)
+                    && let Some(last) = file.lines.get(line).and_then(|l| l.number(side))
                 {
                     view.focus = Pane::Code;
                     view.side = side;
                     view.select(file, line, false);
                     if let Some(mut groups) = c.inline_groups(&app.changes[i], view) {
-                        groups.select(group, None);
+                        let empty = Default::default();
+                        groups.select_hint(
+                            c.local.active.as_ref().map_or(&empty, |s| &s.work),
+                            group,
+                            pos,
+                            last,
+                        );
                         c.local.groups = Some(groups);
                     }
                 }

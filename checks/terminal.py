@@ -584,6 +584,58 @@ def editor_navigation(binary, home):
         os.write(fd, b"q")
 
 
+def annotation_hints(binary, home):
+    def row(y):
+        return header(headers[fd], 140, y)
+    def choose(direction, confirm=b"\r"):
+        palette_action(fd, b"annotation hints")
+        assert "Annotation hints" in row(14), row(14)
+        step(fd, direction)
+        step(fd, confirm)
+    with session([binary, "--demo"], home, 140) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        step(fd, b"\r")
+        for key, text in [(b"c", b"public"), (b"n", b"first"), (b"n", b"second")]:
+            step(fd, key)
+            paste(fd, text)
+            step(fd, b"\x13")
+        assert "1 review draft" in row(5) and "2 private notes" in row(5)
+        choose(UP, b"\x1b")
+        assert "2 private notes" in row(5)
+        choose(UP)
+        assert "●" in row(4) and "saved.get" in row(5)
+        step(fd, DOWN)
+        assert "●" in row(4) and "saved.get" in row(5)
+        step(fd, UP)
+        step(fd, b"\r")
+        assert "Notes 2" in row(5)
+        step(fd, b"\x1b")
+        choose(DOWN)
+        choose(DOWN)
+        assert "public" in row(5) and "2 private notes" in row(6) and "saved.get" in row(7)
+        assert "first" not in row(6) and "[Enter]" not in row(6)
+        choose(DOWN)
+        assert "public" in row(5) and "first" in row(6) and "second" in row(7)
+        assert "saved.get" in row(8)
+        step(fd, b"D")
+        step(fd, DOWN)
+        assert row(7).index("second") > row(7).index("│", 26)
+        step(fd, f"\x1b[<0;{row(7).index('second')+1};7M".encode())
+        assert "2/2" in row(6) and "second" in row(7)
+        step(fd, b"\x1b")
+        del headers[fd]
+        os.write(fd, b"q")
+    with session([binary, "--demo"], home, 140) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        palette_action(fd, b"annotation hints")
+        assert "One line per item  (current)" in row(18), row(18)
+        step(fd, b"\x1b[<0;56;15M")
+        step(fd, b"\r")
+        assert "saved.get" in row(5), row(5)
+        del headers[fd]
+        os.write(fd, b"q")
+
+
 def inline_groups(binary, home):
     with session([binary, "--demo"], home, 140) as (fd, _, data):
         headers[fd] = bytearray(data)
@@ -910,9 +962,13 @@ def finding_arrives_while_reading_note(binary, home):
         step(fd, b"\x1b")
         assert "1 private note" in row(6) and "1 finding" in row(6),row(6)
         assert "Keep reading" not in row(6) and "update();" in row(7)
+        palette_action(fd, b"annotation hints")
         step(fd, DOWN)
-        assert "1 private note" in row(6) and "1 finding" in row(6) and "[Enter]" not in row(6)
-        step(fd, f"\x1b[<0;{row(6).index('1 finding')+1};6M".encode())
+        step(fd, b"\r")
+        assert "Keep reading" in row(6) and "Missing input" in row(7)
+        step(fd, DOWN)
+        assert "1 private note" in row(6) and "1 finding" in row(7) and "[Enter]" not in row(6)
+        step(fd, f"\x1b[<0;{row(7).index('1 finding')+1};7M".encode())
         assert "Finding 1/1" in row(7)
         step(fd, b"\x1b")
         del headers[fd]
@@ -1090,7 +1146,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
+    for test_case in [annotation_hints, inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:

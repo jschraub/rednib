@@ -410,8 +410,7 @@ fn run(
                         controls.findings_key(&app, key.code)
                     }
                     Event::Key(key)
-                        if controls.startup_choice.is_some()
-                            && key.kind != KeyEventKind::Release =>
+                        if controls.preference.is_some() && key.kind != KeyEventKind::Release =>
                     {
                         let _ = controls.key(&mut app, key);
                     }

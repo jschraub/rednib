@@ -3,6 +3,12 @@ use crossterm::event::KeyCode;
 use rednib_core::{Change, Review, annotation::Destination, findings::Finding, session::Work};
 pub const FINDINGS: usize = 3;
 const TYPES: usize = 4;
+#[derive(Clone, Copy)]
+pub enum HintRow {
+    Total,
+    Type(usize),
+    Item(usize, usize),
+}
 #[derive(Default)]
 pub struct Groups {
     pub all: bool,
@@ -13,6 +19,27 @@ pub struct Groups {
     pub scroll: u16,
 }
 impl Groups {
+    pub fn hints(
+        &self,
+        mode: rednib_infra::settings::AnnotationHints,
+        limit: usize,
+    ) -> Vec<HintRow> {
+        use rednib_infra::settings::AnnotationHints::*;
+        match mode {
+            MarkersOnly => vec![],
+            OneLine => vec![HintRow::Total],
+            PerType => self
+                .types()
+                .map(|(g, _)| HintRow::Type(g))
+                .take(limit)
+                .collect(),
+            PerItem => self
+                .ordered()
+                .map(|(g, p)| HintRow::Item(g, p))
+                .take(limit)
+                .collect(),
+        }
+    }
     pub fn refresh(&self, old: &Work, new: &Work, c: &Change, v: &Review) -> Option<Self> {
         let mut next = Self::build(new, v.anchor(c), self.all, false, self.findings.clone())?;
         next.positions[FINDINGS] = self.positions[FINDINGS];
@@ -144,6 +171,20 @@ impl Groups {
             self.positions[group] = pos;
             self.scroll = 0;
         }
+    }
+    // Away from the cursor only items ending here have previews. The open
+    // dialog also includes longer ranges crossing the clicked line.
+    pub fn select_hint(&mut self, work: &Work, group: usize, position: Option<usize>, last: usize) {
+        let index = (0..self.count(group))
+            .filter(|&pos| {
+                if group == FINDINGS {
+                    self.finding_at(pos).last == last
+                } else {
+                    self.item(work, (group, pos)).1.location().last == last
+                }
+            })
+            .nth(position.unwrap_or_default());
+        self.select(group, index);
     }
     pub fn ordered(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         (0..TYPES).flat_map(move |offset| {
