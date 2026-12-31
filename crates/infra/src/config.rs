@@ -34,6 +34,7 @@ pub struct Writing {
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Override {
+    pub fetch: Option<crate::strategy::Fetch>,
     pub alerts: Option<rednib_core::alerts::Alerts>,
     pub discovery: Option<rednib_core::inbox::Rules>,
     pub appearance: Appearance,
@@ -43,6 +44,7 @@ pub struct Override {
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Workspace {
+    pub fetch: crate::strategy::Fetch,
     pub alerts: rednib_core::alerts::Alerts,
     pub sync: Schedule,
     pub views: BTreeMap<String, String>,
@@ -77,6 +79,12 @@ impl Default for Schedule {
     }
 }
 impl Workspace {
+    pub fn fetch_for(&self, repo: &str) -> &crate::strategy::Fetch {
+        self.overrides
+            .get(repo)
+            .and_then(|r| r.fetch.as_ref())
+            .unwrap_or(&self.fetch)
+    }
     pub fn rules(&self, repo: &str) -> &rednib_core::inbox::Rules {
         self.overrides
             .get(repo)

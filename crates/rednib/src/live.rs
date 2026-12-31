@@ -785,8 +785,18 @@ impl Live {
             && let Some(p) = self.pulls.iter().find(|p| Some(p.id) == app.state.selected)
         {
             self.opened = Some(p.id);
-            if let Some(uid) = self.source.uid {
+            if let Some(uid) = self.source.uid
+                && let Some(root) = settings::location("XDG_STATE_HOME", ".local/state")
+                && let Ok(store) = rednib_infra::repository::Store::new(
+                    &root,
+                    c.storage.as_deref().unwrap_or("default"),
+                    &self.source.login,
+                    &p.repo,
+                )
+            {
                 c.explorer.access = Some(crate::explore::Access {
+                    store,
+                    policy: self.source.config.fetch_for(&p.repo).clone(),
                     login: self.source.login.clone(),
                     uid,
                     credential: self.source.credential.clone(),
@@ -866,6 +876,34 @@ impl Live {
                     let row = &mut app.changes[index];
                     c.notice = format!("{} / {}", diff.coverage(), diff.pins.label());
                     row.files = diff.files.iter().map(|f| f.diff()).collect();
+                    if let Some(access) = c.explorer.access.clone() {
+                        let pins = diff.pins.clone();
+                        let prefetch = access.policy.strategy
+                            == rednib_infra::strategy::Strategy::Prefetch
+                            && self.pulls.iter().find(|p| p.id == row.id).is_some_and(|p| {
+                                access.policy.prefetch.iter().any(|s| match s.as_str() {
+                                    "direct" => p.direct,
+                                    "team" => p.team,
+                                    "active" => p.active,
+                                    "pinned" => self.decisions.get(&p.id).is_some_and(|d| d.pinned),
+                                    "followed" => {
+                                        self.decisions.get(&p.id).is_some_and(|d| d.followed)
+                                    }
+                                    _ => false,
+                                })
+                            });
+                        thread::spawn(move || {
+                            let _ = access.store.remember(&pins);
+                            if prefetch {
+                                let _ = access.policy.command(
+                                    &access.store,
+                                    "fetch",
+                                    Some(&pins),
+                                    &Default::default(),
+                                );
+                            }
+                        });
+                    }
                     row.comparison = Some(diff);
                 }
                 Err(e) => c.notice = format!("Diff unavailable: {} / Back to retry", e.advice()),

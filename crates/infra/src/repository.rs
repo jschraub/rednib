@@ -135,6 +135,42 @@ pub struct Store {
     pub repo: String,
 }
 impl Store {
+    pub fn remember(&self, pins: &Pins) -> io::Result<()> {
+        fs::create_dir_all(&self.root)?;
+        let path = self.root.join(nonce());
+        fs::write(&path, serde_json::to_vec(pins)?)?;
+        fs::rename(path, self.root.join("last.json"))
+    }
+    pub fn last_pins(&self) -> io::Result<Pins> {
+        let raw = fs::read(self.root.join("last.json"))
+            .map_err(|_| io::Error::other("Open a hosted comparison first"))?;
+        Ok(serde_json::from_slice(&raw)?)
+    }
+    pub fn status(&self) -> io::Result<String> {
+        let dir = match self.current() {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok("No cache".into()),
+            Err(e) => return Err(e),
+        };
+        let pins: Pins = serde_json::from_slice(&fs::read(dir.join("pins.json"))?)?;
+        let age = dir
+            .join("pins.json")
+            .metadata()?
+            .modified()?
+            .elapsed()
+            .unwrap_or_default()
+            .as_secs();
+        let missing = output(&dir, &["rev-list", "--objects", "--all", "--missing=print"])?;
+        let count = missing
+            .split(|b| *b == b'\n')
+            .filter(|l| l.starts_with(b"?"))
+            .count();
+        Ok(format!(
+            "{} bytes / fetched {age}s ago / {} / {count} missing objects",
+            independent(&dir.join("objects"))?,
+            pins.label()
+        ))
+    }
     pub fn new(root: &Path, workspace: &str, login: &str, repo: &str) -> io::Result<Self> {
         if !crate::github::repository(repo)
             || !crate::github::name(login)
