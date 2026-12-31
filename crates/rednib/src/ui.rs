@@ -388,7 +388,19 @@ fn review(
     };
     frame.render_widget(Line::from(title).bold(), name);
     if file.lines.is_empty() {
-        frame.render_widget("  Diff unavailable", lines);
+        let note = if change.tree_revision.is_some() {
+            "Select a file and press Enter / empty or unloaded".into()
+        } else {
+            change
+                .comparison
+                .as_ref()
+                .and_then(|d| d.files.get(view.open))
+                .map_or_else(|| "Diff unavailable".into(), |p| p.metadata())
+        };
+        frame.render_widget(
+            Paragraph::new(safe(&note)).wrap(Wrap { trim: false }),
+            lines,
+        );
     }
     use rednib_core::source::Side::*;
     let Some(current) = file.lines.get(view.line) else {
@@ -748,12 +760,16 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         hits.clear();
         let area = frame.area().centered(Max(76), Max(6));
         clear_overlay(frame, area);
-        let block = rule(Borders::ALL, theme).title(" Local inbox [Enter] Apply [Esc] Cancel ");
+        let block = rule(Borders::ALL, theme).title(if app.state.review.is_some() {
+            " Review [Enter] Run [Esc] Cancel "
+        } else {
+            " Local inbox [Enter] Apply [Esc] Cancel "
+        });
         let [entry, help] = Layout::vertical([Length(1), Fill(1)]).areas(block.inner(area));
         frame.render_widget(block, area);
         input_line(frame, entry, ": ", input);
         let tips = if app.state.review.is_some() {
-            "files PATH or STATUS | files (clear) | directory | group"
+            "files PATH | directory | group | tree before/after | link | forward\ncontext N | function | full | inspect | wrap | words | remember\nfind TEXT | change TEXT | search TEXT | repo status | repo fetch"
         } else {
             "mark | pin | unpin | seen | follow | unfollow | hidden | restore\nsnooze MINUTES | commit | ready | passing | request | update | dismiss"
         };

@@ -47,12 +47,42 @@ pub struct Patch {
     pub patch: Option<String>,
 }
 impl Patch {
+    pub fn withheld(&self, rules: &[String]) -> bool {
+        rules.iter().any(|pattern| self.filename.contains(pattern))
+            || self.patch.as_ref().is_some_and(|patch| {
+                patch.len() > 5_000_000
+                    || patch.lines().take(50001).count() > 50000
+                    || patch.lines().any(|l| l.len() > 20000)
+            })
+    }
+    pub fn metadata(&self) -> String {
+        let size = self.patch.as_ref().map_or_else(
+            || "Patch omitted (binary or truncated)".into(),
+            |s| format!("{} patch bytes / collapsed / :inspect", s.len()),
+        );
+        format!("{} / {size} / :full before or :full after", self.status)
+    }
     pub fn diff(&self) -> crate::Diff {
         crate::Diff::parse(
             self.filename.clone(),
             self.patch.as_deref().unwrap_or_default(),
         )
     }
+}
+#[test]
+fn missing_and_large_are_distinct() {
+    let mut p = Patch {
+        filename: "vendor/a".into(),
+        previous_filename: None,
+        status: "added".into(),
+        additions: None,
+        deletions: None,
+        patch: None,
+    };
+    assert!(p.metadata().contains("omitted"));
+    assert!(p.withheld(&["vendor/".into()]));
+    p.patch = Some("+\n".repeat(50001));
+    assert!(p.withheld(&[]));
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comparison {

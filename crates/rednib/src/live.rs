@@ -271,9 +271,10 @@ impl Drop for Live {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
+type Loaded = (rednib_core::comparison::Comparison, Vec<rednib_core::Diff>);
 struct ComparisonRequest {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    result: Receiver<Result<rednib_core::comparison::Comparison, Failure>>,
+    result: Receiver<Result<Loaded, Failure>>,
 }
 impl Drop for ComparisonRequest {
     fn drop(&mut self) {
@@ -285,6 +286,7 @@ impl ComparisonRequest {
         let (tx, result) = mpsc::channel();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = stop.clone();
+        let collapse = source.config.fetch_for(&pull.repo).collapse.clone();
         let (login, credential, uid) =
             (source.login.clone(), source.credential.clone(), source.uid);
         thread::spawn(move || {
@@ -293,7 +295,22 @@ impl ComparisonRequest {
                     return Err(Failure::Mismatch);
                 }
                 api.cancel_when(flag);
-                api.comparison(&pull)
+                let comparison = api.comparison(&pull)?;
+                let files = comparison
+                    .files
+                    .iter()
+                    .map(|f| {
+                        if f.withheld(&collapse) {
+                            rednib_core::Diff {
+                                path: f.filename.clone(),
+                                lines: vec![],
+                            }
+                        } else {
+                            f.diff()
+                        }
+                    })
+                    .collect();
+                Ok((comparison, files))
             });
             let _ = tx.send(response);
         });
@@ -872,10 +889,10 @@ impl Live {
             };
             self.comparison = None;
             match result {
-                Ok(diff) => {
+                Ok((diff, files)) => {
                     let row = &mut app.changes[index];
                     c.notice = format!("{} / {}", diff.coverage(), diff.pins.label());
-                    row.files = diff.files.iter().map(|f| f.diff()).collect();
+                    row.files = files;
                     if let Some(access) = c.explorer.access.clone() {
                         let pins = diff.pins.clone();
                         let prefetch = access.policy.strategy
