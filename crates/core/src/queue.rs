@@ -6,9 +6,70 @@ use std::collections::BTreeMap;
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Decision {
+    pub pinned: bool,
+    pub followed: bool,
+    pub hidden: Option<Until>,
     pub seen: Option<String>,
     pub requested: bool,
     pub updated: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Until {
+    Time(i64),
+    Passing,
+    Ready,
+    Commit(String),
+    Request(bool),
+    Update(String),
+    Forever,
+}
+impl Decision {
+    pub fn wake(&mut self, p: &Pull, now: i64) -> bool {
+        let wake = match &mut self.hidden {
+            None | Some(Until::Forever) => false,
+            Some(Until::Time(t)) => now >= *t,
+            Some(Until::Passing) => p.ci.as_deref() == Some("passed"),
+            Some(Until::Ready) => !p.draft,
+            Some(Until::Commit(old)) => p.revision != *old,
+            Some(Until::Update(old)) => p.updated != *old,
+            Some(Until::Request(previous)) => {
+                let changed = !*previous && p.direct;
+                *previous = p.direct;
+                changed
+            }
+        };
+        if wake {
+            self.hidden = None;
+        }
+        wake
+    }
+    pub fn apply(&mut self, action: &str, p: &Pull, now: i64) -> Result<(), &'static str> {
+        match action {
+            "pin" => self.pinned = true,
+            "unpin" => self.pinned = false,
+            "follow" => self.followed = true,
+            "unfollow" => self.followed = false,
+            "seen" => self.mark(p),
+            "restore" => self.hidden = None,
+            "dismiss" => self.hidden = Some(Until::Forever),
+            "update" => self.hidden = Some(Until::Update(p.updated.clone())),
+            "commit" => self.hidden = Some(Until::Commit(p.revision.clone())),
+            "request" => self.hidden = Some(Until::Request(p.direct)),
+            "ready" if p.draft => self.hidden = Some(Until::Ready),
+            "passing" if p.ci.as_deref() != Some("passed") => self.hidden = Some(Until::Passing),
+            _ => {
+                if let Some(n) = action
+                    .strip_prefix("snooze ")
+                    .and_then(|s| s.parse::<u32>().ok())
+                {
+                    self.hidden = Some(Until::Time(now + 60 * i64::from(n)));
+                } else {
+                    return Err("Unknown or inapplicable queue action");
+                }
+            }
+        }
+        Ok(())
+    }
 }
 pub type Decisions = BTreeMap<u64, Decision>;
 #[derive(Default, Clone, Copy, Deserialize, JsonSchema, PartialEq)]
@@ -64,7 +125,9 @@ impl Decision {
         if (p.bot && policy.bots == Bots::Exclude) || (failing && policy.ci == Checks::Passing) {
             return None;
         }
-        Some(if p.bot && policy.bots != Bots::Normal {
+        Some(if self.pinned {
+            (0, "Pinned")
+        } else if p.bot && policy.bots != Bots::Normal {
             (8, "Automation")
         } else if failing && policy.ci == Checks::Last {
             (8, "CI pending or failed")
@@ -111,6 +174,20 @@ impl Priority {
         );
         p.paths = Some(files.into_iter().map(|f| f.0).collect());
     }
+}
+#[test]
+fn wake_boundary_preserves_pin() {
+    let mut d = Decision::default();
+    let mut p = Pull::default();
+    d.apply("pin", &p, 10).unwrap();
+    d.apply("snooze 60", &p, 10).unwrap();
+    assert!(!d.wake(&p, 3609));
+    assert!(d.wake(&p, 3610));
+    assert!(d.pinned);
+    d.apply("request", &p, 3610).unwrap();
+    p.direct = true;
+    assert!(d.wake(&p, 3611));
+    assert!(!d.wake(&p, 3612));
 }
 #[test]
 fn counts_and_resurfacing() {

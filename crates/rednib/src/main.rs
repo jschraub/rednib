@@ -31,6 +31,7 @@ struct Screen;
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        let restored = terminal::disable_raw_mode();
         let _ = execute!(
             io::stdout(),
             event::DisableMouseCapture,
@@ -38,7 +39,9 @@ impl Drop for Screen {
             LeaveAlternateScreen,
             Show
         );
-        let _ = terminal::disable_raw_mode();
+        if restored.is_err() {
+            eprintln!("Could not restore input mode. Run stty sane.");
+        }
     }
 }
 
@@ -106,6 +109,9 @@ fn run(
         let mut captured = false;
         loop {
             if let Some(live) = &mut live {
+                if let Some(action) = controls.submitted.take() {
+                    live.action(&action, &mut app, &mut controls);
+                }
                 live.after_input(&mut app, &mut controls);
                 live.poll(&mut app, &mut controls);
             }
@@ -159,6 +165,10 @@ fn run(
                     }
                 }
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    if controls.prompt.is_some() || controls.inspect {
+                        let _ = controls.key(&mut app, key);
+                        continue;
+                    }
                     if controls.dialog.is_none()
                         && !controls.inspect
                         && key.code == event::KeyCode::Char('w')
