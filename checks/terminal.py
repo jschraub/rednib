@@ -262,11 +262,23 @@ def cached_inbox(binary, home):
         os.write(fd, b"\x1b")
         while "Choose repository" not in header(headers[fd]):
             receive(fd, FRAME)
+        assert b"[Pin]" in step(fd, b"P")
         os.write(fd, b"\r")
         receive(fd, b"Fix2")
+        row = header(headers[fd], target=3)
+        assert "[Pin]" in row and "Fix2" in row, row
         os.write(fd, b"b")
         while "Choose repository" not in header(headers[fd]):
             receive(fd, FRAME)
+        del headers[fd]
+        os.write(fd, b"q")
+    with session(args, home) as (fd, _, data):
+        assert b"Fix2" in data
+        headers[fd] = bytearray(data)
+        step(fd, b"b")
+        assert "[Pin] org/ui" in header(headers[fd], target=3)
+        palette_action(fd, b"unpin repository")
+        assert b"[Pin]" in step(fd, b"P")
         del headers[fd]
         os.write(fd, b"q")
 
