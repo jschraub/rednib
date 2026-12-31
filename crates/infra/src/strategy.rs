@@ -23,6 +23,8 @@ pub enum Transport {
 #[derive(Clone, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Fetch {
+    pub editor: Vec<String>,
+    pub terminal: Vec<String>,
     pub collapse: Vec<String>,
     pub strategy: Strategy,
     pub transport: Transport,
@@ -35,6 +37,8 @@ pub struct Fetch {
 impl Default for Fetch {
     fn default() -> Self {
         Self {
+            editor: vec![],
+            terminal: vec![],
             collapse: [
                 "vendor/",
                 "node_modules/",
@@ -73,6 +77,9 @@ impl Fetch {
         }
         if self.strategy == Strategy::Remote {
             return Err(io::Error::other("Remote only: Git transfers disabled"));
+        }
+        if let Some(args) = action.strip_prefix("worktree ") {
+            return store.worktree(self, args, pins);
         }
         if action == "discover" {
             let mut paths = vec![];

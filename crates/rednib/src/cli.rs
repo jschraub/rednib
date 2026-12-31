@@ -44,7 +44,11 @@ impl Options {
         })
     }
     pub fn offline(&self) -> io::Result<bool> {
-        if self.args.first().is_some_and(|arg| arg == "repo") {
+        if self
+            .args
+            .first()
+            .is_some_and(|arg| matches!(arg.as_str(), "repo" | "worktree"))
+        {
             let resolved = config::resolve(&self.file, self.workspace.as_deref(), None)
                 .map_err(io::Error::other)?;
             let root = settings::location("XDG_STATE_HOME", ".local/state")
@@ -59,6 +63,17 @@ impl Options {
                 .or(workspace.github.as_ref())
                 .ok_or(io::Error::other("Specify --github LOGIN"))?;
             let mut action = self.args.get(1).cloned().unwrap_or_else(|| "status".into());
+            if self.args[0] == "worktree" {
+                let rest = self
+                    .args
+                    .iter()
+                    .skip(3)
+                    .take_while(|v| *v != "--github")
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                action = format!("worktree {action} {rest}").trim_end().into();
+            }
             if self.args.iter().any(|a| a == "--confirm") {
                 action.push_str(" --confirm")
             }

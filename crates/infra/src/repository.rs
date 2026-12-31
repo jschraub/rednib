@@ -30,7 +30,7 @@ pub(crate) fn nonce() -> String {
             .as_nanos()
     )
 }
-fn git(dir: &Path) -> Command {
+pub(crate) fn git(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(dir)
         .stdin(Stdio::null())
@@ -131,7 +131,7 @@ fn independent(dir: &Path) -> io::Result<u64> {
 }
 #[derive(Clone, Debug)]
 pub struct Store {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     pub(crate) offline: PathBuf,
     pub repo: String,
 }
@@ -255,7 +255,7 @@ impl Store {
             repo: repo.into(),
         })
     }
-    fn lock(&self) -> io::Result<File> {
+    pub(crate) fn lock(&self) -> io::Result<File> {
         fs::create_dir_all(&self.root)?;
         let lock = File::options()
             .create(true)
@@ -525,6 +525,33 @@ mod tests {
             store.search(&pins.head, "original", &stop).unwrap()[0].lines[0].after,
             Some(1)
         );
+    }
+    #[test]
+    fn clean_and_dirty_detached_siblings() {
+        let (_root, dev, store, pins) = fixture();
+        let stop = Stop::default();
+        store
+            .stage(&pins, &format!("file://{}", dev.display()), true, &stop)
+            .unwrap();
+        let policy = crate::strategy::Fetch {
+            editor: vec!["/bin/true".into()],
+            ..Default::default()
+        };
+        let run = |s: &str| store.worktree(&policy, s, Some(&pins));
+        let a = run("create").unwrap();
+        let b = run("create").unwrap();
+        assert_ne!(a, b);
+        run(&format!("editor {a} file:1")).unwrap();
+        assert!(run(&format!("remove {a}")).is_err());
+        run(&format!("release {a}")).unwrap();
+        fs::write(
+            store.root.join("checkouts").join(&a).join("file"),
+            "changed",
+        )
+        .unwrap();
+        assert!(run(&format!("remove {a}")).is_err());
+        run(&format!("remove {b}")).unwrap();
+        assert_eq!(fs::read(dev.join("file")).unwrap(), b"original\n");
     }
     #[test]
     fn only_verified_generations_become_current() {

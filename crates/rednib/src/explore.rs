@@ -361,10 +361,25 @@ impl Explorer {
             });
             return Ok("Loading pinned source / Esc Cancel".into());
         }
-        if let Some(command) = action.strip_prefix("repo ") {
+        if let Some(command) = action
+            .strip_prefix("repo ")
+            .or_else(|| action.starts_with("worktree ").then_some(action))
+        {
             let access = self.access.clone().ok_or("Select a connected repository")?;
+            if access.archive.is_some() {
+                return Err("Offline review: maintenance disabled".into());
+            }
             let pins = c.comparison.as_ref().map(|d| d.pins.clone());
-            let command = command.to_owned();
+            let command = if command.starts_with("worktree editor ")
+                && let Some(anchor) = v.anchor(c)
+            {
+                if anchor.side == Side::Before {
+                    return Err("Select an After line for the head checkout".into());
+                }
+                format!("{command} {}:{}", anchor.path, anchor.first)
+            } else {
+                command.to_owned()
+            };
             self.start(v, move |stop| {
                 access
                     .policy
