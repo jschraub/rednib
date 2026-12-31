@@ -5,6 +5,7 @@ use rednib_infra::{sessions::Journal, settings};
 use std::io::{self, Error};
 #[derive(Default)]
 pub struct Local {
+    pub approval: Option<rednib_core::context::Approval>,
     pub seen_version: Option<i64>,
     pub other_revision: Option<i64>,
     pub observed: Option<std::time::Instant>,

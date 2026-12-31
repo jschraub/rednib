@@ -27,7 +27,7 @@ pub struct Access {
     pub repo: String,
 }
 impl Access {
-    fn source(
+    pub(crate) fn source(
         &self,
         revision: &Commit,
         path: &str,

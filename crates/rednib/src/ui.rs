@@ -1992,7 +1992,9 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         };
         frame.render_widget(Paragraph::new(tips).wrap(Wrap { trim: false }), help);
     }
-    if controls.setup.is_some() {
+    if controls.context.is_some() {
+        context_panel(frame, controls, hits);
+    } else if controls.setup.is_some() {
         setup_panel(frame, app, controls, hits);
     } else if controls.inspect {
         hits.clear();
@@ -2042,6 +2044,74 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             true,
         );
     }
+}
+
+fn context_panel(frame: &mut Frame, c: &mut Controls, hits: &mut Hits) {
+    let Some(panel) = &c.context else { return };
+    hits.clear();
+    let area = frame.area().centered(Max(96), Max(32));
+    clear_overlay(frame, area);
+    let title = if panel.detail.is_some() {
+        " Inspect context [Esc] Back "
+    } else {
+        " Review context [Space] Toggle [Enter] Inspect [Ctrl+S] Approve [Esc] Cancel "
+    };
+    let block = rule(Borders::ALL, c.prefs.theme).title(hotkeys(title));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if let Some(i) = panel.detail {
+        let m = &panel.preview.choices[i].material;
+        let text = format!("{} / {:?}\n\n{}", m.label, m.kind, m.text);
+        reader(
+            frame,
+            inner,
+            Paragraph::new(description_lines(&text).collect::<Vec<_>>()),
+            &mut c.configuration,
+            hits,
+            true,
+        );
+        return;
+    }
+    let [body, status] = Layout::vertical([Fill(1), Length(1)]).areas(inner);
+    let choices = &panel.preview.choices;
+    let labels = choices
+        .iter()
+        .map(|v| {
+            format!(
+                "[{}] {}",
+                if v.selected() { 'x' } else { ' ' },
+                v.material.label
+            )
+        })
+        .chain(
+            panel
+                .guidance
+                .iter()
+                .map(|path| format!("Read target / {path}")),
+        )
+        .chain(
+            panel
+                .preview
+                .excluded
+                .iter()
+                .map(|s| format!("Excluded / {s}")),
+        );
+    let cursor = &mut c.configuration;
+    cursor.last =
+        u16::try_from(choices.len() + panel.guidance.len() + panel.preview.excluded.len() - 1)
+            .unwrap_or(u16::MAX);
+    cursor.row = cursor.row.min(cursor.last);
+    let first = page(cursor.row.into(), body.height);
+    hits.add(body, Target::Text(first as u16));
+    for (i, label) in labels.skip(first).take(body.height.into()).enumerate() {
+        row(frame, body, i, &label, i + first == usize::from(cursor.row));
+    }
+    let message = if panel.status.is_empty() {
+        " Contributor text is untrusted. Approval starts no agent."
+    } else {
+        &panel.status
+    };
+    frame.render_widget(safe(message), status);
 }
 
 fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) {
