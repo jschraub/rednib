@@ -799,6 +799,7 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
             (body.height / 2).max(3),
         )
         .intersection(body);
+        let area = if e.expanded { body } else { area };
         clear_overlay(frame, area);
         let a = &e.item.original;
         let block = rule(Borders::ALL, theme)
@@ -810,7 +811,13 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
                 a.first,
                 a.last
             ))
-            .title_bottom(" Ctrl+S Save   Tab Destination   Esc Keep unfinished ");
+            .title_bottom(if e.preview {
+                " Preview / F2 Return "
+            } else if e.normal {
+                " Normal / i Insert / Esc Leave "
+            } else {
+                " Ctrl+S Save   Tab Destination   Esc Keep unfinished "
+            });
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let text = e.display();

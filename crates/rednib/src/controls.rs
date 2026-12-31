@@ -326,7 +326,7 @@ pub struct Controls {
     pub prefs: settings::Preferences,
     pub zoom: bool,
     pub plain: bool,
-    map: Keymap,
+    pub(crate) map: Keymap,
     pub notice: String,
     sequence: String,
     count: usize,

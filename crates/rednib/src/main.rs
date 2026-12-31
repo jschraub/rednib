@@ -267,7 +267,49 @@ fn run(
                 Event::Key(key)
                     if controls.local.editor.is_some() && key.kind != KeyEventKind::Release =>
                 {
-                    controls.edit_key(key)
+                    if key.code == event::KeyCode::Char('e')
+                        && key.modifiers.contains(event::KeyModifiers::CONTROL)
+                    {
+                        controls.flush_editor(true);
+                        let mut argv = controls
+                            .resolved
+                            .as_ref()
+                            .map(|s| s.workspace.draft_editor.clone())
+                            .unwrap_or_default();
+                        if argv.is_empty() {
+                            argv = std::env::var("VISUAL")
+                                .or_else(|_| std::env::var("EDITOR"))
+                                .unwrap_or_default()
+                                .split_whitespace()
+                                .map(str::to_owned)
+                                .collect()
+                        }
+                        let e = controls.local.editor.as_mut().unwrap();
+                        execute!(
+                            io::stdout(),
+                            event::DisableMouseCapture,
+                            event::DisableBracketedPaste,
+                            LeaveAlternateScreen,
+                            Show
+                        )?;
+                        terminal::disable_raw_mode()?;
+                        let result = rednib_infra::compose::external(&argv, &e.item.text);
+                        terminal::enable_raw_mode()?;
+                        execute!(
+                            io::stdout(),
+                            EnterAlternateScreen,
+                            event::EnableBracketedPaste
+                        )?;
+                        captured = false;
+                        term.clear()?;
+                        match result {
+                            Ok(text) if text != e.item.text => e.replace(&text),
+                            Ok(_) => (),
+                            Err(_) => controls.notice = "Editor failed / original retained".into(),
+                        }
+                    } else {
+                        controls.edit_key(key)
+                    }
                 }
                 Event::Mouse(event) if captured => {
                     if term.size()? != term.get_frame().area().as_size() {
