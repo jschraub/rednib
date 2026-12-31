@@ -81,7 +81,7 @@ fn age(path: &Path, now: i64) -> io::Result<i64> {
             .unwrap_or_default()
             .as_secs() as i64)
 }
-fn inventory(dir: &Path, repo: Option<&str>, now: i64) -> io::Result<Plan> {
+fn inventory(dir: &Path, repo: Option<&str>, now: i64, purge: Option<bool>) -> io::Result<Plan> {
     let mut plan = Plan::default();
     let mut protected = BTreeSet::new();
     let db_path = dir.join("reviews.sqlite");
@@ -113,7 +113,7 @@ fn inventory(dir: &Path, repo: Option<&str>, now: i64) -> io::Result<Plan> {
             if busy {
                 plan.blocked.push(format!("active review {id}"))
             }
-            if !busy && state == "discarded" && now - updated >= 30 * DAY {
+            if !busy && (purge.is_some() || state == "discarded" && now - updated >= 30 * DAY) {
                 plan.ids.push(id);
                 plan.reclaim += bytes
             } else {
@@ -136,6 +136,59 @@ fn inventory(dir: &Path, repo: Option<&str>, now: i64) -> io::Result<Plan> {
                         continue;
                     }
                     let bytes = size(&project)?;
+                    if let Some(discard) = purge {
+                        if kind == "offline" {
+                            plan.offline += bytes;
+                            for number in children(&project)? {
+                                if !number.is_dir()
+                                    || number
+                                        .file_name()
+                                        .unwrap()
+                                        .to_string_lossy()
+                                        .parse::<u64>()
+                                        .is_err()
+                                {
+                                    return Err(Error::other(
+                                        "Unknown offline data; inspect manually",
+                                    ));
+                                }
+                                for file in children(&number)? {
+                                    if file.file_name().unwrap() == "save.lock" {
+                                        continue;
+                                    }
+                                    let archive: crate::offline::Archive =
+                                        serde_json::from_slice(&fs::read(&file)?)?;
+                                    if archive.pull.repo != name {
+                                        return Err(Error::other("Offline scope mismatch"));
+                                    }
+                                }
+                            }
+                        } else {
+                            plan.git += bytes;
+                            let login = login.file_name().unwrap().to_string_lossy();
+                            let store = crate::repository::Store::new(
+                                dir.parent().unwrap(),
+                                dir.file_name()
+                                    .unwrap()
+                                    .to_str()
+                                    .ok_or(Error::other("Invalid workspace"))?,
+                                &login,
+                                &name,
+                            )?;
+                            if !project.join("mutation.lock").is_file()
+                                && !project.join("last.json").is_file()
+                            {
+                                return Err(Error::other("Unknown Git data; inspect manually"));
+                            }
+                            if let Err(e) = store.check_removal(discard) {
+                                plan.blocked.push(format!("{name}: {e}"));
+                                continue;
+                            }
+                        }
+                        plan.reclaim += bytes;
+                        plan.paths.push(project);
+                        continue;
+                    }
                     if kind == "offline" {
                         plan.offline += bytes;
                         protected.insert(name.to_lowercase());
@@ -168,7 +221,7 @@ pub fn maintain(dir: &Path, repo: Option<&str>, now: i64, apply: bool) -> io::Re
         return Ok(Plan::default());
     }
     let _guard = guard(dir, apply)?;
-    let plan = inventory(dir, repo, now)?;
+    let plan = inventory(dir, repo, now, None)?;
     if apply {
         if !plan.ids.is_empty() {
             let mut db = Connection::open(dir.join("reviews.sqlite")).map_err(Error::other)?;
@@ -233,4 +286,124 @@ fn discard_retention_and_isolation() {
             .sessions,
         1
     );
+}
+pub fn purge(
+    root: &Path,
+    workspace: Option<&str>,
+    repo: Option<&str>,
+    now: i64,
+    discard: bool,
+    apply: bool,
+) -> io::Result<Vec<String>> {
+    if workspace.is_none() && repo.is_some()
+        || workspace.is_some_and(|s| !github::name(s))
+        || repo.is_some_and(|s| !github::repository(s))
+    {
+        return Err(Error::other("Ambiguous scope"));
+    }
+    let dirs = if let Some(id) = workspace {
+        vec![root.join(id)]
+    } else {
+        children(root)?
+            .into_iter()
+            .filter(|d| {
+                d.is_dir()
+                    && d.file_name().unwrap().to_str().is_some_and(github::name)
+                    && ["reviews.sqlite", "inbox.sqlite", "git", "offline"]
+                        .iter()
+                        .any(|s| d.join(s).exists())
+            })
+            .collect()
+    };
+    let mut guards = vec![];
+    let mut plans = vec![];
+    let mut reports = vec![];
+    for dir in dirs {
+        if !dir.try_exists()? {
+            continue;
+        }
+        guards.push(guard(&dir, apply)?);
+        let plan = inventory(&dir, repo, now, Some(discard))?;
+        if dir.join("inbox.sqlite").is_symlink() {
+            return Err(Error::other("Unsafe inbox path"));
+        }
+        if apply {
+            if !plan.blocked.is_empty() {
+                return Err(Error::other(plan.blocked.join(", ")));
+            }
+            for path in &plan.paths {
+                let p = path.join("mutation.lock");
+                if p.exists() {
+                    let f = File::open(p)?;
+                    f.try_lock()
+                        .map_err(|_| Error::other("Repository active"))?;
+                    guards.push(f)
+                }
+            }
+        }
+        reports.push(format!(
+            "{} / {} / {}",
+            dir.file_name().unwrap().to_string_lossy(),
+            repo.unwrap_or("all repositories"),
+            plan.summary()
+        ));
+        plans.push((dir, plan));
+    }
+    if !apply {
+        return Ok(reports);
+    }
+    for (dir, plan) in plans {
+        if !plan.ids.is_empty() {
+            let mut db = Connection::open(dir.join("reviews.sqlite")).map_err(Error::other)?;
+            let tx = db.transaction().map_err(Error::other)?;
+            for id in plan.ids {
+                if tx.execute("DELETE FROM reviews WHERE id=? AND NOT EXISTS(SELECT 1 FROM writers WHERE id=reviews.id AND (submitting OR expires>?))",params![id,now]).map_err(Error::other)?!=1{return Err(Error::other("Session in use; check partial purge"))}
+                tx.execute("DELETE FROM writers WHERE id=?", [id])
+                    .map_err(Error::other)?;
+            }
+            tx.commit().map_err(Error::other)?;
+        }
+        if dir.join("inbox.sqlite").is_file() {
+            let db = Connection::open(dir.join("inbox.sqlite")).map_err(Error::other)?;
+            db.execute(
+                "DELETE FROM snapshots WHERE ?1 IS NULL OR repo=?1 COLLATE NOCASE",
+                [repo],
+            )
+            .map_err(Error::other)?;
+            if repo.is_none() {
+                db.execute_batch("DELETE FROM local; DELETE FROM delivered; DELETE FROM sync;")
+                    .map_err(Error::other)?;
+            }
+        }
+        for path in plan.paths {
+            fs::remove_dir_all(path).map_err(|e| {
+                Error::other(format!("Partial purge; inspect remaining storage: {e}"))
+            })?;
+        }
+    }
+    Ok(reports)
+}
+#[test]
+fn explicit_purge_blocks_writers_and_preserves_settings() {
+    use crate::sessions::Journal;
+    use rednib_core::{Change, Diff};
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("one");
+    let mut db = Journal::open(&dir).unwrap();
+    fs::write(dir.join("interface.toml"), "keep").unwrap();
+    let c = Change {
+        project: "org/ui".into(),
+        number: Some(1),
+        files: vec![Diff::parse("a".into(), "")],
+        ..Default::default()
+    };
+    db.start("a", &c, &Default::default()).unwrap();
+    let run = |apply| purge(home.path(), Some("one"), Some("org/ui"), 1, false, apply);
+    assert!(run(true).is_err());
+    drop(db);
+    run(false).unwrap();
+    assert_eq!(Journal::open(&dir).unwrap().list().unwrap().len(), 1);
+    run(true).unwrap();
+    assert!(Journal::open(&dir).unwrap().list().unwrap().is_empty());
+    assert!(dir.join("interface.toml").exists());
 }

@@ -23,6 +23,9 @@ impl Options {
                         ))
                     }
                     "--workspace" => {
+                        if workspace.is_some() {
+                            return Err(io::Error::other("Choose one workspace"));
+                        }
                         workspace = Some(input.next().ok_or(io::Error::other("Missing workspace"))?)
                     }
                     _ => args.push(arg),
@@ -44,6 +47,68 @@ impl Options {
         })
     }
     pub fn offline(&self) -> io::Result<bool> {
+        if self.args.starts_with(&["storage".into(), "purge".into()]) {
+            let mut args = self.args[2..].iter();
+            let mut repo = None;
+            let (mut all, mut dry, mut yes, mut discard) = (false, false, false, false);
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--repo" if repo.is_none() => {
+                        repo = Some(
+                            args.next()
+                                .ok_or(io::Error::other("Missing repository"))?
+                                .as_str(),
+                        )
+                    }
+                    "--all" => all = true,
+                    "--dry-run" => dry = true,
+                    "--yes" => yes = true,
+                    "--discard-modified" => discard = true,
+                    _ => return Err(io::Error::other("Invalid purge argument")),
+                }
+            }
+            if all == self.workspace.is_some() || all && repo.is_some() || dry && yes {
+                return Err(io::Error::other(
+                    "Specify --workspace NAME [--repo OWNER/REPO] or --all; preview with --dry-run",
+                ));
+            }
+            let root = settings::location("XDG_STATE_HOME", ".local/state")
+                .ok_or(io::Error::other("Missing state directory"))?;
+            let id = if all {
+                None
+            } else {
+                let resolved = config::resolve(&self.file, self.workspace.as_deref(), None)
+                    .map_err(io::Error::other)?;
+                Some(rednib_infra::workspaces::storage(
+                    &root, &self.file, &resolved,
+                )?)
+            };
+            let run = |apply| {
+                rednib_infra::storage::purge(
+                    &root,
+                    id.as_deref(),
+                    repo,
+                    crate::live::now(),
+                    discard,
+                    apply,
+                )
+            };
+            for label in run(false)? {
+                println!("Permanent purge preview: {label}")
+            }
+            if dry {
+                return Ok(true);
+            }
+            if !yes {
+                return Err(io::Error::other(
+                    "No changes / repeat with --yes to permanently delete the selected local data",
+                ));
+            }
+            for label in run(true)? {
+                println!("Purged: {label}")
+            }
+            return Ok(true);
+        }
         if self.args.first().is_some_and(|s| s == "storage") {
             let resolved = config::resolve(&self.file, self.workspace.as_deref(), None)
                 .map_err(io::Error::other)?;
@@ -84,6 +149,7 @@ impl Options {
                 .ok_or(io::Error::other("Missing state directory"))?;
             let id = rednib_infra::workspaces::storage(&root, &self.file, &resolved)?;
             let mut db = crate::local::journal(&id)?;
+            let _guard = rednib_infra::storage::guard(&root.join(&id), false)?;
             if self.args[0] == "export" {
                 use rednib_infra::export;
                 let session = db.load(self.args.get(1).and_then(|v| v.parse().ok()).ok_or(
@@ -147,6 +213,11 @@ impl Options {
                 .ok_or(io::Error::other("Missing state directory"))?;
             let id = rednib_infra::workspaces::storage(&root, &self.file, &resolved)?;
             let workspace = &resolved.workspace;
+            let _guard = if root.join(&id).exists() {
+                Some(rednib_infra::storage::guard(&root.join(&id), false)?)
+            } else {
+                None
+            };
             let login = self
                 .args
                 .windows(2)
