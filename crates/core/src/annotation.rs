@@ -88,10 +88,24 @@ impl Location {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
+    #[serde(default)]
+    pub replacement: Option<bool>,
     pub destination: Destination,
     pub original: Location,
     pub text: String,
     pub copied_from: Option<usize>,
+}
+impl Item {
+    pub fn preview(&self) -> String {
+        let mut rows = vec![];
+        for line in self.original.source.split('\n') {
+            rows.push(format!("- {line}"))
+        }
+        for line in self.text.split('\n') {
+            rows.push(format!("+ {line}"))
+        }
+        rows.join("\n")
+    }
 }
 #[test]
 fn deleted_selection_keeps_original() {
