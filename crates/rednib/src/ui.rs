@@ -113,10 +113,10 @@ fn inbox(
         hits.add(inner, Target::Preview);
         let c = &app.changes[index];
         let mut lines = vec![
-            Line::from(if c.id == 0 {
+            Line::from(if c.number.is_none() {
                 safe(&c.project)
             } else {
-                format!("{}  #{}", safe(&c.project), c.id)
+                format!("{}  #{}", safe(&c.project), c.number.unwrap_or_default())
             })
             .bold(),
             Line::from(safe(&c.status)).italic(),
@@ -450,12 +450,23 @@ fn review(
             rows[i][0] = Some(i)
         }
     }
+    // Only measure wrapping near the cursor. A source row always occupies
+    // at least one terminal row, even when the other side is empty.
+    rows.retain(|pair| *pair != [None, None]);
+    let center = rows
+        .iter()
+        .position(|pair| {
+            pair.contains(&Some(view.line))
+                || pair[0]
+                    .and_then(|i| view.fold_at(file.lines[i].aligned))
+                    .is_some_and(|f| (f.start..=f.end).contains(&current.aligned))
+        })
+        .unwrap_or_default();
+    let height = usize::from(lines.height.max(1));
+    let start = page(center, lines.height).saturating_sub(height);
     let mut visual = vec![];
     let mut cursor = 0;
-    for pair in rows {
-        if pair == [None, None] {
-            continue;
-        }
+    for pair in rows.into_iter().skip(start).take(height * 3) {
         if let Some(i) = pair[0]
             && let Some(fold) = view.fold_at(file.lines[i].aligned)
         {
@@ -676,7 +687,13 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
                 {
                     safe(&app.changes[i].project)
                 } else if app.state.review.is_some() {
-                    format!("#{}", app.state.selected.unwrap_or_default())
+                    format!(
+                        "#{}",
+                        app.state
+                            .index(&app.changes)
+                            .and_then(|i| app.changes[i].number)
+                            .unwrap_or_default()
+                    )
                 } else {
                     controls.inbox_label.into()
                 }
@@ -699,6 +716,14 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
             } else {
                 match view.focus {
                     Pane::Files => [Review(Open), Review(Right), Review(Back)],
+                    Pane::Code
+                        if app
+                            .state
+                            .index(&app.changes)
+                            .is_some_and(|i| app.changes[i].tree_revision.is_none()) =>
+                    {
+                        [Review(Left), Command::Split, Review(Back)]
+                    }
                     Pane::Code => [Review(Left), Review(Back), Help],
                 }
             },
@@ -779,17 +804,45 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         hits.clear();
         let area = frame.area().centered(Max(90), Max(16));
         clear_overlay(frame, area);
-        let text = controls
+        let mut text = controls
             .resolved
             .as_ref()
-            .map_or("Configuration unavailable", |s| &s.explanation);
-        let block = rule(Borders::ALL, theme).title(" Configuration [Esc] Back [Up/Down] Move ");
+            .map_or("Configuration unavailable", |s| &s.explanation)
+            .to_string();
+        let title = if controls.review_info
+            && let Some(i) = app.state.index(&app.changes)
+        {
+            let row = &app.changes[i];
+            text = format!(
+                "{}\n{}\n{}\n\n{}\n",
+                row.title, row.status, row.excerpt, controls.notice
+            );
+            if let Some(diff) = &row.comparison {
+                text.push_str(&format!(
+                    "{}\nBase   {}\nTarget {}\nHead   {}\n",
+                    diff.coverage(),
+                    diff.pins.base.id(),
+                    diff.pins.target.id(),
+                    diff.pins.head.id()
+                ));
+            }
+            if let Some(v) = &app.state.review
+                && let Some(a) = v.anchor(row)
+            {
+                text.push_str(&format!("{:?} {}:{}-{}\n", a.side, a.path, a.first, a.last));
+            }
+            text.push_str(&format!("\n{}", row.description));
+            " Review details [Esc] Back [Up/Down] Move "
+        } else {
+            " Configuration [Esc] Back [Up/Down] Move "
+        };
+        let block = rule(Borders::ALL, theme).title(title);
         let inner = block.inner(area);
         frame.render_widget(block, area);
         reader(
             frame,
             inner,
-            Paragraph::new(text),
+            Paragraph::new(description_lines(&text).collect::<Vec<_>>()),
             &mut controls.configuration,
             hits,
             true,

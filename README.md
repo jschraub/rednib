@@ -1,6 +1,6 @@
 # RedNib
 
-RedNib is a Rust terminal application for reviewing proposed changes on Linux and macOS. The current build supports a read-only GitHub.com inbox and a synthetic diff walkthrough.
+RedNib is a Rust terminal application for reviewing proposed changes on Linux and macOS. The current build supports a read-only GitHub.com inbox, pinned comparisons, repository exploration and offline review. Feedback submission and agent assistance are planned.
 
 Start with a queue of review requests, read the diff, and submit feedback from the terminal. Reviewers can ask an agent to check a change against their usual criteria and instructions specific to that review. The reviewer controls what gets published. Manual review works independently of agent setup.
 
@@ -11,6 +11,46 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` or `b` to return from pull request details to the inbox, then again to choose another repository. On an unconfigured launch you can also type `:connect LOGIN` and press Enter. No Git checkout of the reviewed repository is needed.
 
 In pull request details, use Up/Down, the wheel or a click to move the highlighted row. Files and Code shortcuts apply only to a diff. In the inbox, scroll over the preview to read more without changing the selected pull request. Back clears the active filter before leaving a view. From Mine, History or Hidden, Back returns to the inbox and restores the previous selection when it still exists.
+
+### Read a comparison
+
+Press Enter on a GitHub pull request. Press `i` for the description, coverage and exact base, target and head commits. GitHub can omit patches and caps the comparison at 300 files. A missing patch leaves the path visible. Use `:full before` or `:full after` to request the source.
+
+| Task | Controls |
+| --- | --- |
+| Choose a file | `e` or Tab, Up/Down, Enter. `:files PATH` filters, `:files` clears. `:directory` toggles a directory. |
+| Compare sides | `D` switches unified and split views. Left/Right moves between panes. Below 80 columns the diff uses unified layout. |
+| Select lines | Shift+Up/Down, `v` then move, or drag. `H` selects a hunk and `V` selects a visible function when recognized. Esc clears the range. |
+| Read nearby code | `:context 10`, `:function` or `:full` opens a pinned source view. `:expand all` merges overlapping five-line windows around all hunks on the selected side. Esc returns. `:forward` revisits it. |
+| Explore | `:tree before` or `:tree after`, then Enter on a path. `:link` shows the selected source URL. |
+| Reduce clutter | `Z` folds or reveals a hunk. Try `:fold unchanged`, `:fold function`, `:reveal all`. `:inspect` parses a collapsed patch. |
+| Adjust display | `[` and `]` scroll horizontally. `:wrap`, `:continuous`, `:words`, `:renames`, `:whitespace`, `:trailing` and `:blank` toggle options. `:remember` saves them. |
+| Search | Ctrl+F starts in the file. Tab cycles file, change and repository scopes. Enter runs the search. `n` and `N` move through loaded matches. Esc returns. |
+
+`:find line:42`, `:change symbol:parse` and `:change path:src/` search loaded lines. `:search TEXT` searches the cached head or retained offline head files. Results are partial and capped at 10,000 lines. Open `:full` from a result to see its surroundings.
+
+### Keep a local copy
+
+Open the comparison first. `:repo status` inspects the cache. `:repo fetch` uses a configured matching local clone if available. Git network transfers have unknown size and require `:repo fetch --confirm`, including permission for a full download if filtering fails. `:repo verify` checks objects. `:repo repair` looks for another verified generation with the same pins. `:repo rebuild --confirm` stages a replacement and retains older generations.
+
+The CLI uses the last opened pins for fetch. For example, `rednib repo status org/ui --github sam`. Omit the repository to operate on configured repositories. A repository fetch table replaces the workspace fetch policy.
+
+```toml
+[workspace.fetch]
+strategy = "on-demand" # remote, on-demand, prefetch, full
+transport = "https" # auto uses HTTPS, ssh uses the installed SSH client
+threshold_mb = 500
+prefetch = ["direct", "pinned"]
+# seed = "/absolute/path/to/ui"
+# editor = ["/absolute/path/to/editor", "--goto"]
+# terminal = ["/absolute/path/to/terminal"]
+```
+
+`remote` keeps hosted reads available and disables Git transfers. Prefetch runs when an eligible comparison opens and can only transfer from a configured local seed without confirmation. The threshold is a warning for Git downloads. It does not cap a confirmed transfer.
+
+Use `:offline` to inspect the patch size, then `:offline save` for metadata and hosted patches. `:offline save changed before after history --confirm` also requests changed source, both trees and local history. Choose only the components you need. History requires a fetched cache. Source preparation is limited to 5 MB per blob and the smaller of 128 MB or the configured threshold in total. Check omissions with `i`. Discussions, agent results, LFS payloads and nested submodule contents are unavailable. Reopen with `rednib offline sam org/ui 42 HEAD`, replacing `HEAD` with the full commit ID from `i`.
+
+For a separate detached checkout, use `:worktree create` or `:worktree create src` for sparse coverage. Missing blobs can require a full fetch. Use `:worktree list`, `:worktree inspect ID`, `:worktree expand ID`, `:worktree editor ID` or `:worktree terminal ID`. Configure trusted external tools with absolute paths. An editor receives the selected After path and line as `path:line`. External tools run under your account and mark the checkout kept. After closing them, use `:worktree release ID`. `:worktree remove ID` refuses kept or modified checkouts. `:worktree clean` considers unkept checkouts after 24 hours. CLI example: `rednib worktree inspect org/ui ID --github sam`.
 
 ### Inbox reference
 

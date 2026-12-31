@@ -21,7 +21,7 @@ from contextlib import contextmanager
 headers = {}
 
 
-def header(data, width=120):
+def header(data, width=120, target=1):
     """Replay the absolute cursor moves and styled runs in the first row."""
     row, column = 1, 1
     cells = [" "] * width
@@ -32,7 +32,7 @@ def header(data, width=120):
                 row, column = (int(n or 1) for n in (pos + ["1"])[:2])
             if part == "\x1b[2J":
                 cells = [" "] * width
-        elif row == 1:
+        elif row == target:
             for ch in part:
                 if 1 <= column <= width:
                     cells[column - 1] = ch
@@ -273,6 +273,72 @@ def isolated_config(binary, home):
     assert invalid.returncode != 0 and b"synthetic-secret" not in invalid.stderr
 
 
+def review_navigation(binary, home):
+    with session([binary, "--demo"], home) as (fd, process, _):
+        assert b"editor.rs" in step(fd, b"\r")
+        for layout in ("unified", "split"):
+            if layout == "split":
+                assert b"Before" in step(fd, b"D")
+            samples = []
+            for key in [DOWN, UP] * 50:
+                start = time.perf_counter_ns()
+                data = step(fd, key)
+                samples.append(((time.perf_counter_ns()-start)/1e6, len(data)))
+            ms, sizes = map(sorted, zip(*samples))
+            print(layout, "movement p95 ms/bytes:", round(ms[94], 3), sizes[94])
+            assert sizes[94] <= 1024
+        step(fd, DOWN)
+        step(fd, b"\x1b[D")
+        assert b"saved" in step(fd, b"\x1b[C")
+        step(fd, b"\x1b[1;2B")
+        assert b"update" in step(fd, b"\x1b")
+        assert b"[+]" in step(fd, b"Z")
+        assert b"update" in step(fd, b"Z")
+        for width in (60, 120):
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, width, 0, 0))
+            process.send_signal(signal.SIGWINCH)
+            frame = receive(fd, FRAME)
+            assert (b"Before" in frame) == (width == 120)
+        step(fd, b"\x06")
+        for key in b"update":
+            step(fd, bytes([key]))
+        matches = step(fd, b"\r")
+        assert b"Esc" in matches and b"Return" in matches, matches[:270]
+        step(fd, b"\x1b")
+        step(fd, b"e")
+        assert b"CHANGELOG" in step(fd, DOWN)
+        assert b"CHANGELOG" in step(fd, b"\r")
+        os.write(fd, b"q")
+
+
+def disconnected(binary, home):
+    base, head = "a"*40, "b"*40
+    path = home / ".local/state/rednib/default/offline/sam/org/ui/42"
+    path.mkdir(parents=True)
+    patch = dict(filename="src/new.rs", previous_filename="src/old.rs", status="renamed",
+                 additions=1, deletions=1, patch="@@ -1 +1 @@\n-removed\n+added")
+    diff = dict(pins=dict(base=base, head=head, target=base), files=[patch], truncated=False)
+    pull = dict(id=999, number=42, repo="org/ui", title="Move source", revision=head)
+    saved = dict(pull=pull, diff=diff, trees={}, history=None, missing=[],
+                 files={base: {"src/old.rs": "removed\nOriginalContext\n"},
+                        head: {"src/new.rs": "added\nNewContext\n"}})
+    (path / f"{head}.json").write_text(json.dumps(saved))
+    with session([binary, "offline", "sam", "org/ui", "42", head], home) as (fd, _, data):
+        assert b"Offline" in data and b"#42" in data
+        headers[fd] = bytearray(data)
+        assert b"removed" in step(fd, b"\r")
+        for side, expected in [(b"before", b"OriginalContext"), (b"after", b"NewContext")]:
+            for ch in b":full " + side:
+                step(fd, bytes([ch]))
+            os.write(fd, b"\r")
+            receive(fd, expected)
+            os.write(fd, b"\x1b")
+            while "Returned to pinned view" not in header(headers[fd], target=2):
+                receive(fd, FRAME)
+        del headers[fd]
+        os.write(fd, b"q")
+
+
 def measure(binary, home):
     with session([binary], home) as (fd, _, _):
         for label in ("preview", "stationary"):
@@ -293,6 +359,9 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
+    for test_case in [review_navigation, disconnected]:
+        with tempfile.TemporaryDirectory() as home:
+            test_case(binary, Path(home))
     for vim in [False, True]:
         with tempfile.TemporaryDirectory() as home:
             round_trip(binary, Path(home), vim)

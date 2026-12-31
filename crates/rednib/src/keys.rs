@@ -36,7 +36,7 @@ fn resolve(settings: &Keyboard, local: &Overrides) -> Result<Vec<Binding>, Strin
             let alternate = match b.command {
                 Command::Review(Action::Up) => "k",
                 Command::Review(Action::Down) => "j",
-                Command::Review(Action::Left) => "h",
+                Command::LeftPane => "h",
                 Command::Review(Action::Right) => "l",
                 _ => continue,
             };

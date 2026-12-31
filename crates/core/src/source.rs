@@ -27,6 +27,45 @@ fn start(token: &str, sign: char) -> Option<usize> {
         .map(|n| n as usize)
 }
 impl Diff {
+    pub fn context(
+        &mut self,
+        side: Side,
+        centers: &[usize],
+        radius: usize,
+        cursor: usize,
+    ) -> usize {
+        let mut next = 0;
+        let mut selected = 0;
+        let mut hunk = 0;
+        let mut previous = None;
+        let mut centers = centers.iter().copied().peekable();
+        self.lines.retain_mut(|line| {
+            let Some(n) = line.number(side) else {
+                return false;
+            };
+            while centers
+                .peek()
+                .is_some_and(|&c| c.saturating_add(radius) < n)
+            {
+                centers.next();
+            }
+            if centers.peek().is_none_or(|&c| c > n.saturating_add(radius)) {
+                return false;
+            }
+            if previous != Some(n - 1) {
+                hunk += 1
+            }
+            previous = Some(n);
+            if n <= cursor {
+                selected = next
+            }
+            line.aligned = next;
+            line.hunk = hunk;
+            next += 1;
+            true
+        });
+        selected
+    }
     pub fn parse(path: String, patch: &str) -> Self {
         let mut lines: Vec<SourceLine> = vec![];
         let (mut old, mut new, mut hunk, mut row) = (0, 0, 0, 0);
@@ -89,6 +128,30 @@ impl Diff {
         }
         Self { path, lines }
     }
+}
+#[test]
+fn context_merges_adjacent_windows_and_clamps_edges() {
+    let mut file = Diff::parse(
+        "a".into(),
+        "@@ -0,0 +1,9 @@\n+a\n+b\n+c\n+d\n+e\n+f\n+g\n+h\n+i",
+    );
+    assert_eq!(file.context(Side::After, &[1, 3, 5, 9], 1, 5), 4);
+    assert_eq!(
+        file.lines
+            .iter()
+            .map(|l| (l.after.unwrap(), l.hunk))
+            .collect::<Vec<_>>(),
+        [
+            (1, 1),
+            (2, 1),
+            (3, 1),
+            (4, 1),
+            (5, 1),
+            (6, 1),
+            (8, 2),
+            (9, 2)
+        ]
+    );
 }
 #[test]
 fn headers_are_not_source_and_blank_lines_are() {

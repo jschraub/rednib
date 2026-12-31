@@ -168,6 +168,7 @@ impl Pull {
         );
         Change {
             id: self.id,
+            number: Some(self.number),
             project: self.repo.clone(),
             title: format!(
                 "{} #{} {} {} @{}/{}",

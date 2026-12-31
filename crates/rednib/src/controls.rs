@@ -7,6 +7,9 @@ use std::ops::ControlFlow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    Explore(&'static str),
+    Details,
+    LeftPane,
     Find,
     FindChange,
     FindRepo,
@@ -42,6 +45,21 @@ impl Binding {
         use Action::*;
         let pane = app.state.review.as_ref().map(|v| v.focus);
         match self.command {
+            Command::Explore(_) if pane.is_none() || app.showing_details() => {
+                Some("Open a diff first")
+            }
+            Command::Details if pane.is_none() => Some("Open a change first"),
+            Command::LeftPane if pane != Some(Pane::Code) || app.showing_details() => {
+                Some("No pane to the left")
+            }
+            Command::Split
+                if app
+                    .state
+                    .index(&app.changes)
+                    .is_some_and(|i| app.changes[i].tree_revision.is_some()) =>
+            {
+                Some("Return to the comparison first")
+            }
             Command::Find
             | Command::FindChange
             | Command::FindRepo
@@ -104,8 +122,66 @@ pub fn bindings() -> Vec<Binding> {
         (Previous, "Previous match", "search", "N"),
         (Split, "Split diff", "unified before after", "D"),
         (Fold, "Fold or reveal", "hunk collapse expand", "Z"),
+        (
+            Explore("tree before"),
+            "Browse Before tree",
+            "repository source",
+            "",
+        ),
+        (
+            Explore("tree after"),
+            "Browse After tree",
+            "repository source",
+            "",
+        ),
+        (
+            Explore("full before"),
+            "Full file Before",
+            "deleted source",
+            "",
+        ),
+        (Explore("full after"), "Full file After", "head source", ""),
+        (
+            Explore("context"),
+            "Nearby context",
+            "surrounding lines",
+            "",
+        ),
+        (Explore("function"), "Enclosing function", "context", ""),
+        (Explore("forward"), "Forward", "history", ""),
+        (Explore("expand all"), "Expand all hunks", "context", ""),
+        (Explore("link"), "Show source link", "permalink", ""),
+        (Explore("wrap"), "Toggle wrap", "long lines", ""),
+        (
+            Explore("inspect"),
+            "Inspect collapsed patch",
+            "large generated file",
+            "",
+        ),
+        (Explore("reveal all"), "Reveal all folds", "expand", ""),
+        (
+            Explore("repo status"),
+            "Repository status",
+            "storage pins",
+            "",
+        ),
+        (Explore("repo verify"), "Verify repository", "cache", ""),
+        (Explore("worktree list"), "List worktrees", "checkouts", ""),
+        (
+            Explore("offline"),
+            "Offline coverage",
+            "prepare storage",
+            "",
+        ),
         (Review(Open), "Open", "change file diff", "Enter"),
-        (Review(Left), "Files", "focus left", "e Left Tab"),
+        (
+            Details,
+            "Review details",
+            "pins metadata description status",
+            "i",
+        ),
+        (LeftPane, "Previous pane", "before files", "Left"),
+        (Review(Left), "Files", "focus left", "e Tab"),
         (Review(Right), "Code", "focus right diff", "Right"),
         (
             Review(TogglePreview),
@@ -210,6 +286,7 @@ impl Reader {
 }
 
 pub struct Controls {
+    pub review_info: bool,
     pub explorer: crate::explore::Explorer,
     pub diff: rednib_core::presentation::Options,
     pub preview_id: Option<u64>,
@@ -241,6 +318,7 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             explorer: Default::default(),
+            review_info: false,
             diff: Default::default(),
             preview_id: None,
             preview_offset: 0,
@@ -348,6 +426,18 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
+            Command::Explore(action) => self.submitted = Some(action.into()),
+            Command::Details => {
+                self.inspect = true;
+                self.review_info = true;
+                self.configuration = Reader::default();
+            }
+            Command::LeftPane => return app.dispatch(Action::Left),
+            Command::Review(Action::Left) => {
+                if let Some(v) = &mut app.state.review {
+                    v.focus = Pane::Files;
+                }
+            }
             Command::Find => self.prompt = Some("find ".into()),
             Command::FindChange => self.prompt = Some("change ".into()),
             Command::FindRepo => self.prompt = Some("search ".into()),
@@ -394,6 +484,7 @@ impl Controls {
             }
             Command::Reload => self.reload(),
             Command::Inspect => {
+                self.review_info = false;
                 self.configuration = Reader::default();
                 self.inspect = true;
             }

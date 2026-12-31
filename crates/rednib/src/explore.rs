@@ -263,21 +263,27 @@ impl Explorer {
                 .clone();
             let query = query.to_string();
             self.start(v, move |stop| {
-                let matches = access
-                    .store
-                    .search(&rev, &query, &stop)
-                    .map_err(|_| "Cached search unavailable / use repo fetch")?;
+                let matches = if let Some(saved) = access.archive {
+                    saved
+                        .search(&rev, &query, &stop)
+                        .map_err(|e| e.to_string())?
+                } else {
+                    access
+                        .store
+                        .search(&rev, &query, &stop)
+                        .map_err(|_| "Cached search unavailable / use repo fetch")?
+                };
                 Ok(Response::Matches(rev, matches, query))
             });
             return Ok("Searching cached head / partial coverage / Esc Cancel".into());
         }
         if action.starts_with("fold") || action == "reveal all" {
-            v.fold(&c.files[v.open], action)?;
+            v.fold(c.files.get(v.open).ok_or("Select a file first")?, action)?;
             return Ok("Z Fold or reveal / :reveal all".into());
         }
         if matches!(
             action,
-            "full" | "full!" | "full before" | "full after" | "context" | "function"
+            "full" | "full!" | "full before" | "full after" | "context" | "function" | "expand all"
         ) || action.starts_with("context ")
         {
             let access = self.access.clone().ok_or("No hosted source")?;
@@ -309,16 +315,29 @@ impl Explorer {
                         .or_else(|| l.peer.and_then(|i| f.lines[i].number(side)))
                 })
                 .unwrap_or(1);
-            let radius = action
-                .strip_prefix("context")
-                .map(|s| {
-                    if s.is_empty() {
-                        Ok(5)
-                    } else {
-                        s.trim().parse::<usize>().map_err(|_| "Use context N")
-                    }
-                })
-                .transpose()?;
+            let expand = action == "expand all";
+            let radius = if expand {
+                Some(5)
+            } else {
+                action
+                    .strip_prefix("context")
+                    .map(|s| {
+                        if s.is_empty() {
+                            Ok(5)
+                        } else {
+                            s.trim().parse::<usize>().map_err(|_| "Use context N")
+                        }
+                    })
+                    .transpose()?
+            };
+            let centers = if expand {
+                f.lines
+                    .iter()
+                    .filter_map(|l| l.number(side))
+                    .collect::<Vec<_>>()
+            } else {
+                vec![line]
+            };
             let function = action == "function";
             let limit = if action == "full!" {
                 20_000_000
@@ -331,6 +350,10 @@ impl Explorer {
                     return Err("Over 50,000 lines / use full!".into());
                 }
                 let mut file = full(path, side, bytes)?;
+                if let Some(n) = radius {
+                    let cursor = file.context(side, &centers, n, line);
+                    return Ok(Response::Source(rev, side, file, cursor));
+                }
                 let mut view = Review {
                     side,
                     line: line
@@ -341,11 +364,6 @@ impl Explorer {
                 let (start, end) = if function {
                     view.region(&file, true)?;
                     (view.origin.unwrap_or(0), view.line + 1)
-                } else if let Some(n) = radius {
-                    (
-                        view.line.saturating_sub(n),
-                        line.saturating_add(n).min(file.lines.len()),
-                    )
                 } else {
                     (0, file.lines.len())
                 };
@@ -626,6 +644,16 @@ impl Explorer {
     }
 }
 #[test]
+fn fold_during_loading_preserves_view() {
+    let mut v = Review::default();
+    assert!(
+        Explorer::default()
+            .action(&mut Change::default(), &mut v, "fold")
+            .is_err()
+    );
+    assert_eq!(v, Review::default());
+}
+#[test]
 fn pinned_full_source_keeps_blank_and_deleted_coordinates() {
     let file = full(
         "src/lib.rs".into(),
@@ -694,9 +722,14 @@ impl Access {
                     continue;
                 };
                 remaining -= size;
-                let text = api
-                    .blob(&self.repo, entry, size)
-                    .ok()
+                let local = if self.policy.strategy == rednib_infra::strategy::Strategy::Remote {
+                    None
+                } else {
+                    self.store.read(revision, &entry.path, size).ok()
+                };
+                let text = local
+                    .or_else(|| api.blob(&self.repo, entry, size).ok())
+                    .filter(|b| b.len() as u64 == size && !b.contains(&0))
                     .and_then(|b| String::from_utf8(b).ok());
                 if let Some(text) = text {
                     archive
