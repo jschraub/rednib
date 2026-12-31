@@ -1,0 +1,338 @@
+use rednib_core::comparison::{Commit, Pins};
+use std::{
+    fs::{self, File},
+    io::{self},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+pub type Stop = Arc<AtomicBool>;
+fn check(stop: &Stop) -> io::Result<()> {
+    if stop.load(Ordering::Relaxed) {
+        Err(io::Error::other("Cancelled"))
+    } else {
+        Ok(())
+    }
+}
+fn nonce() -> String {
+    format!(
+        "{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    )
+}
+fn git(dir: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(dir)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_LFS_SKIP_SMUDGE", "1");
+    for name in [
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_NAMESPACE",
+        "GIT_REPLACE_REF_BASE",
+    ] {
+        cmd.env_remove(name);
+    }
+    cmd.args([
+        "--no-replace-objects",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "maintenance.auto=false",
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "fetch.fsckObjects=true",
+    ]);
+    cmd
+}
+fn output(dir: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
+    let result = git(dir).args(args).output()?;
+    if !result.status.success() {
+        return Err(io::Error::other(
+            "Git object unavailable; inspect repository status",
+        ));
+    }
+    Ok(result.stdout)
+}
+fn run(dir: &Path, args: &[&str], stop: &Stop) -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    check(stop)?;
+    let mut child = git(dir)
+        .args(args)
+        .process_group(0)
+        .stdout(Stdio::null())
+        .spawn()?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(
+                    "Git operation failed; check transport credentials, ref availability and storage",
+                ))
+            };
+        }
+        if check(stop).is_err() {
+            let _ = Command::new("/bin/kill")
+                .args(["-TERM", "--", &format!("-{}", child.id())])
+                .status();
+            let _ = child.kill();
+            child.wait()?;
+            return Err(io::Error::other("Cancelled"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+fn independent(dir: &Path) -> io::Result<u64> {
+    let mut size = 0;
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        let ty = e.file_type()?;
+        if ty.is_symlink()
+            || (!ty.is_dir() && (!ty.is_file() || e.metadata()?.nlink() != 1))
+            || matches!(
+                e.file_name().to_str(),
+                Some("alternates" | "http-alternates")
+            )
+        {
+            return Err(io::Error::other("External object dependency rejected"));
+        }
+        size += if ty.is_dir() {
+            independent(&e.path())?
+        } else {
+            e.metadata()?.len()
+        };
+    }
+    Ok(size)
+}
+#[derive(Clone, Debug)]
+pub struct Store {
+    root: PathBuf,
+    pub repo: String,
+}
+impl Store {
+    pub fn new(root: &Path, workspace: &str, login: &str, repo: &str) -> io::Result<Self> {
+        if !crate::github::repository(repo)
+            || !crate::github::name(login)
+            || !crate::github::name(workspace)
+        {
+            return Err(io::Error::other("Invalid repository scope"));
+        }
+        Ok(Self {
+            root: root.join(workspace).join("git").join(login).join(repo),
+            repo: repo.into(),
+        })
+    }
+    fn lock(&self) -> io::Result<File> {
+        fs::create_dir_all(&self.root)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.root.join("mutation.lock"))?;
+        lock.try_lock()
+            .map_err(|_| io::Error::other("Repository busy; retry after transfer"))?;
+        Ok(lock)
+    }
+    pub fn current(&self) -> io::Result<PathBuf> {
+        let id = fs::read_to_string(self.root.join("current"))?;
+        if !id.starts_with("generation-") || id.contains('/') {
+            return Err(io::Error::other("Invalid cache generation"));
+        }
+        Ok(self.root.join(id))
+    }
+    pub fn verify(&self, stop: &Stop) -> io::Result<u64> {
+        Self::verify_at(&self.current()?, stop)
+    }
+    fn verify_at(dir: &Path, stop: &Stop) -> io::Result<u64> {
+        let size = independent(&dir.join("objects"))?;
+        let pins: Pins = serde_json::from_slice(&fs::read(dir.join("pins.json"))?)?;
+        for (name, id) in refs(&pins) {
+            let found = output(
+                dir,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    &format!("refs/rednib/{name}^{{commit}}"),
+                ],
+            )?;
+            if found.strip_suffix(b"\n") != Some(id.id().as_bytes()) {
+                return Err(io::Error::other("Pinned commit mismatch"));
+            }
+        }
+        run(dir, &["fsck", "--full", "--no-dangling"], stop)?;
+        Ok(size)
+    }
+    pub fn fetch(
+        &self,
+        pins: &Pins,
+        ssh: bool,
+        full: bool,
+        confirmed: bool,
+        stop: &Stop,
+    ) -> io::Result<u64> {
+        if !confirmed {
+            return Err(io::Error::other(
+                "Unknown transfer size; confirm possible full fallback",
+            ));
+        }
+        let remote = if ssh {
+            format!("git@github.com:{}.git", self.repo)
+        } else {
+            format!("https://github.com/{}.git", self.repo)
+        };
+        self.stage(pins, &remote, full, stop)
+    }
+    fn stage(&self, pins: &Pins, remote: &str, full: bool, stop: &Stop) -> io::Result<u64> {
+        let _lock = self.lock()?;
+        check(stop)?;
+        let id = nonce();
+        let dir = self.root.join(format!("pending-{id}"));
+        fs::create_dir(&dir)?;
+        let result = (|| {
+            run(&dir, &["init", "--bare", "--template="], stop)?;
+            run(&dir, &["remote", "add", "origin", remote], stop)?;
+            let specs = refs(pins).map(|(name, id)| format!("{}:refs/rednib/{name}", id.id()));
+            let mut args = vec![
+                "fetch",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--no-write-fetch-head",
+            ];
+            if !full {
+                args.push("--filter=blob:none")
+            }
+            args.push("origin");
+            args.extend(specs.iter().map(String::as_str));
+            run(&dir, &args, stop)?;
+            fs::write(dir.join("pins.json"), serde_json::to_vec(pins)?)?;
+            let size = Self::verify_at(&dir, stop)?;
+            check(stop)?;
+            let name = format!("generation-{id}");
+            fs::rename(&dir, self.root.join(&name))?;
+            let pointer = self.root.join(format!("switch-{id}"));
+            fs::write(&pointer, name)?;
+            fs::rename(pointer, self.root.join("current"))?;
+            Ok(size)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(dir);
+        }
+        result
+    }
+    pub fn read(&self, revision: &Commit, path: &str, limit: u64) -> io::Result<Vec<u8>> {
+        let dir = self.current()?;
+        let spec = format!("{}:{path}", revision.id());
+        let size = output(&dir, &["cat-file", "-s", &spec])?;
+        if String::from_utf8_lossy(&size)
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(u64::MAX)
+            > limit
+        {
+            return Err(io::Error::other("Blob exceeds read limit"));
+        }
+        output(&dir, &["cat-file", "blob", &spec])
+    }
+}
+fn refs(pins: &Pins) -> [(&'static str, &Commit); 3] {
+    [
+        ("head", &pins.head),
+        ("target", &pins.target),
+        ("base", &pins.base),
+    ]
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> (tempfile::TempDir, PathBuf, Store, Pins) {
+        let root = tempfile::tempdir().unwrap();
+        let dev = root.path().join("dev");
+        fs::create_dir(&dev).unwrap();
+        for args in [
+            &["init", "--template="][..],
+            &["config", "uploadpack.allowFilter", "true"],
+        ] {
+            output(&dev, args).unwrap();
+        }
+        fs::write(dev.join("file"), "original\n").unwrap();
+        output(&dev, &["add", "file"]).unwrap();
+        output(
+            &dev,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "test",
+            ],
+        )
+        .unwrap();
+        let id = Commit::try_from(
+            String::from_utf8(output(&dev, &["rev-parse", "HEAD"]).unwrap())
+                .unwrap()
+                .trim()
+                .to_owned(),
+        )
+        .unwrap();
+        let store = Store::new(root.path(), "work", "sam", "org/ui").unwrap();
+        (
+            root,
+            dev,
+            store,
+            Pins {
+                head: id.clone(),
+                base: id.clone(),
+                target: id,
+            },
+        )
+    }
+    #[test]
+    fn only_verified_generations_become_current() {
+        let (_root, dev, store, pins) = fixture();
+        let stop = Stop::default();
+        let remote = format!("file://{}", dev.display());
+        store.stage(&pins, &remote, true, &stop).unwrap();
+        let old = store.current().unwrap();
+        let mut wrong = pins.clone();
+        wrong.head = "a".repeat(40).try_into().unwrap();
+        assert!(store.stage(&wrong, &remote, true, &stop).is_err());
+        assert_eq!(store.current().unwrap(), old);
+        assert!(
+            store
+                .stage(&pins, &remote, true, &Arc::new(AtomicBool::new(true)))
+                .is_err()
+        );
+        assert_eq!(store.read(&pins.head, "file", 30).unwrap(), b"original\n");
+        fs::write(old.join("objects/info/alternates"), "/absent").unwrap();
+        assert!(store.verify(&stop).is_err());
+    }
+}
