@@ -736,11 +736,7 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
             frame.render_widget(b.category().dim(), Rect { y, ..group });
         }
         let disabled = b.disabled(app, controls).is_some();
-        let label = match b.command {
-            Command::Footer if controls.prefs.footer => "Hide footer",
-            Command::Footer => "Show footer",
-            _ => b.label,
-        };
+        let label = b.display_label(controls);
         let style = if active {
             Style::new().reversed().bold()
         } else if disabled {

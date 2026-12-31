@@ -10,6 +10,8 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` or `b` to return from pull request details to the inbox, then again to choose another repository. On an unconfigured launch, open **Commands** with Ctrl+P and choose **Connect GitHub account**. No Git checkout of the reviewed repository is needed.
 
+In **Repositories**, press **Shift+P** or choose **Pin repository** in Commands. Pinned repositories appear first and stay pinned for this account and workspace across restarts. Press **Shift+P** again to unpin. Repository pins leave pull request priorities unchanged.
+
 Press **Ctrl+P** or click **Commands**. Type words in any order to search names, descriptions, categories and shortcuts. Use **Tab** and **Shift+Tab** to cycle through matching categories, or click the category beside the search field. **Ctrl+U** clears the search. **Esc** cancels.
 
 Choose **Filter inbox** and enter the search text, or choose **Snooze** and enter the number of minutes. The palette also works inside GitHub discussions and the submission preview. The `:` forms below remain available as shortcuts.

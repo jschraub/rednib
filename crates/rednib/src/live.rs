@@ -262,6 +262,7 @@ pub struct Live {
     comparison: Option<ComparisonRequest>,
     selections: std::collections::BTreeMap<ViewPosition, u64>,
     repositories: Vec<Repo>,
+    repository_pins: std::collections::BTreeSet<u64>,
     next: i64,
     heartbeat: i64,
     version: i64,
@@ -477,6 +478,7 @@ impl Live {
             comparison: None,
             selections: Default::default(),
             repositories: vec![],
+            repository_pins: Default::default(),
             next: 0,
             heartbeat: 0,
             version: -1,
@@ -517,8 +519,10 @@ impl Live {
         {
             return None;
         }
-        self.source.repo.as_ref()?;
         let id = app.changes.get(app.state.index(&app.changes)?)?.id;
+        if self.source.repo.is_none() {
+            return (id != 0).then(|| self.repository_pins.contains(&id));
+        }
         Some(self.decisions.get(&id).is_some_and(|d| d.pinned))
     }
     pub fn refresh_status(&self) -> Option<String> {
@@ -722,6 +726,19 @@ impl Live {
         self.heartbeat = 0;
     }
 
+    fn render_repositories(&mut self, app: &mut App, c: &mut Controls, restored: Option<Repo>) {
+        match self.cache.repository_pins() {
+            Ok(pins) => self.repository_pins = pins,
+            Err(_) => c.notice = "Cannot load repository pins".into(),
+        }
+        let repos = if self.repositories.is_empty() {
+            restored.as_slice()
+        } else {
+            &self.repositories
+        };
+        app.changes = repository_rows(repos, &self.repository_pins);
+    }
+
     fn show_repositories(&mut self, app: &mut App, c: &mut Controls) {
         let Some(repo) = self.source.repo.take() else {
             return;
@@ -732,19 +749,15 @@ impl Live {
         self.updated = None;
         self.source.navigation(c);
         c.repository = None;
-        app.changes = self
-            .repositories
-            .iter()
-            .cloned()
-            .map(repository_row)
-            .collect();
-        if app.changes.is_empty() {
-            // A restored inbox can be opened before the first repository listing.
-            app.changes.push(repository_row(Repo {
+        // A restored inbox can be opened before the first repository listing.
+        self.render_repositories(
+            app,
+            c,
+            Some(Repo {
                 id: repo_id,
                 full_name: repo.clone(),
-            }));
-        }
+            }),
+        );
         app.state.selected = app.changes.iter().find(|r| r.project == repo).map(|r| r.id);
         if self.repositories.is_empty() {
             self.refresh(c);
@@ -771,6 +784,23 @@ impl Live {
     }
 
     pub fn action(&mut self, action: &str, app: &mut App, c: &mut Controls) {
+        if self.source.repo.is_none()
+            && action == "toggle pin"
+            && let Some(pinned) = self.selected_pin(app)
+            && let Some(id) = app.state.selected
+        {
+            if self.cache.set_repository_pin(id, !pinned).is_err() {
+                c.notice = "Cannot save repository pin".into();
+                return;
+            }
+            c.notice.clear();
+            let restored = app.changes.first().map(|row| Repo {
+                id: row.id,
+                full_name: row.project.clone(),
+            });
+            self.render_repositories(app, c, restored);
+            return;
+        }
         if app.state.review.is_some() || self.source.repo.is_none() {
             c.notice = "Return to the inbox first".into();
             return;
@@ -1186,9 +1216,9 @@ impl Live {
                     .iter()
                     .find(|r| Some(&r.full_name) == selected)
                     .map(|r| r.id);
-                app.changes = repos.iter().cloned().map(repository_row).collect();
                 self.repositories = repos;
                 c.notice.clear();
+                self.render_repositories(app, c, None);
             }
             Ok(Page::Pulls(
                 uid,
@@ -1279,14 +1309,48 @@ impl Live {
     }
 }
 
-fn repository_row(repo: Repo) -> Change {
-    Change {
-        id: repo.id,
-        project: repo.full_name.clone(),
-        title: repo.full_name,
-        status: "Enter to browse pull requests".into(),
-        ..Default::default()
-    }
+fn repository_rows(repos: &[Repo], pins: &std::collections::BTreeSet<u64>) -> Vec<Change> {
+    let mut rows: Vec<_> = repos
+        .iter()
+        .map(|repo| Change {
+            id: repo.id,
+            project: repo.full_name.clone(),
+            title: if pins.contains(&repo.id) {
+                format!("[Pin] {}", repo.full_name)
+            } else {
+                repo.full_name.clone()
+            },
+            status: "Enter to browse pull requests".into(),
+            ..Default::default()
+        })
+        .collect();
+    rows.sort_by_key(|row| !pins.contains(&row.id));
+    rows
+}
+
+#[test]
+fn repository_pins_follow_ids_and_preserve_listing_order() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = Cache::open(home.path(), "sam").unwrap();
+    let repos = [3, 1, 4, 2].map(|id| Repo {
+        id,
+        full_name: format!("org/repo{id}"),
+    });
+    cache.set_repository_pin(2, true).unwrap();
+    cache.set_repository_pin(1, true).unwrap();
+    let rows = |cache: &Cache| {
+        repository_rows(&repos, &cache.repository_pins().unwrap())
+            .into_iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&cache), [1, 2, 3, 4]);
+    assert_eq!(
+        rows(&Cache::open(home.path(), "ren").unwrap()),
+        [3, 1, 4, 2]
+    );
+    cache.set_repository_pin(1, false).unwrap();
+    assert_eq!(rows(&cache), [2, 3, 1, 4]);
 }
 
 #[test]
@@ -1323,6 +1387,7 @@ fn refresh_during_composition_keeps_the_pinned_view() {
         comparison: None,
         selections: Default::default(),
         repositories: vec![],
+        repository_pins: Default::default(),
         next: i64::MAX,
         heartbeat: i64::MAX,
         version: -1,

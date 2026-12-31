@@ -50,6 +50,7 @@ impl Cache {
             .map_err(io::Error::other)?;
         db.execute_batch("PRAGMA journal_mode=WAL;
           CREATE TABLE IF NOT EXISTS accounts(login TEXT PRIMARY KEY, uid INTEGER NOT NULL, selected TEXT);
+          CREATE TABLE IF NOT EXISTS repository_pins(login TEXT, repo_id INTEGER, PRIMARY KEY(login,repo_id));
           CREATE TABLE IF NOT EXISTS delivered(login TEXT,event TEXT,PRIMARY KEY(login,event));
           CREATE TABLE IF NOT EXISTS sync(login TEXT,scope TEXT,generation INTEGER,expires INTEGER,requested INTEGER,PRIMARY KEY(login,scope));
           CREATE TABLE IF NOT EXISTS local(login TEXT,key TEXT,value TEXT NOT NULL,PRIMARY KEY(login,key));
@@ -59,6 +60,26 @@ impl Cache {
             db,
             login: login.to_ascii_lowercase(),
         })
+    }
+    pub fn repository_pins(&self) -> rusqlite::Result<std::collections::BTreeSet<u64>> {
+        self.db
+            .prepare("SELECT repo_id FROM repository_pins WHERE login=?")?
+            .query_map([&self.login], |row| {
+                let id: i64 = row.get(0)?;
+                u64::try_from(id).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, id))
+            })?
+            .collect()
+    }
+
+    pub fn set_repository_pin(&self, id: u64, pinned: bool) -> rusqlite::Result<()> {
+        let sql = if pinned {
+            "INSERT OR IGNORE INTO repository_pins(login,repo_id) VALUES(?,?)"
+        } else {
+            "DELETE FROM repository_pins WHERE login=? AND repo_id=?"
+        };
+        let id = i64::try_from(id).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        self.db.execute(sql, params![self.login, id])?;
+        Ok(())
     }
     pub fn version(&self) -> rusqlite::Result<i64> {
         self.db.query_row("PRAGMA data_version", [], |r| r.get(0))

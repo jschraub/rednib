@@ -45,6 +45,20 @@ pub struct Binding {
 }
 
 impl Binding {
+    pub fn display_label(&self, c: &Controls) -> &'static str {
+        match self.command {
+            Command::TogglePin if c.inbox_label == "Repositories" => {
+                if c.selected_pin == Some(true) {
+                    "Unpin repository"
+                } else {
+                    "Pin repository"
+                }
+            }
+            Command::Footer if c.prefs.footer => "Hide footer",
+            Command::Footer => "Show footer",
+            _ => self.label,
+        }
+    }
     pub fn category(&self) -> &'static str {
         use Command::*;
         match self.command {
@@ -99,7 +113,7 @@ impl Binding {
             Reload => "Read configuration and keyboard bindings again.",
             Inspect => "Inspect the active settings and where they came from.",
             Queue => "Enter a command directly.",
-            TogglePin => "Pin or unpin only the highlighted pull request.",
+            TogglePin => "Pin or unpin the highlighted repository or pull request.",
             Refresh => "Check GitHub for updates.",
             Mouse => "Switch between app controls and terminal text selection.",
             Footer => "Show or hide keyboard hints.",
@@ -202,7 +216,7 @@ impl Binding {
             }
             Command::Queue if app.showing_details() => Some("Return to the inbox first"),
             Command::TogglePin if pane.is_some() || controls.selected_pin.is_none() => {
-                Some("Select an inbox pull request")
+                Some("Select a repository or inbox pull request")
             }
             Command::Review(Up | Down) if pane.is_none() && app.changes.is_empty() => {
                 Some("No rows to select")
@@ -796,7 +810,7 @@ impl Controls {
                 }
                 let text = format!(
                     "{} {} {} {} {}",
-                    b.label,
+                    b.display_label(self),
                     b.aliases,
                     b.keys.join(" "),
                     b.category(),
@@ -805,7 +819,7 @@ impl Controls {
                 .to_lowercase();
                 query
                     .split_whitespace()
-                    .all(|word| text.contains(word) || fuzzy(word, b.label))
+                    .all(|word| text.contains(word) || fuzzy(word, b.display_label(self)))
             })
             .collect();
         let preferred = if self.board.visible {
@@ -821,7 +835,7 @@ impl Controls {
         };
         matches.sort_by_cached_key(|b| {
             let category = b.category();
-            let label = b.label.to_lowercase();
+            let label = b.display_label(self).to_lowercase();
             (
                 label != query,
                 b.disabled(app, self).is_some(),
