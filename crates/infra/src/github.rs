@@ -686,7 +686,7 @@ mod tests {
         };
         let diff = api.comparison(&p).unwrap();
         assert_eq!(diff.pins.base.short(), "bbbbbbbb");
-        assert_eq!(diff.files[0].diff().lines[2], "+new");
+        assert_eq!(diff.files[0].diff().lines[1].text, "new");
         p.target_revision = "d".repeat(40);
         assert_eq!(api.comparison(&p), Err(Failure::Mismatch));
     }

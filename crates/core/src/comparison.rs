@@ -48,16 +48,10 @@ pub struct Patch {
 }
 impl Patch {
     pub fn diff(&self) -> crate::Diff {
-        crate::Diff {
-            path: self.filename.clone(),
-            lines: self
-                .patch
-                .as_deref()
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_owned)
-                .collect(),
-        }
+        crate::Diff::parse(
+            self.filename.clone(),
+            self.patch.as_deref().unwrap_or_default(),
+        )
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
