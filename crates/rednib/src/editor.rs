@@ -166,11 +166,14 @@ impl Controls {
             .update(s, |w, base, version| {
                 w.apply_edit(base, e.index, e.slot, Edit::Keep(&e.item), version)
             });
+        let retry = self.local.failed;
         self.local.failed = result.is_err();
         match result {
             Err(err) => self.notice = format!("Unsaved: {err} / Ctrl+S retry / Ctrl+X rescue"),
             Ok(Edited::Kept(i)) => {
-                self.notice = "Unfinished text saved locally".into();
+                if retry {
+                    self.notice.clear();
+                }
                 e.slot = Some(i);
             }
             Ok(Edited::Conflict(i)) => {
@@ -278,7 +281,8 @@ impl Controls {
                     }
                 }
                 self.local.editor = None;
-                self.notice = "Edit cancelled / saved item unchanged".into();
+                self.notice.clear();
+                self.confirm_action("Edit cancelled");
             }
             Key::Char('z') if ctrl => e.history(false),
             Key::Char('y') if ctrl => e.history(true),
@@ -362,11 +366,16 @@ impl Controls {
                         self.notice = format!("Unsaved: {err} / Ctrl+S retry / Ctrl+X rescue");
                         return;
                     }
-                    Ok(Edited::Saved(i)) => format!(
-                        "{} saved locally / item {}",
-                        e.item.destination.label(),
-                        i + 1
-                    ),
+                    Ok(Edited::Saved(_)) => {
+                        use rednib_core::annotation::Destination::*;
+                        let message = match e.item.destination {
+                            Note => "Note saved",
+                            Comment => "Draft saved",
+                            Instruction => "Instruction saved",
+                        };
+                        self.confirm_action(message);
+                        String::new()
+                    }
                     Ok(Edited::Conflict(i)) => format!(
                         "Conflict / other edit saved / your text kept as unfinished draft {}",
                         i + 1

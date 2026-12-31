@@ -13,6 +13,8 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 pub struct Panel {
     pub demo: bool,
     pub open: bool,
+    pub overview: bool,
+    from_overview: bool,
     pub full: bool,
     pub details: bool,
     pub selected: usize,
@@ -70,27 +72,41 @@ impl Panel {
         (r.revealed || reveal == Reveal::Live || (reveal == Reveal::Completion && !self.running()))
             .then_some(&r.report)
     }
-    pub fn summary(&self, workspace: &str, c: &Change, reveal: Reveal) -> Option<String> {
+    pub fn overview(&self, workspace: &str, c: &Change, reveal: Reveal) -> Option<Overview> {
         let r = self.current(workspace, c)?;
-        let state = match r.report.status {
-            Status::Running => "Running",
-            Status::Incomplete => "Incomplete",
-            _ => "Finished",
-        };
-        let detail = if self.visible(workspace, c, reveal).is_none() {
-            "Findings hidden".into()
-        } else {
-            format!("Findings: {}", r.report.findings.len())
-        };
-        Some(format!(
-            "Demo review / {state} / {detail} / {} patches covered / {} omitted",
-            r.report.covered.len(),
-            r.omitted
-        ))
+        Some(Overview {
+            status: r.report.status,
+            findings: self
+                .visible(workspace, c, reveal)
+                .map(|report| report.findings.len()),
+            covered: r.report.covered.len(),
+            omitted: r.omitted,
+            approved: c.files.len().saturating_sub(r.omitted),
+        })
+    }
+}
+pub struct Overview {
+    pub status: Status,
+    pub findings: Option<usize>,
+    pub covered: usize,
+    pub approved: usize,
+    pub omitted: usize,
+}
+impl Overview {
+    pub fn indicator(&self) -> String {
+        match (self.status, self.findings) {
+            (Status::Running, _) => "Reviewing…".into(),
+            (Status::Incomplete, _) => "Incomplete".into(),
+            (_, None) => "Findings hidden".into(),
+            (_, Some(0)) => "Review complete".into(),
+            (_, Some(1)) => "1 finding".into(),
+            (_, Some(n)) => format!("{n} findings"),
+        }
     }
 }
 impl Controls {
     pub fn show_findings(&mut self, app: &App) {
+        self.findings.from_overview = std::mem::take(&mut self.findings.overview);
         if let Some(view) = &app.state.review
             && let Some(i) = app.state.index(&app.changes)
             && let Some(file) = app.changes[i].files.get(view.open)
@@ -170,6 +186,12 @@ impl Controls {
         use KeyCode::*;
         let p = &mut self.findings;
         if key == Esc {
+            if std::mem::take(&mut p.from_overview) {
+                p.overview = true;
+                p.show();
+                return;
+            }
+            p.overview = false;
             p.open = false;
             p.launch = None;
             if let Some(a) = p.pending.take() {
@@ -186,6 +208,8 @@ impl Controls {
             PageDown => p.scroll.move_by(5),
             PageUp => p.scroll.move_by(-5),
             F(3) => p.full = !p.full,
+            Enter if p.overview => self.show_findings(app),
+            _ if p.overview => (),
             Char('c') if p.launch.is_some() => {
                 p.open = false;
                 p.launch = None;
@@ -279,10 +303,22 @@ fn reveal_and_progress_are_scoped_to_the_review() {
     assert!(panel.poll());
     assert!(panel.visible("one", change, Reveal::Completion).is_some());
     assert!(panel.visible("one", change, Reveal::Manual).is_none());
-    assert!(
-        !panel
-            .summary("one", change, Reveal::Manual)
+    let hidden = panel.overview("one", change, Reveal::Manual).unwrap();
+    assert_eq!(hidden.findings, None);
+    assert_eq!(hidden.indicator(), "Findings hidden");
+    assert_eq!(
+        panel
+            .overview("one", change, Reveal::Live)
             .unwrap()
-            .contains("Findings: 0")
+            .indicator(),
+        "Review complete"
+    );
+    panel.run.as_mut().unwrap().report.status = Status::Incomplete;
+    assert_eq!(
+        panel
+            .overview("one", change, Reveal::Manual)
+            .unwrap()
+            .indicator(),
+        "Incomplete"
     );
 }

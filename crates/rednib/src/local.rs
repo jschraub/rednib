@@ -209,7 +209,7 @@ impl Controls {
                     (s.work.paused, s.work.tab) = old;
                     return Err(e.to_string());
                 }
-                self.notice = "Saved locally".into();
+                self.confirm_action("Review saved");
                 Ok(None)
             }
             _ if action.starts_with("tab ") => {
@@ -521,7 +521,7 @@ impl Controls {
                 .as_ref()
                 .and_then(|s| crate::groups::Groups::collect(&s.work, c, v, action == "items"));
             return Ok(if self.local.groups.is_some() {
-                "Local annotations"
+                ""
             } else {
                 "No annotations"
             }
@@ -574,7 +574,7 @@ impl Controls {
                 },
                 None,
             ));
-            return Ok("Local only".into());
+            return Ok(String::new());
         }
         if matches!(name, "edit" | "copy" | "convert") {
             let (num, target) = scope.split_once(' ').unwrap_or((scope, ""));
@@ -623,7 +623,7 @@ impl Controls {
                 item,
                 (name != "copy").then_some(i),
             ));
-            return Ok("Editing locally".into());
+            return Ok(String::new());
         }
         if matches!(
             action,
@@ -660,7 +660,8 @@ impl Controls {
                 .ok_or("No review database")?
                 .save(s)
                 .map_err(|e| e.to_string())?;
-            return Ok("Review saved locally".into());
+            self.confirm_action("Review saved");
+            return Ok(String::new());
         }
         if action != "start" {
             return self.explorer.action(c, v, action);
@@ -713,10 +714,7 @@ impl Controls {
         {
             return Err("Read-only / Take over local review to edit".into());
         }
-        Ok(format!(
-            "Local review {} / saved",
-            self.local.active.as_ref().unwrap().id
-        ))
+        Ok(String::new())
     }
 }
 

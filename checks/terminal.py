@@ -444,7 +444,17 @@ def remember_split(binary, home):
         os.write(fd, b"q")
     # Resume uses workspace preferences. The demo launcher has its own settings.
     other = [binary, "resume", "2"]
-    with session(other, home) as (fd, _, _):
+    with session(other, home) as (fd, _, data):
+        headers[fd]=bytearray(data)
+        assert "[<] Local 2* / #407 [>]" in header(data),header(data)
+        for key, expected in [(b"<","Local 1"),(b">","Local 2"),(b"\x02","Local 1"),(b"\x0e","Local 2")]:
+            step(fd,key)
+            assert expected in header(headers[fd]),header(headers[fd])
+        for shortcut, expected in [("[<]", "Local 1"), ("[>]", "Local 2")]:
+            x=header(headers[fd]).index(shortcut)+2
+            step(fd,f"\x1b[<0;{x};1M".encode())
+            assert expected in header(headers[fd]),header(headers[fd])
+        del headers[fd]
         assert b"Before" in step(fd, b"D")
         os.write(fd, b"q")
     with session(other, home, 72) as (fd, _, start):
@@ -603,7 +613,7 @@ def annotation_hints(binary, home):
         choose(UP, b"\x1b")
         assert "2 notes" in row(5)
         choose(UP)
-        assert "●" in row(4) and "saved.get" in row(5)
+        assert " ▶ ● " in row(4) and "saved.get" in row(5)
         step(fd, DOWN)
         assert "●" in row(4) and "saved.get" in row(5)
         step(fd, UP)
@@ -832,15 +842,25 @@ def inbox_agent_review(binary, home):
         palette_action(fd, b"start agent review")
         assert "sync #407" in row(10)
         step(fd, b"\x1b")
-        assert "Running" not in row(2)
+        assert "Reviewing" not in row(1)
         step(fd, b"A")
         step(fd, b"c")
         step(fd, b"\x13")
         assert "sync #407" in row(10)
         step(fd, b"\r")
-        assert "Running" in row(2) and "[Enter] Open" in row(36)
-        while "Finished" not in row(2):
+        assert "Reviewing" in row(1) and "[Enter] Open" in row(36)
+        while "2 findings" not in row(1):
             receive(fd, FRAME)
+        assert "patches" not in row(2) and "findings" not in row(2)
+        step(fd, f"\x1b[<0;{row(1).index('2 findings')+1};1M".encode())
+        assert "Review overview" in row(13),row(13)
+        assert "Patches covered" in row(17) and "2 / 2" in row(17),row(17)
+        assert "Omitted" in row(18) and "Unassessed" in row(21)
+        step(fd,b"\r")
+        assert "Finding 1/2" in row(13)
+        step(fd,b"\x1b")
+        assert "Review overview" in row(13)
+        step(fd,b"\x1b")
         assert "[O] Findings" in row(36)
         step(fd, b"O")
         assert "Finding 1/2" in row(13)
@@ -854,8 +874,11 @@ def inbox_agent_review(binary, home):
         step(fd, DOWN)
         assert "[Enter]" in row(6), row(6)
         step(fd, b"\r")
-        assert "Findings 1" in row(6) and "Finding 1/1  After 13" in row(7)
-        assert "Evidence" in row(10) and "Proposed remedy" in row(12)
+        assert "Findings 1" in row(6) and "Missing input case is untested" in row(7)
+        assert "Finding 1/1" not in row(7)
+        assert row(9).index("Medium")==row(10).index("Demo")
+        assert row(9).index("Low")==row(10).index("After 13")
+        assert "Evidence" in row(12) and "Proposed remedy" in row(15)
         step(fd, b"\x1b")
         assert "verified_bytes" in row(5) and "[Enter]" in row(6)
         step(fd, b"e")
@@ -866,7 +889,8 @@ def inbox_agent_review(binary, home):
         assert row(7).find("Release note repeats") > row(7).rfind("│") > 0, row(7)
         step(fd, b"\x1b[<0;81;7M")
         assert row(7).index("Findings 1") > row(6).rfind("│")
-        assert "Finding 1/1  After 3" in row(8) and "Release note repeats" in row(9)
+        assert "Release note repeats" in row(8)
+        assert any("After 3" in row(y) for y in range(11,14))
         step(fd, b"\x1b")
         del headers[fd]
         os.write(fd, b"q")
@@ -895,13 +919,22 @@ def live_findings(binary, home):
         step(fd, b"\x13")
         palette_action(fd, b"start agent review")
         step(fd, b"\r")
-        assert "Running / Findings hidden" in screen()
+        assert "Reviewing" in header(headers[fd])
         step(fd, b"n")
         paste(fd, b"manual edit in progress")
-        while "Finished" not in header(headers[fd], target=2):
+        while "Findings hidden" not in header(headers[fd]):
             receive(fd, FRAME)
         assert "manual edit in progress" in screen() and "Findings hidden" in screen()
+        assert "Unfinished text saved" not in screen()
         step(fd, b"\x13")
+        assert header(headers[fd],target=2).strip()=="Note saved"
+        while "Note saved" in header(headers[fd],target=2):
+            receive(fd, FRAME)
+        assert "Findings hidden" in header(headers[fd])
+        palette_action(fd,b"review overview")
+        assert "Review overview" in screen() and "Unassessed" not in screen()
+        assert "2 findings" not in screen() and "Missing input" not in screen()
+        step(fd,b"\x1b")
         palette_action(fd, b"review findings")
         assert "Findings hidden" in screen() and "Release note repeats" not in screen()
         assert "Missing input case is untested" not in screen()
@@ -921,14 +954,13 @@ def live_findings(binary, home):
             step(fd, b"\x13")
         step(fd, b"\r")
         tabs = header(headers[fd], target=7)
-        assert "Drafts 1  Notes 1  Instructions 1  Findings 1" in tabs, tabs
+        assert "Drafts 1 ─ Notes 1 ─ Instructions 1 ─ Findings 1" in tabs, tabs
         step(fd, b"\x1b[D")
-        assert "Finding 1/1" in header(headers[fd], target=8)
-        assert "Missing input case is untested" in header(headers[fd], target=9)
+        assert "Missing input case is untested" in header(headers[fd], target=8)
         step(fd, b"\x1b[C")
         assert "Review draft" in header(headers[fd], target=8)
         step(fd, f"\x1b[<0;{tabs.index('Findings')+1};7M".encode())
-        assert "Finding 1/1" in header(headers[fd], target=8)
+        assert "Missing input case is untested" in header(headers[fd], target=8)
         step(fd, b"\x1b")
         step(fd, b"\x1b")
         step(fd, DOWN)
@@ -956,7 +988,7 @@ def finding_arrives_while_reading_note(binary, home):
             receive(fd, FRAME)
         assert "Keep reading this note" in row(8)
         step(fd, b"\x1b[C")
-        assert "Missing input case is untested" in row(8)
+        assert "Missing input case is untested" in row(7)
         step(fd, b"\x1b[D")
         assert "Keep reading this note" in row(8)
         step(fd, b"\x1b")
@@ -969,7 +1001,7 @@ def finding_arrives_while_reading_note(binary, home):
         step(fd, DOWN)
         assert "1 note" in row(6) and "1 finding" in row(7) and "[Enter]" not in row(6)
         step(fd, f"\x1b[<0;{row(7).index('1 finding')+1};7M".encode())
-        assert "Finding 1/1" in row(7)
+        assert "Missing input case is untested" in row(7)
         step(fd, b"\x1b")
         del headers[fd]
         os.write(fd, b"q")
@@ -1053,9 +1085,9 @@ def annotations(binary, home):
         assert b"saved" in saved
         assert "saved.get" in header(headers[fd], target=6), "summary hid the next source line"
         step(fd, DOWN)
-        assert header(headers[fd], target=4)[25] == "●"
+        assert header(headers[fd], target=4)[25:28] == " ● "
         assert "hello" in header(headers[fd],target=5) and "qwerty" not in header(headers[fd],target=5)
-        assert header(headers[fd], target=6)[25] == "▶"
+        assert header(headers[fd], target=6)[25:28] == " ▶ "
         step(fd, b"\x1b[<0;26;4M")
         assert "1 review draft" in header(headers[fd], target=5)
         del headers[fd]
@@ -1068,7 +1100,7 @@ def annotations(binary, home):
         step(fd, DOWN)
         step(fd, b"I")
         step(fd, b"\x1b[200~unfinished-sentinel\x1b[201~")
-        receive(fd, b"Unfinished")
+        assert b"Unfinished text saved" not in receive(fd, FRAME)
         step(fd, b"\x1b")
         os.write(fd, b"q")
     preview = run("export", "1", "--format", "json")
@@ -1110,19 +1142,19 @@ def annotations(binary, home):
         step(fd,b"\r")
         os.write(fd,b"q")
     with session([binary], home) as (fd, _, data):
-        assert "Local review 1" in header(data)
+        assert "Local 1" in header(data)
         os.write(fd,b"q")
     with session([binary,"--demo"], home) as (fd, _, data):
-        assert "Local review 1" not in header(data)
+        assert "Local 1" not in header(data)
         os.write(fd,b"q")
     (home/".local/state/rednib/interface.toml").unlink()
     config(home, "[workspace]\nrestore_review=true\n")
     with session([binary], home) as (fd, _, data):
-        assert "Local review 1" in header(data) and b"unfinished" in data
+        assert "Local 1" in header(data) and b"unfinished" in data
         command(fd, b"pause")
         os.write(fd, b"q")
     with session([binary], home) as (fd, _, data):
-        assert "Local review 1" not in header(data)
+        assert "Local 1" not in header(data)
         os.write(fd, b"q")
 
 

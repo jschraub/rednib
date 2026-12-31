@@ -16,6 +16,7 @@ pub enum Command {
     Readiness,
     StartAgent,
     Findings,
+    Overview,
     LeftPane,
     Find,
     FindChange,
@@ -104,7 +105,8 @@ impl Binding {
                 "context" | "function" | "expand all" | "reveal all" | "wrap" | "inspect" | "link"
                 | "reading" | "full before" | "full after",
             ) => "Diff",
-            Explore(_) | Details | Setup | Context | Readiness | StartAgent | Findings => "Review",
+            Explore(_) | Details | Setup | Context | Readiness | StartAgent | Findings
+            | Overview => "Review",
             Startup | Review(Action::Quit) | Palette | Help | Reload | Inspect | Queue | Mouse => {
                 "General"
             }
@@ -134,6 +136,7 @@ impl Binding {
                 "Confirm a simulated run in demo mode. Live assistance requires verified isolation and billing."
             }
             Findings => "Inspect progress, evidence and coverage. Choose when to reveal findings.",
+            Overview => "See agent activity, patch coverage, omissions and outstanding findings.",
             Setup => "Preview criteria and edit the private brief without starting an agent.",
             Review(Action::Open) => "Open the selected item.",
             Review(Action::TogglePreview) => "Show or hide details for the selected pull request.",
@@ -263,7 +266,7 @@ impl Binding {
             {
                 Some("Open a change first")
             }
-            Command::StartAgent | Command::Findings
+            Command::StartAgent | Command::Findings | Command::Overview
                 if controls.inbox_label == "Repositories"
                     || app.state.index(&app.changes).is_none() =>
             {
@@ -275,7 +278,11 @@ impl Binding {
             Command::StartAgent if controls.findings.running() => {
                 Some("A simulated review is running")
             }
-            Command::Setup | Command::Context | Command::StartAgent | Command::Findings
+            Command::Setup
+            | Command::Context
+            | Command::StartAgent
+            | Command::Findings
+            | Command::Overview
                 if controls.explorer.preview.is_some()
                     || app
                         .state
@@ -442,13 +449,13 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
             Explore("tab next"),
             "Next review tab",
             "switch session",
-            "Ctrl+N",
+            "> Ctrl+N",
         ),
         (
             Explore("tab previous"),
             "Previous review tab",
             "switch session",
-            "Ctrl+B",
+            "< Ctrl+B",
         ),
         (Explore("pause"), "Pause review", "session", ""),
         (Explore("suggest"), "Propose replacement", "suggestion", "S"),
@@ -595,6 +602,7 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
             "agent progress results coverage reveal",
             "O",
         ),
+        (Overview,"Review overview","agent progress coverage omitted statistics status",""),
         (LeftPane, "Previous pane", "before files", "Left"),
         (Review(Left), "Files", "focus left", "e Tab"),
         (Review(Right), "Code", "focus right diff", "Right"),
@@ -790,6 +798,7 @@ pub struct Controls {
     pub plain: bool,
     pub(crate) map: Keymap,
     pub notice: String,
+    confirmation: Option<(String, std::time::Instant)>,
     pub refresh_status: Option<String>,
     pub selected_pin: Option<bool>,
     pub connected_inbox: bool,
@@ -838,6 +847,7 @@ impl Default for Controls {
             rendered_files: 0,
             plain: false,
             notice: String::new(),
+            confirmation: None,
             refresh_status: None,
             selected_pin: None,
             connected_inbox: false,
@@ -863,6 +873,27 @@ impl Controls {
             }
         })
     }
+    pub fn confirm_action(&mut self, message: impl Into<String>) {
+        self.confirmation = Some((message.into(), std::time::Instant::now()));
+    }
+    pub fn expire_confirmation(&mut self) -> bool {
+        if self
+            .confirmation
+            .as_ref()
+            .is_some_and(|(_, start)| start.elapsed() >= std::time::Duration::from_secs(2))
+        {
+            self.confirmation = None;
+            return true;
+        }
+        false
+    }
+    pub fn feedback(&self) -> &str {
+        if self.notice.is_empty() {
+            self.confirmation.as_ref().map_or("", |(text, _)| text)
+        } else {
+            &self.notice
+        }
+    }
     pub fn choose_preference(&mut self, index: usize) {
         let Some((current, _)) = self.preference else {
             return;
@@ -873,7 +904,7 @@ impl Controls {
         match choice {
             Preference::Startup(value) => {
                 self.prefs.startup = Some(value);
-                self.notice = format!("Startup: {}", choice.label());
+                self.confirm_action(format!("Startup: {}", choice.label()));
             }
             Preference::Hints(value) => self.prefs.annotation_hints = value,
         }
@@ -1202,6 +1233,10 @@ impl Controls {
             Command::Setup => self.open_setup(app),
             Command::StartAgent => self.prepare_agent(app),
             Command::Findings => self.show_findings(app),
+            Command::Overview => {
+                self.findings.overview = true;
+                self.findings.show();
+            }
             Command::Readiness => {
                 if let (Some(path), Some(i)) = (self.config.clone(), app.state.index(&app.changes))
                 {
