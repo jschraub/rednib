@@ -573,6 +573,8 @@ pub struct Controls {
     pub workspace: String,
     pub prefs: settings::Preferences,
     pub zoom: bool,
+    pub focused_files: Option<u16>,
+    pub rendered_files: u16,
     pub plain: bool,
     pub(crate) map: Keymap,
     pub notice: String,
@@ -612,6 +614,8 @@ impl Default for Controls {
             inspect: false,
             prefs: Default::default(),
             zoom: false,
+            focused_files: None,
+            rendered_files: 0,
             plain: false,
             notice: String::new(),
             refresh_status: None,
@@ -923,6 +927,7 @@ impl Controls {
             Command::Reset => {
                 let defaults = settings::Preferences::default();
                 self.prefs.files = defaults.files;
+                self.focused_files = None;
                 self.prefs.inbox = defaults.inbox;
                 self.prefs.collapsed = false;
                 self.zoom = false;
@@ -932,7 +937,18 @@ impl Controls {
             }
             Command::Grow | Command::Shrink => {
                 let delta = if command == Command::Grow { 5 } else { -5 };
-                if app.state.review.is_some() {
+                if app
+                    .state
+                    .review
+                    .as_ref()
+                    .is_some_and(|v| v.focus == rednib_core::Pane::Files)
+                {
+                    self.focused_files = Some(
+                        self.rendered_files
+                            .saturating_add_signed(delta)
+                            .clamp(14, 100),
+                    );
+                } else if app.state.review.is_some() {
                     self.prefs.files = self.prefs.files.saturating_add_signed(delta).clamp(14, 100);
                 } else {
                     self.prefs.inbox = self.prefs.inbox.saturating_add_signed(delta).clamp(25, 75);

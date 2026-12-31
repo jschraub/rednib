@@ -77,7 +77,14 @@ impl Pointer {
             } else {
                 (event.column.saturating_sub(area.x), area.width)
             };
-            if app.state.review.is_some() {
+            if app
+                .state
+                .review
+                .as_ref()
+                .is_some_and(|v| v.focus == Pane::Files)
+            {
+                c.focused_files = Some(pos.clamp(14, 100));
+            } else if app.state.review.is_some() {
                 c.prefs.files = pos.clamp(14, 100);
             } else {
                 c.prefs.inbox =
