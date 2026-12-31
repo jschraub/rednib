@@ -1382,21 +1382,19 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             Some(false) => "Excluded replacement",
             None => e.item.destination.label(),
         };
-        let full = format!(
-            " {label} / {:?} {}:{}-{} ",
-            a.side,
-            safe(&a.path),
-            a.first,
-            a.last
-        );
-        let title = if Span::raw(&full).width() > area.width.saturating_sub(2) as usize {
-            format!(" {label} / {:?} {}-{} ", a.side, a.first, a.last)
-        } else {
-            full
-        };
-        let block = rule(Borders::ALL, theme).title(title);
+        let color = annotations::destination_ink(e.item.destination);
+        let full = format!("/ {:?} {}:{}-{} ", a.side, safe(&a.path), a.first, a.last);
+        let label = Span::raw(format!(" {label} ")).bold().fg(color);
+        let location =
+            if label.width() + Span::raw(&full).width() > area.width.saturating_sub(2) as usize {
+                format!("/ {:?} {}-{} ", a.side, a.first, a.last)
+            } else {
+                full
+            };
+        let block = rule(Borders::ALL, theme).title(Line::from(vec![label, Span::raw(location)]));
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        annotations::margin(frame, area, theme, color);
         let actions = controls.modal_actions();
         let count = if e.preview || e.normal || e.item.replacement.is_some() {
             2
@@ -2120,6 +2118,16 @@ mod tests {
                 );
                 assert_eq!(rows[y - 1].matches("update();").count(), 2);
                 assert!(rows[y + 1].contains("draft body"));
+                let x = rows[y].chars().position(|ch| ch == '╭').unwrap() as u16;
+                for color in [Color::Red, Color::Yellow, Color::Blue] {
+                    term.draw(|f| draw(f, &app, &mut controls, &mut Hits::default()))
+                        .unwrap();
+                    let buf = term.backend().buffer();
+                    assert_eq!(buf[(x + 2, y as u16)].fg, color);
+                    assert_eq!(buf[(x, y as u16 + 1)].fg, color);
+                    assert_eq!(buf[(x + 1, y as u16 + 1)].fg, Color::Reset);
+                    controls.edit_key(crossterm::event::KeyCode::Tab.into());
+                }
                 assert_eq!(before, app.state);
             }
         }
