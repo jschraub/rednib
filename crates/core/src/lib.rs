@@ -137,6 +137,23 @@ mod tests {
 
     proptest! {
         #[test]
+        fn pane_navigation_never_changes_the_open_file_by_browsing(events in proptest::collection::vec(0..5usize,0..100)){
+            let changes=[Change{files:(0..3).map(|i|Diff{path:i.to_string(),lines:vec![String::new();i+1]}).collect(),..Default::default()}];
+            let mut state=State::initial(&changes).update(&changes,Action::Open).0;
+            for i in events{
+                let action=[Action::Left,Action::Right,Action::Up,Action::Down,Action::Open][i];
+                let old=state.review.as_ref().unwrap();
+                let (next,command)=state.update(&changes,action);
+                let v=next.review.as_ref().unwrap();
+                prop_assert!(command.is_none());
+                prop_assert!(v.highlighted<3 && v.open<3 && v.line<=v.open);
+                if action!=Action::Open || old.focus!=Pane::Files {prop_assert_eq!(v.open,old.open);}
+                if old.focus==Pane::Files && action!=Action::Open {prop_assert_eq!(v.line,old.line);}
+                state=next;
+            }
+        }
+
+        #[test]
         fn navigation_stays_visible(ids in proptest::collection::btree_set(0..100u64,0..10), moves in proptest::collection::vec(any::<bool>(),0..50)) {
             let mut rows:Vec<_>=ids.into_iter().map(|id|Change{id,..Default::default()}).collect();
             let mut state=State::initial(&rows);
