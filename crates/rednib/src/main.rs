@@ -302,6 +302,10 @@ fn run(
                         .find(|c| Some(c.id) == app.state.selected)
                         .is_some_and(|c| c.tree_revision.is_none());
             }
+            controls.refresh_status = live
+                .as_ref()
+                .filter(|_| app.state.review.is_none())
+                .and_then(live::Live::refresh_status);
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
                 controls.heartbeat();

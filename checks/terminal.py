@@ -212,8 +212,10 @@ def cached_inbox(binary, home):
     with session(args, home) as (fd, _, data):
         print("Cached 1000-row startup ms:", round((time.monotonic()-started)*1000, 2))
         assert b"Fix1" in data and b"synthetic-private" not in data
+        assert b"Refreshing" in data and b"cached" in data
         if b"credentials" not in data:
-            receive(fd, b"credentials")
+            data += receive(fd, b"credentials")
+        assert "Refreshing" not in header(data, target=2)
         with session(args, home) as (other, _, second):
             assert b"Fix1" in second
             assert (home / "calls").read_text().splitlines() == ["called", "called"]
