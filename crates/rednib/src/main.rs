@@ -8,6 +8,7 @@ mod ui;
 use ratatui::{Terminal, backend::CrosstermBackend};
 use rednib_app::App;
 mod controls;
+mod keys;
 use controls::Controls;
 use rednib_infra::Demo;
 use signal_hook::{
@@ -42,6 +43,7 @@ fn main() -> io::Result<()> {
     }
     let mut app = App::load(&Demo);
     let mut controls = Controls::default();
+    controls.reload();
     terminal::enable_raw_mode()?;
     let _screen = Screen;
     execute!(io::stdout(), EnterAlternateScreen)?;

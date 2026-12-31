@@ -192,7 +192,11 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls) {
     frame.render_widget(
         Line::from(vec![
             Span::raw(" RedNib ").bold(),
-            format!(" [{}] Commands", controls.binding(Palette).keys.join(", ")).into(),
+            format!(
+                " [{}] Commands",
+                controls.binding(app, Palette).keys.join(", ")
+            )
+            .into(),
             format!(
                 "  Synthetic workspace  /  {}",
                 if app.state.review.is_some() {
@@ -205,6 +209,12 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls) {
         ]),
         header,
     );
+    if header.height > 1 {
+        frame.render_widget(
+            safe(&controls.notice),
+            Rect::new(header.x, header.y + 1, header.width, 1),
+        );
+    }
     let hints = if let Some(view) = &app.state.review {
         review(frame, app, body, view);
         match view.focus {
@@ -220,7 +230,7 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls) {
     } else {
         let mut text = String::from("\n");
         for command in hints {
-            let b = controls.binding(command);
+            let b = controls.binding(app, command);
             if let Some(key) = b.keys.first() {
                 text.push_str(&format!(" [{key}] {}  ", b.label));
             }

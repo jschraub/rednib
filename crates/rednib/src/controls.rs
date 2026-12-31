@@ -1,6 +1,8 @@
+use crate::keys::Keymap;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rednib_app::App;
 use rednib_core::{Action, Pane};
+use rednib_infra::settings;
 use std::ops::ControlFlow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8,6 +10,7 @@ pub enum Command {
     Review(Action),
     Palette,
     Help,
+    Reload,
 }
 
 pub struct Binding {
@@ -35,7 +38,7 @@ impl Binding {
     }
 }
 
-fn bindings() -> Vec<Binding> {
+pub fn bindings() -> Vec<Binding> {
     use Action::*;
     use Command::*;
     [
@@ -53,6 +56,7 @@ fn bindings() -> Vec<Binding> {
         (Review(Down), "Move down", "next", "Down"),
         (Palette, "Commands", "palette search", "Ctrl+P"),
         (Help, "Help", "shortcuts bindings", "?"),
+        (Reload, "Reload", "settings bindings", "F5"),
         (Review(Quit), "Quit", "exit", "q Ctrl+C"),
     ]
     .into_iter()
@@ -68,6 +72,7 @@ fn bindings() -> Vec<Binding> {
 pub fn key_name(key: KeyEvent) -> Option<String> {
     let mods = key.modifiers;
     match key.code {
+        KeyCode::F(5) if mods.is_empty() => Some("F5".into()),
         KeyCode::Char(c) if mods == KeyModifiers::CONTROL => {
             Some(format!("Ctrl+{}", c.to_ascii_uppercase()))
         }
@@ -103,22 +108,43 @@ fn fuzzy(query: &str, text: &str) -> bool {
 }
 
 pub struct Controls {
-    pub bindings: Vec<Binding>,
+    map: Keymap,
+    pub notice: String,
+    sequence: String,
+    count: usize,
     pub dialog: Option<Dialog>,
 }
 
 impl Default for Controls {
     fn default() -> Self {
         Self {
-            bindings: bindings(),
+            map: Keymap::resolve(&settings::Keyboard::default()).unwrap(),
+            notice: String::new(),
+            sequence: String::new(),
+            count: 0,
             dialog: None,
         }
     }
 }
 
 impl Controls {
-    pub fn binding(&self, command: Command) -> &Binding {
-        self.bindings
+    pub fn reload(&mut self) {
+        let Some(directory) = settings::location("XDG_CONFIG_HOME", ".config") else {
+            return;
+        };
+        let result =
+            settings::load(&directory.join("config.toml")).and_then(|s| self.configure(&s));
+        self.notice = result.err().unwrap_or_default();
+    }
+    fn configure(&mut self, s: &settings::Settings) -> Result<(), String> {
+        self.map = Keymap::resolve(&s.keyboard)?;
+        self.sequence.clear();
+        self.count = 0;
+        Ok(())
+    }
+    pub fn binding(&self, app: &App, command: Command) -> &Binding {
+        self.map
+            .for_view(app)
             .iter()
             .find(|b| b.command == command)
             .expect("registered command")
@@ -129,7 +155,8 @@ impl Controls {
             return vec![];
         };
         let mut matches: Vec<_> = self
-            .bindings
+            .map
+            .for_view(app)
             .iter()
             .filter(|b| {
                 fuzzy(
@@ -150,11 +177,12 @@ impl Controls {
     }
 
     pub fn invoke(&mut self, app: &mut App, command: Command) -> ControlFlow<()> {
-        if self.binding(command).disabled(app).is_some() {
+        if self.binding(app, command).disabled(app).is_some() {
             return ControlFlow::Continue(());
         }
         self.dialog = None;
         match command {
+            Command::Reload => self.reload(),
             Command::Review(action) => return app.dispatch(action),
             Command::Palette | Command::Help => {
                 self.dialog = Some(Dialog {
@@ -195,10 +223,44 @@ impl Controls {
                 }
                 _ => (),
             }
-        } else if let Some(name) = key_name(key)
-            && let Some(b) = self.bindings.iter().find(|b| b.keys.contains(&name))
-        {
-            return self.invoke(app, b.command);
+        } else if let Some(name) = key_name(key) {
+            if key.code == KeyCode::Esc && (!self.sequence.is_empty() || self.count > 0) {
+                self.sequence.clear();
+                self.count = 0;
+                return ControlFlow::Continue(());
+            }
+            if self.map.vim
+                && self.sequence.is_empty()
+                && let Ok(n) = name.parse::<usize>()
+            {
+                self.count = (self.count * 10 + n).min(999);
+                return ControlFlow::Continue(());
+            }
+            if !self.sequence.is_empty() {
+                self.sequence.push(' ');
+            }
+            self.sequence.push_str(&name);
+            let bindings = self.map.for_view(app);
+            if let Some(b) = bindings.iter().find(|b| b.keys.contains(&self.sequence)) {
+                let command = b.command;
+                self.sequence.clear();
+                let count = std::mem::take(&mut self.count);
+                if matches!(command, Command::Review(Action::Up | Action::Down)) {
+                    for _ in 1..count {
+                        self.invoke(app, command)?;
+                    }
+                }
+                return self.invoke(app, command);
+            }
+            let prefix = format!("{} ", self.sequence);
+            if !bindings
+                .iter()
+                .flat_map(|b| &b.keys)
+                .any(|k| k.starts_with(&prefix))
+            {
+                self.sequence.clear();
+                self.count = 0;
+            }
         }
         ControlFlow::Continue(())
     }
@@ -211,6 +273,43 @@ mod tests {
     fn press(c: &mut Controls, app: &mut App, code: KeyCode) {
         assert!(c.key(app, KeyEvent::from(code)).is_continue());
     }
+    #[test]
+    fn scoped_sequences_counts_and_rejected_reload() {
+        use KeyCode::*;
+        let mut app = App::load(&Demo);
+        let mut c = Controls::default();
+        let mut settings = settings::Settings::default();
+        settings.keyboard.preset = settings::Preset::Vim;
+        settings
+            .keyboard
+            .inbox
+            .insert("Open".into(), vec!["g o".into()]);
+        settings
+            .keyboard
+            .bindings
+            .insert("Toggle preview".into(), vec![]);
+        c.configure(&settings).unwrap();
+        settings
+            .keyboard
+            .inbox
+            .insert("Quit".into(), vec!["g".into()]);
+        assert!(c.configure(&settings).is_err());
+        for key in [
+            Enter,
+            Char('p'),
+            Char('2'),
+            Char('j'),
+            Char('g'),
+            Char('o'),
+            Char('h'),
+        ] {
+            press(&mut c, &mut app, key);
+        }
+        assert_eq!(app.state.selected, Some(395));
+        assert!(!app.state.preview_hidden);
+        assert_eq!(app.state.review.unwrap().focus, Pane::Files);
+    }
+
     #[test]
     fn command_search_is_inert_until_invocation() {
         use KeyCode::*;
