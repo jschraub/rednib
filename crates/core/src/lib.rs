@@ -6,12 +6,72 @@ pub struct Change {
     pub status: String,
     pub description: String,
     pub excerpt: String,
+    pub files: Vec<Diff>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Diff {
+    pub path: String,
+    pub lines: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pane {
+    #[default]
+    Code,
+    Files,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Review {
+    pub focus: Pane,
+    pub highlighted: usize,
+    pub open: usize,
+    pub line: usize,
+}
+
+impl Review {
+    fn navigate(&mut self, files: &[Diff], action: Action) {
+        match action {
+            Action::Left => self.focus = Pane::Files,
+            Action::Right => self.focus = Pane::Code,
+            Action::Open if self.focus == Pane::Files && self.highlighted < files.len() => {
+                if self.open != self.highlighted {
+                    self.open = self.highlighted;
+                    self.line = 0;
+                }
+                self.focus = Pane::Code;
+            }
+            Action::Up | Action::Down => {
+                let (index, count) = match self.focus {
+                    Pane::Files => (&mut self.highlighted, files.len()),
+                    Pane::Code => (
+                        &mut self.line,
+                        files.get(self.open).map_or(0, |f| f.lines.len()),
+                    ),
+                };
+                *index = step(*index, count, action);
+            }
+            Action::Open | Action::Back | Action::Quit | Action::TogglePreview => (),
+        }
+    }
+}
+
+fn step(index: usize, count: usize, action: Action) -> usize {
+    if action == Action::Up {
+        index.saturating_sub(1)
+    } else {
+        (index + 1).min(count.saturating_sub(1))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Up,
     Down,
+    Open,
+    Left,
+    Right,
     TogglePreview,
     Back,
     Quit,
@@ -26,6 +86,7 @@ pub enum Command {
 pub struct State {
     pub selected: Option<u64>,
     pub preview_hidden: bool,
+    pub review: Option<Review>,
 }
 
 impl State {
@@ -44,20 +105,26 @@ impl State {
         let mut next = self.clone();
         let index = self.index(changes).unwrap_or(0);
         next.selected = changes.get(index).map(|c| c.id);
-        match action {
-            Action::Up | Action::Down => {
-                let target = if action == Action::Up {
-                    index.saturating_sub(1)
-                } else {
-                    index + 1
-                };
-                if let Some(change) = changes.get(target) {
-                    next.selected = Some(change.id);
-                }
+        if action == Action::Back {
+            next.review = None;
+        } else if action == Action::Quit {
+            return (next, Some(Command::Exit));
+        } else if let Some(review) = &mut next.review {
+            if let Some(change) = changes.get(index) {
+                review.navigate(&change.files, action);
             }
-            Action::TogglePreview => next.preview_hidden = !next.preview_hidden,
-            Action::Back => (),
-            Action::Quit => return (next, Some(Command::Exit)),
+        } else {
+            match action {
+                Action::Up | Action::Down => {
+                    let target = step(index, changes.len(), action);
+                    if let Some(change) = changes.get(target) {
+                        next.selected = Some(change.id);
+                    }
+                }
+                Action::TogglePreview => next.preview_hidden = !next.preview_hidden,
+                Action::Open if next.selected.is_some() => next.review = Some(Review::default()),
+                Action::Back | Action::Quit | Action::Open | Action::Left | Action::Right => (),
+            }
         }
         (next, None)
     }

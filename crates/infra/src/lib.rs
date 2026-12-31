@@ -1,5 +1,5 @@
 use rednib_app::Inbox;
-use rednib_core::Change;
+use rednib_core::{Change, Diff};
 
 pub struct Demo;
 
@@ -64,6 +64,28 @@ impl Inbox for Demo {
                 status: status.into(),
                 description: description.into(),
                 excerpt: excerpt.into(),
+                files: vec![
+                    Diff {
+                        path: format!("src/{project}.rs"),
+                        lines: vec![
+                            "@@ -12,3 +12,4 @@".into(),
+                            "     // Prepare the next step".into(),
+                            format!("+    {excerpt}"),
+                            "     update();".into(),
+                            " }".into(),
+                        ],
+                    },
+                    Diff {
+                        path: "CHANGELOG.md".into(),
+                        lines: vec![
+                            "@@ -1,3 +1,3 @@".into(),
+                            " # Unreleased".into(),
+                            " ".into(),
+                            "-- No changes yet".into(),
+                            format!("+- {title} (#{id})"),
+                        ],
+                    },
+                ],
             },
         )
         .collect()

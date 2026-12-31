@@ -60,6 +60,10 @@ fn main() -> io::Result<()> {
             let action = match key.code {
                 KeyCode::Up => Action::Up,
                 KeyCode::Down => Action::Down,
+                KeyCode::Enter => Action::Open,
+                KeyCode::Left | KeyCode::Tab | KeyCode::Char('e') => Action::Left,
+                KeyCode::Right => Action::Right,
+                KeyCode::Char('b') => Action::Back,
                 KeyCode::Char('p') => Action::TogglePreview,
                 KeyCode::Char('q') => Action::Quit,
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Action::Quit,
