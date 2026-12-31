@@ -450,12 +450,23 @@ fn review(
             rows[i][0] = Some(i)
         }
     }
+    // Only measure wrapping near the cursor. A source row always occupies
+    // at least one terminal row, even when the other side is empty.
+    rows.retain(|pair| *pair != [None, None]);
+    let center = rows
+        .iter()
+        .position(|pair| {
+            pair.contains(&Some(view.line))
+                || pair[0]
+                    .and_then(|i| view.fold_at(file.lines[i].aligned))
+                    .is_some_and(|f| (f.start..=f.end).contains(&current.aligned))
+        })
+        .unwrap_or_default();
+    let height = usize::from(lines.height.max(1));
+    let start = page(center, lines.height).saturating_sub(height);
     let mut visual = vec![];
     let mut cursor = 0;
-    for pair in rows {
-        if pair == [None, None] {
-            continue;
-        }
+    for pair in rows.into_iter().skip(start).take(height * 3) {
         if let Some(i) = pair[0]
             && let Some(fold) = view.fold_at(file.lines[i].aligned)
         {

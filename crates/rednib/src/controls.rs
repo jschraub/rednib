@@ -149,6 +149,7 @@ pub fn bindings() -> Vec<Binding> {
         ),
         (Explore("function"), "Enclosing function", "context", ""),
         (Explore("forward"), "Forward", "history", ""),
+        (Explore("expand all"), "Expand all hunks", "context", ""),
         (Explore("link"), "Show source link", "permalink", ""),
         (Explore("wrap"), "Toggle wrap", "long lines", ""),
         (
