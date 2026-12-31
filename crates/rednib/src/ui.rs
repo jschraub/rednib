@@ -797,7 +797,7 @@ fn review(
             reserved,
         );
         if let (Some(groups), Some(work)) = (groups, work) {
-            annotations::summaries(frame, slot, hits, &groups, work, c.prefs.theme, false);
+            annotations::summaries(frame, slot, hits, &groups, work, c.prefs.theme);
         } else {
             *inline = Some(slot);
         }
