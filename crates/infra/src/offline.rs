@@ -125,14 +125,21 @@ impl Archive {
             }
             if file.exists() {
                 let old = Self::load(&file)?;
-                if old.diff.pins != self.diff.pins
+                if old.diff != self.diff
+                    || old.reviewer_id != self.reviewer_id
+                    || old.pull.id != self.pull.id
+                    || old.pull.repo != self.pull.repo
+                    || old.pull.number != self.pull.number
                     || old.files.iter().any(|(rev, paths)| {
-                        paths
-                            .keys()
-                            .any(|path| !self.files.get(rev).is_some_and(|m| m.contains_key(path)))
+                        paths.iter().any(|(path, text)| {
+                            self.files.get(rev).and_then(|m| m.get(path)) != Some(text)
+                        })
                     })
-                    || old.trees.keys().any(|k| !self.trees.contains_key(k))
-                    || old.history.is_some() && self.history.is_none()
+                    || old
+                        .trees
+                        .iter()
+                        .any(|(k, tree)| self.trees.get(k) != Some(tree))
+                    || old.history.is_some() && old.history != self.history
                 {
                     return Err(io::Error::other(
                         "Earlier offline coverage protected; select all previously saved components",
@@ -203,6 +210,19 @@ fn offline_reads_survive_cache_removal() {
         .insert("src/a".into(), "pinned".into());
     store.remember(&archive.diff.pins).unwrap();
     archive.retain(&store, &Stop::default()).unwrap();
+    archive
+        .files
+        .get_mut(head.id())
+        .unwrap()
+        .insert("src/a".into(), String::new());
+    assert!(archive.retain(&store, &Stop::default()).is_err());
+    archive
+        .files
+        .get_mut(head.id())
+        .unwrap()
+        .insert("src/a".into(), "pinned".into());
+    archive.reviewer_id = 7;
+    assert!(archive.retain(&store, &Stop::default()).is_err());
     fs::remove_dir_all(home.path().join("w/git")).unwrap();
     let saved = Archive::reopen(&store, 4, &head).unwrap();
     assert_eq!(saved.source(&head, "src/a").unwrap(), b"pinned");

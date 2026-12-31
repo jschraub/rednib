@@ -78,7 +78,7 @@ struct Snapshot {
     listing: Option<Listing>,
 }
 enum Response {
-    Revision(Box<Change>, String, bool),
+    Revision(Box<(Change, rednib_core::inbox::Pull)>, String, bool),
     Inspect(usize, Diff),
     Matches(Commit, Vec<Diff>, String),
     Source(Commit, Side, Diff, usize),
@@ -99,7 +99,7 @@ impl Drop for Job {
 #[derive(Default)]
 pub struct Explorer {
     pub prior_progress: Option<rednib_core::session::Progress>,
-    pub pending: Option<Change>,
+    pub pending: Option<(Change, rednib_core::inbox::Pull)>,
     pub preview: Option<(Change, Review)>,
     pub original_head: Option<Commit>,
     matches: Option<rednib_core::search::Matches>,
@@ -306,7 +306,7 @@ impl Explorer {
                     })
                     .collect();
                 row.comparison = Some(diff);
-                Ok(Response::Revision(Box::new(row), note, preview))
+                Ok(Response::Revision(Box::new((row, pull)), note, preview))
             });
             return Ok("Checking revision / Esc Cancel".into());
         }
@@ -654,10 +654,10 @@ impl Explorer {
             Ok(Response::Note(note)) => note,
             Ok(Response::Revision(row, note, preview)) => {
                 if preview {
-                    if row.files.is_empty() {
+                    if row.0.files.is_empty() {
                         return Some("No changes in this comparison".into());
                     }
-                    self.preview_revision(c, v, *row, None);
+                    self.preview_revision(c, v, row.0, None);
                 } else {
                     self.pending = Some(*row)
                 }
@@ -812,7 +812,7 @@ fn pinned_full_source_keeps_blank_and_deleted_coordinates() {
     assert_eq!(file.lines[1].after, None);
 }
 impl Access {
-    fn prepare(
+    pub(crate) fn prepare(
         &self,
         diff: rednib_core::comparison::Comparison,
         parts: Vec<String>,

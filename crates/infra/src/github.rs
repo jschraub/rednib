@@ -667,14 +667,14 @@ impl Remote {
     }
 }
 
-#[derive(Clone, Deserialize, serde::Serialize, Debug)]
+#[derive(Clone, Deserialize, serde::Serialize, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub path: String,
     pub sha: rednib_core::comparison::Commit,
     pub mode: String,
     pub size: Option<u64>,
 }
-#[derive(Deserialize, serde::Serialize, Debug, Clone)]
+#[derive(Deserialize, serde::Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct Listing {
     pub tree: Vec<Entry>,
     pub truncated: bool,
@@ -728,14 +728,15 @@ mod tests {
         net::TcpListener,
         thread,
     };
-    fn fake(login: &str, replies: Vec<&'static str>) -> Result<Github, Failure> {
+    fn fake(login: &str, replies: Vec<&str>) -> Result<Github, Failure> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        let replies = replies.into_iter().map(str::to_owned).collect::<Vec<_>>();
         thread::spawn(move || {
             for reply in replies {
                 let (link, body) = match reply.strip_prefix("NEXT:") {
                     Some(body) => ("Link: <https://else.invalid/>; rel=\"next\"\r\n", body),
-                    None => ("", reply),
+                    None => ("", reply.as_str()),
                 };
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut request = [0; 4096];
@@ -759,6 +760,42 @@ mod tests {
         Github::verify(login, gh, &url)
     }
     const WHO: &str = r#"{"id":7,"login":"sam"}"#;
+    #[test]
+    fn hosted_coverage_matches_returned_paths() {
+        for (count, omitted, expected) in [
+            (0, false, "Empty comparison"),
+            (299, false, "Hosted diff"),
+            (300, false, "Truncated file list"),
+            (2, true, "Partial: missing patches"),
+        ] {
+            let files = (0..count)
+                .map(|i| {
+                    let mut file =
+                        serde_json::json!({"filename":format!("src/{i}"),"status":"modified"});
+                    if !omitted || i != 0 {
+                        file["patch"] = "@@ -1 +1 @@\n-a\n+b".into()
+                    }
+                    file
+                })
+                .collect::<Vec<_>>();
+            let p = Pull {
+                repo: "org/ui".into(),
+                target_revision: "a".repeat(40),
+                revision: "b".repeat(40),
+                ..Default::default()
+            };
+            let body=serde_json::json!({"base_commit":{"sha":p.target_revision},"merge_base_commit":{"sha":p.target_revision},"files":files}).to_string();
+            let diff = fake("sam", vec![WHO, &body])
+                .unwrap()
+                .comparison(&p)
+                .unwrap();
+            assert_eq!(diff.coverage(), expected);
+            assert_eq!(diff.files.len(), count);
+            for (i, file) in diff.files.iter().enumerate() {
+                assert_eq!(file.filename, format!("src/{i}"))
+            }
+        }
+    }
     #[test]
     fn pinned_compare_rejects_a_different_target() {
         let body = r#"{"base_commit":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"merge_base_commit":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"files":[{"filename":"lib.rs","status":"modified","patch":"@@ -1 +1 @@\n-old\n+new"}]}"#;
