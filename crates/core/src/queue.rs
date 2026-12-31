@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Decision {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed: Option<String>,
     pub location: Option<(String, u64)>,
     pub pinned: bool,
     pub followed: bool,
@@ -120,6 +122,9 @@ impl Default for Priority {
 }
 impl Decision {
     pub fn mark(&mut self, p: &Pull) {
+        if self.seen.as_ref() != Some(&p.revision) || self.updated != p.updated {
+            self.reviewed = None
+        }
         self.seen = Some(p.revision.clone());
         self.requested = p.direct;
         self.updated.clone_from(&p.updated);

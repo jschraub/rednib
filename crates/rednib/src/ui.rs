@@ -1050,7 +1050,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         clear_overlay(frame, body);
         let block =
             rule(Borders::ALL, theme).title(if controls.board.preview && controls.board.fresh {
-                " Esc Back / F8 Submit review / : Help "
+                " Esc Back / F8 Confirm GitHub action / : Command "
             } else {
                 " GitHub / Esc Back / : Command "
             });
@@ -1098,7 +1098,9 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         let [entry, help] = Layout::vertical([Length(1), Fill(1)]).areas(block.inner(area));
         frame.render_widget(block, area);
         input_line(frame, entry, ": ", input);
-        let tips = if app.state.review.is_some() {
+        let tips = if controls.board.visible {
+            "threads | unresolved | reply N | pending | import N | receipts\nsubmit | approve | comment-only | changes | summary TEXT | block N\npost N | reply-now N | reply-resolve N | resolve N | reopen N"
+        } else if app.state.review.is_some() {
             "files PATH | directory | group | tree before/after | link | forward\ncontext N | function | full | inspect | wrap | words | remember\nfind TEXT | change TEXT | search TEXT | repo status | repo fetch"
         } else {
             "mark | pin | unpin | seen | follow | unfollow | hidden | restore\nsnooze MINUTES | commit | ready | passing | request | update | dismiss"

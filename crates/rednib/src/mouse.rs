@@ -53,6 +53,14 @@ impl Pointer {
         app: &mut App,
     ) -> ControlFlow<()> {
         use MouseEventKind::*;
+        if c.board.visible && c.local.editor.is_none() && c.prompt.is_none() {
+            match event.kind {
+                ScrollDown => c.board_key(crossterm::event::KeyCode::Down),
+                ScrollUp => c.board_key(crossterm::event::KeyCode::Up),
+                _ => (),
+            }
+            return ControlFlow::Continue(());
+        }
         if let (Drag(MouseButton::Left), Some((area, vertical))) = (event.kind, self.drag) {
             let (pos, span) = if vertical {
                 (event.row.saturating_sub(area.y), area.height)

@@ -69,12 +69,33 @@ pub struct Discussion {
 }
 impl Discussion {
     pub fn text(&self, unresolved: bool) -> String {
+        self.with_replies(unresolved, None)
+    }
+    pub fn with_replies(&self, unresolved: bool, work: Option<&crate::session::Work>) -> String {
+        let mut replies = std::collections::BTreeMap::<&str, String>::new();
+        if let Some(w) = work {
+            for (i, item) in w.items.iter().enumerate() {
+                if let Some(Link::Reply(id)) = &item.link
+                    && !w.published(i + 1)
+                    && item.destination == crate::annotation::Destination::Comment
+                    && item.placement.is_none()
+                {
+                    replies.entry(id).or_default().push_str(&format!(
+                        "\nUnpublished reply / :edit {} / :discard-item {}\n{}\n",
+                        i + 1,
+                        i + 1,
+                        item.text
+                    ));
+                }
+            }
+        }
         let mut out = format!(
             "github.com / @{} / {} threads\n",
             self.login,
             self.threads.len()
         );
         for (i, t) in self.threads.iter().enumerate() {
+            let drafts = replies.remove(t.id.as_str()).unwrap_or_default();
             if unresolved && t.is_resolved {
                 continue;
             }
@@ -103,6 +124,11 @@ impl Discussion {
             for (j, m) in t.messages.iter().enumerate() {
                 out += &m.text(&format!("{}.{}", i + 1, j + 1))
             }
+            out += &drafts;
+        }
+        for text in replies.values() {
+            out += "\nThread unavailable";
+            out += text;
         }
         if !self.pending.is_empty() {
             out += "\nPending on GitHub / submission blocked / :import N copies locally only\n";

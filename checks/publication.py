@@ -1,0 +1,165 @@
+import json
+import os
+import sqlite3
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from terminal import session, command, receive, step, paste
+
+base, head = "a" * 40, "b" * 40
+date = "2026-01-01T00:00:00Z"
+pull = dict(id=91, number=9, state="open", title="TestReview", user=dict(login="ren"),
+            created_at=date, updated_at=date, draft=False, requested_reviewers=[dict(login="sam")],
+            labels=[], assignees=[], head=dict(sha=head, ref="topic"),
+            base=dict(sha=base, ref="main", repo=dict(id=1, full_name="org/ui")))
+
+
+class Host(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, data):
+        body = json.dumps(data).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if "/compare/" in path:
+            self.reply(dict(base_commit=dict(sha=base), merge_base_commit=dict(sha=base),
+                            files=[dict(filename="example.rs", status="modified",
+                                        patch="@@ -1 +1 @@\n-old\n+new")]))
+        elif path.endswith("/pulls"):
+            self.reply([pull])
+        elif path.endswith("/pulls/9"):
+            moved = (self.server.mode == "push" and self.server.reads) or (
+                self.server.mode == "partial" and len(self.server.writes) == 3)
+            self.reply(dict(pull, head=dict(sha="c"*40, ref="topic")) if moved else pull)
+        elif path == "/user":
+            self.reply(dict(id=7, login="sam"))
+        else:
+            self.reply([])
+
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        query = payload["query"]
+        if query.startswith("mutation"):
+            self.server.writes.append(payload)
+            if self.server.mode == "crash":
+                self.server.process.kill()
+                return
+            if self.server.mode == "lost":
+                return
+            if "addPullRequestReviewThreadReply" in query:
+                if self.server.mode == "quota":
+                    self.send_error(429)
+                    return
+                self.reply(dict(data=dict(addPullRequestReviewThreadReply=dict(
+                    comment=dict(id=str(len(self.server.writes)), state="SUBMITTED")))))
+                return
+            data = dict(addPullRequestReview=dict(pullRequestReview=dict(id="result", state="COMMENTED")))
+        elif "repository(" in query:
+            self.server.reads += 1
+            pr = dict(id="pr", fullDatabaseId="91", headRefOid=head, baseRefOid=base,
+                      baseRefName="main", state="OPEN", locked=False, author=dict(login="ren"))
+            data = dict(repository=dict(viewerPermission="WRITE", isArchived=False, pullRequest=pr))
+        else:
+            field = next(f for f in ("reviewThreads", "reviews", "comments") if f+"(" in query)
+            nodes = []
+            pending = self.server.mode == "pending" and self.server.reads > 1
+            if field == "reviews" and ((self.server.mode in ("lost", "crash") and self.server.writes) or pending):
+                nodes.append(dict(id="result", state="PENDING" if pending else "COMMENTED", body="Looks good",
+                    author=dict(login="sam"), authorAssociation="MEMBER", viewerDidAuthor=True,
+                    viewerCanUpdate=True, viewerCanDelete=False, url="https://github.com/org/ui/pull/9",
+                    createdAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), updatedAt=date,
+                    commit=dict(oid=head)))
+            more = field == "reviewThreads" and payload["variables"]["cursor"] is None
+            if field == "reviewThreads" and not more:
+                self.server.pages += 1
+                nodes.append(dict(id="old", path="prior.rs", diffSide="LEFT", originalLine=7,
+                    isOutdated=True, isResolved=False, viewerCanReply=False, viewerCanResolve=False,
+                    viewerCanUnresolve=False, comments=dict(nodes=[], pageInfo=dict(hasNextPage=False))))
+                if self.server.mode in ("partial", "quota"):
+                    messages = [dict(id="root", state="SUBMITTED", body="Review this",
+                        author=dict(login="ren"), authorAssociation="MEMBER", viewerDidAuthor=False,
+                        viewerCanUpdate=False, viewerCanDelete=False, url="https://github.com/org/ui/pull/9",
+                        createdAt=date, updatedAt=date)]
+                    for i, request in enumerate(self.server.writes, 1):
+                        messages.append(dict(messages[0], id=str(i), viewerDidAuthor=True,
+                                             body=request["variables"]["input"]["body"]))
+                    nodes.append(dict(nodes[0], id="active", isOutdated=False, viewerCanReply=True,
+                                      comments=dict(nodes=messages, pageInfo=dict(hasNextPage=False))))
+            data = dict(node={field: dict(nodes=nodes, pageInfo=dict(hasNextPage=more, endCursor="more"))})
+        self.reply(dict(data=data))
+
+
+def workflow(test):
+    for mode in ("success", "lost", "crash", "pending", "push", "partial", "quota"):
+        scenario(test, mode)
+
+
+def scenario(test, mode):
+    with HTTPServer(("127.0.0.1", 0), Host) as host, tempfile.TemporaryDirectory() as home:
+        host.writes = []
+        host.reads = host.pages = 0
+        host.mode = mode
+        threading.Thread(target=host.serve_forever, daemon=True).start()
+        args = [test, "--ignored", "--exact", "manual_review", "--nocapture"]
+        with session(args, home, port=host.server_port, crash=mode=="crash") as (fd, process, initial):
+            host.process = process
+            if b"TestReview" not in initial:
+                receive(fd, b"TestReview")
+            if b"example.rs" not in step(fd, b"\r"):
+                receive(fd, b"example.rs")
+            if b"Submission" not in command(fd, b"submit"):
+                receive(fd, b"Submission")
+            command(fd, b"summary Looks good")
+            if mode in ("partial", "quota"):
+                for i in range(3):
+                    command(fd, b"reply 2")
+                    paste(fd, f"Reply {i}".encode())
+                    step(fd, b"\x13")
+                command(fd, b"approve")
+            else:
+                command(fd, b"comment-only")
+            assert not host.writes
+            os.write(fd, b"\x1b[19~\x1b[19~")
+            if mode != "crash":
+                receive(fd, {"success": b"Reviewed", "lost": b"Uncertain"}.get(mode, b"Failed"))
+                process.terminate()
+        if mode in ("lost", "crash"):
+            with sqlite3.connect(next(Path(home).rglob("reviews.sqlite"))) as db:
+                state, work = db.execute("select state,work from reviews").fetchone()
+                assert state == "open"
+                assert json.loads(work)["records"][0]["outcome"] == ("InFlight" if mode=="crash" else "Uncertain")
+            with session(args, home, port=host.server_port) as (fd, _, initial):
+                if b"TestReview" not in initial:
+                    receive(fd, b"TestReview")
+                os.write(fd, b"\r")
+                receive(fd, b"Reviewed")
+                os.write(fd, b"q")
+        host.shutdown()
+        assert host.pages
+        if mode in ("push", "pending", "partial", "quota"):
+            count = {"partial": 3, "quota": 1}.get(mode, 0)
+            assert [r["variables"]["input"] for r in host.writes] == [
+                dict(pullRequestReviewThreadId="active", body=f"Reply {i}") for i in range(count)]
+            with sqlite3.connect(next(Path(home).rglob("reviews.sqlite"))) as db:
+                state, work = db.execute("select state,work from reviews").fetchone()
+                assert state == "open" and json.loads(work)["selection"]["summary"] == "Looks good"
+                if mode == "partial":
+                    outcomes = [r["outcome"] for r in json.loads(work)["records"]]
+                    assert outcomes[:3] == [{"Published": str(i)} for i in range(1, 4)]
+                    assert "Failed" in outcomes[3]
+            return
+        request, = host.writes
+        assert request["variables"]["input"] == dict(pullRequestId="pr", commitOID=head,
+            event="COMMENT", body="Looks good", threads=[])
+        with sqlite3.connect(next(Path(home).rglob("reviews.sqlite"))) as db:
+            state, work = db.execute("select state,work from reviews").fetchone()
+            assert state == "completed"
+            assert json.loads(work)["records"][0]["outcome"] == {"Published": "result"}

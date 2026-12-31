@@ -339,6 +339,7 @@ impl Controls {
                     next.unfinished.remove(i);
                 }
                 if let Some(i) = e.index {
+                    next.selection.fallback.remove(&(i + 1));
                     // Older databases can contain multiple branches of one edit.
                     // Keep the siblings as independent drafts, never as overwrites.
                     for (id, _) in &mut next.unfinished {
