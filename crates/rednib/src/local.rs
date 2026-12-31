@@ -312,6 +312,9 @@ impl Controls {
             if next.work.unfinished.iter().any(|(id, _)| *id == Some(i)) {
                 return Err("Finish or cancel the unfinished edit before moving this item".into());
             }
+            if s.work.published(i + 1) {
+                return Err("Published item / inspect :receipts".into());
+            }
             let item = next.work.items.get_mut(i).ok_or("Unknown item")?;
             item.placement = Some(match name {
                 "relocate" => Placement::At(Location::capture(c, v, "")?),
@@ -467,6 +470,15 @@ impl Controls {
                 .ok()
                 .and_then(|n| n.checked_sub(1))
                 .ok_or("Specify item number")?;
+            if name != "copy"
+                && self
+                    .local
+                    .active
+                    .as_ref()
+                    .is_some_and(|s| s.work.published(i + 1))
+            {
+                return Err("Already published / edit the host object separately".into());
+            }
             // Saved items are append-only. A pending edit owns its item number until
             // explicitly saved or cancelled, even across destination changes.
             if name != "copy"

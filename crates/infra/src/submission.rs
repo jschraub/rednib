@@ -22,6 +22,9 @@ impl Journal {
             .map_err(|e| e.to_string())?;
         let result = (|| {
             for index in start..s.work.records.len() {
+                if stop.load(Ordering::Relaxed) {
+                    return Err("Stopped before next operation".into());
+                }
                 let repo = &s.source.project;
                 let number = s.source.number.ok_or("Missing pull number")?;
                 let pull = api.pull(repo, number).map_err(|e| e.advice())?;
@@ -36,7 +39,7 @@ impl Journal {
                 let fresh = api
                     .discussion(repo, number, s.source.id)
                     .map_err(|e| e.advice())?;
-                if fresh != *d {
+                if !unchanged(d, &fresh, &s.work.records[start..index]) {
                     return Err("GitHub state changed / refresh preview".into());
                 }
                 if stop.load(Ordering::Relaxed) {
@@ -60,7 +63,25 @@ impl Journal {
             }
             Ok(())
         })();
+        let mut work = s.work.clone();
+        if result.is_err() {
+            for record in &mut work.records[start..] {
+                if record.outcome == Outcome::Prepared {
+                    record.outcome = if stop.load(Ordering::Relaxed) {
+                        Outcome::Cancelled
+                    } else {
+                        Outcome::Failed("Not sent / refresh and confirm again".into())
+                    }
+                }
+            }
+        } else {
+            work.selection.verdict = None;
+            work.selection.summary.clear();
+            work.selection.acknowledged = false;
+        }
+        let saved = self.checkpoint(s, work);
         self.release_submission(s.id).map_err(|e| e.to_string())?;
+        saved.map_err(|e| e.to_string())?;
         result
     }
 }

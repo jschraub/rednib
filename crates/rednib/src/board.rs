@@ -385,7 +385,7 @@ impl Controls {
  let mut text=d.text(self.board.unresolved);
  if let Some(s)=&self.local.active{
  for (i,item) in s.work.items.iter().enumerate(){
- if let Some(rednib_core::discussion::Link::Reply(id))=&item.link && item.destination==rednib_core::annotation::Destination::Comment && item.placement.is_none(){
+ if !s.work.published(i+1)&&let Some(rednib_core::discussion::Link::Reply(id))=&item.link && item.destination==rednib_core::annotation::Destination::Comment && item.placement.is_none(){
  let label=d.threads.iter().position(|t|t.id==*id).map_or("unavailable".into(),|i|(i+1).to_string());
  text+=&format!("\nUnpublished reply to thread {label} / :edit {} / :discard-item {}\n{}\n",i+1,i+1,item.text);
  }
