@@ -29,7 +29,70 @@ pub enum Preset {
 #[serde(default)]
 pub struct Settings {
     pub mouse: Option<bool>,
+    pub footer: Option<bool>,
+    pub theme: Option<Theme>,
     pub keyboard: Keyboard,
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Terminal,
+    Dark,
+    Light,
+    Enhanced,
+    Mono,
+    Ascii,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Preferences {
+    pub footer: bool,
+    pub mouse: bool,
+    pub theme: Theme,
+    pub inbox: u16,
+    pub files: u16,
+    pub collapsed: bool,
+    pub preview_hidden: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            footer: true,
+            mouse: true,
+            theme: Theme::Terminal,
+            inbox: 55,
+            files: 24,
+            collapsed: false,
+            preview_hidden: false,
+        }
+    }
+}
+
+pub fn restore(path: &Path) -> io::Result<Preferences> {
+    match fs::read_to_string(path) {
+        Ok(text) => {
+            toml::from_str(&text).map_err(|_| io::Error::other("Invalid interface preferences"))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Preferences::default()),
+        Err(e) => Err(e),
+    }
+}
+pub fn save(path: &Path, prefs: &Preferences) -> io::Result<()> {
+    use std::io::Write;
+    let text = toml::to_string(prefs).map_err(io::Error::other)?;
+    fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut out = fs::File::create_new(&temp)?;
+    let result = out
+        .write_all(text.as_bytes())
+        .and_then(|_| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }
 
 pub fn location(variable: &str, fallback: &str) -> Option<PathBuf> {

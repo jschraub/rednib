@@ -12,6 +12,13 @@ pub enum Command {
     Help,
     Reload,
     Mouse,
+    Footer,
+    Zoom,
+    Collapse,
+    Grow,
+    Shrink,
+    Theme,
+    Reset,
 }
 
 pub struct Binding {
@@ -59,6 +66,13 @@ pub fn bindings() -> Vec<Binding> {
         (Help, "Help", "shortcuts bindings", "?"),
         (Reload, "Reload", "settings bindings", "F5"),
         (Mouse, "Toggle mouse", "capture selection", "m"),
+        (Footer, "Toggle footer", "hide footer show footer", ""),
+        (Zoom, "Zoom", "restore pane", "z"),
+        (Collapse, "Collapse", "restore files preview", "Ctrl+L"),
+        (Grow, "Grow pane", "resize wider", "+"),
+        (Shrink, "Shrink pane", "resize narrower", "-"),
+        (Theme, "Theme", "appearance color", "Ctrl+T"),
+        (Reset, "Reset layout", "restore sizes", ""),
         (Review(Quit), "Quit", "exit", "q Ctrl+C"),
     ]
     .into_iter()
@@ -110,7 +124,9 @@ fn fuzzy(query: &str, text: &str) -> bool {
 }
 
 pub struct Controls {
-    pub mouse: bool,
+    pub prefs: settings::Preferences,
+    pub zoom: bool,
+    pub plain: bool,
     map: Keymap,
     pub notice: String,
     sequence: String,
@@ -122,7 +138,9 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             map: Keymap::resolve(&settings::Keyboard::default()).unwrap(),
-            mouse: true,
+            prefs: Default::default(),
+            zoom: false,
+            plain: false,
             notice: String::new(),
             sequence: String::new(),
             count: 0,
@@ -142,7 +160,15 @@ impl Controls {
     }
     fn configure(&mut self, s: &settings::Settings) -> Result<(), String> {
         self.map = Keymap::resolve(&s.keyboard)?;
-        self.mouse = s.mouse.unwrap_or(true);
+        if let Some(value) = s.mouse {
+            self.prefs.mouse = value;
+        }
+        if let Some(value) = s.footer {
+            self.prefs.footer = value;
+        }
+        if let Some(value) = s.theme {
+            self.prefs.theme = value;
+        }
         self.sequence.clear();
         self.count = 0;
         Ok(())
@@ -189,7 +215,42 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
-            Command::Mouse => self.mouse = !self.mouse,
+            Command::Mouse => self.prefs.mouse = !self.prefs.mouse,
+            Command::Footer => self.prefs.footer = !self.prefs.footer,
+            Command::Zoom => self.zoom = !self.zoom,
+            Command::Collapse if app.state.review.is_none() => {
+                return app.dispatch(Action::TogglePreview);
+            }
+            Command::Collapse => self.prefs.collapsed = !self.prefs.collapsed,
+            Command::Reset => {
+                let defaults = settings::Preferences::default();
+                self.prefs.files = defaults.files;
+                self.prefs.inbox = defaults.inbox;
+                self.prefs.collapsed = false;
+                self.zoom = false;
+                if app.state.preview_hidden {
+                    return app.dispatch(Action::TogglePreview);
+                }
+            }
+            Command::Grow | Command::Shrink => {
+                let delta = if command == Command::Grow { 5 } else { -5 };
+                if app.state.review.is_some() {
+                    self.prefs.files = self.prefs.files.saturating_add_signed(delta).clamp(14, 100);
+                } else {
+                    self.prefs.inbox = self.prefs.inbox.saturating_add_signed(delta).clamp(25, 75);
+                }
+            }
+            Command::Theme => {
+                use settings::Theme::*;
+                self.prefs.theme = match self.prefs.theme {
+                    Terminal => Dark,
+                    Dark => Light,
+                    Light => Enhanced,
+                    Enhanced => Mono,
+                    Mono => Ascii,
+                    Ascii => Terminal,
+                };
+            }
             Command::Reload => self.reload(),
             Command::Review(action) => return app.dispatch(action),
             Command::Palette | Command::Help => {

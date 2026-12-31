@@ -1,5 +1,6 @@
 use crate::controls::{Command, Controls};
 use crate::mouse::{Hits, Target};
+use ratatui::style::{Color, Modifier};
 use ratatui::{
     Frame,
     layout::{Constraint::*, Layout, Rect},
@@ -9,6 +10,7 @@ use ratatui::{
 };
 use rednib_app::App;
 use rednib_core::{Action, Pane, Review};
+use rednib_infra::settings::Theme;
 
 fn safe(text: &str) -> String {
     text.chars()
@@ -38,28 +40,47 @@ fn page(index: usize, height: u16) -> usize {
     index / count * count
 }
 
-fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
+fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, c: &Controls) {
     let Some(index) = app.state.index(&app.changes) else {
         frame.render_widget("No proposed changes", area);
         return;
     };
-    let list = if app.state.preview_hidden || area.height < 5 {
+    let list = if app.state.preview_hidden || c.zoom || area.height < 5 {
         area
     } else {
         let (layout, border) = if area.width >= 96 {
-            (Layout::horizontal([Percentage(55), Fill(1)]), Borders::LEFT)
+            (
+                Layout::horizontal([Percentage(c.prefs.inbox.clamp(25, 75)), Fill(1)]),
+                Borders::LEFT,
+            )
         } else {
-            (Layout::vertical([Percentage(50), Fill(1)]), Borders::TOP)
+            (
+                Layout::vertical([Percentage(c.prefs.inbox.clamp(25, 75)), Fill(1)]),
+                Borders::TOP,
+            )
         };
         let [list, preview] = layout.areas(area);
+        let vertical = border == Borders::TOP;
+        let edge = if vertical {
+            Rect {
+                height: 1,
+                ..preview
+            }
+        } else {
+            Rect {
+                width: 1,
+                ..preview
+            }
+        };
+        hits.add(edge, Target::Divider(area, vertical));
         let c = &app.changes[index];
         let lines = vec![
-            Line::from(format!(" {}  #{}", c.project, c.id)).bold(),
-            Line::from(format!(" {}", c.status)).italic(),
+            Line::from(format!(" {}  #{}", safe(&c.project), c.id)).bold(),
+            Line::from(format!(" {}", safe(&c.status))).italic(),
             Line::default(),
-            Line::from(format!(" {}", c.description)),
+            Line::from(format!(" {}", safe(&c.description))),
             Line::default(),
-            Line::from(format!(" + {}", c.excerpt)),
+            Line::from(format!(" + {}", safe(&c.excerpt))),
         ];
         frame.render_widget(
             Paragraph::new(lines)
@@ -88,13 +109,20 @@ fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     }
 }
 
-fn review(frame: &mut Frame, app: &App, area: Rect, view: &Review, hits: &mut Hits) {
+fn review(frame: &mut Frame, app: &App, area: Rect, view: &Review, hits: &mut Hits, c: &Controls) {
     let Some(change) = app.state.index(&app.changes).map(|i| &app.changes[i]) else {
         return;
     };
     let files = &change.files;
-    let (tree, code) = if area.width >= 56 {
-        let [tree, code] = Layout::horizontal([Length(24), Fill(1)]).areas(area);
+    let (tree, code) = if area.width >= 56 && !c.zoom && !c.prefs.collapsed {
+        let [tree, divider, code] = Layout::horizontal([
+            Length(c.prefs.files.clamp(14, area.width - 32)),
+            Length(1),
+            Fill(1),
+        ])
+        .areas(area);
+        frame.render_widget(Block::new().borders(Borders::LEFT), divider);
+        hits.add(divider, Target::Divider(area, false));
         (tree, code)
     } else if view.focus == Pane::Files {
         (area, Rect::default())
@@ -181,7 +209,15 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
     {
         let text = format!(
             "{:<18} {:<18} {}",
-            b.label,
+            if b.command == Command::Footer {
+                if controls.prefs.footer {
+                    "Hide footer"
+                } else {
+                    "Show footer"
+                }
+            } else {
+                b.label
+            },
             b.keys.join(", "),
             b.disabled(app).unwrap_or("")
         );
@@ -192,17 +228,50 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
 
 pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
     use Action::*;
-    use Command::*;
-    let [header, body, footer] =
-        Layout::vertical([Length(2), Fill(1), Length(2)]).areas(frame.area());
+    use Command::{Help, Palette, Review};
+    let show = controls.prefs.footer && frame.area().height >= 7;
+    let [header, body, footer] = Layout::vertical([
+        Length(if frame.area().height < 5 && controls.notice.is_empty() {
+            1
+        } else {
+            2
+        }),
+        Fill(1),
+        Length(if show { 2 } else { 0 }),
+    ])
+    .areas(frame.area());
+    let theme = controls.prefs.theme;
+    let mono = controls.plain || matches!(theme, Theme::Mono | Theme::Ascii);
+    let logo = match theme {
+        Theme::Ascii => " {v} RedNib ",
+        Theme::Enhanced => " {✒} RedNib \u{e0b0} ",
+        _ => " {✒} RedNib ",
+    };
+    let commands = format!(
+        " [{}] Commands",
+        controls.binding(app, Palette).keys.join(", ")
+    );
+    hits.add(
+        Rect::new(
+            header.x + Span::raw(logo).width() as u16,
+            header.y,
+            commands.len() as u16,
+            1,
+        ),
+        Target::Shortcut(Palette),
+    );
     frame.render_widget(
         Line::from(vec![
-            Span::raw(" RedNib ").bold(),
-            format!(
-                " [{}] Commands",
-                controls.binding(app, Palette).keys.join(", ")
-            )
-            .into(),
+            Span::raw(logo)
+                .bold()
+                .fg(if mono { Color::Reset } else { Color::Red }),
+            Span::raw(commands).fg(if mono {
+                Color::Reset
+            } else if theme == Theme::Dark || theme == Theme::Enhanced {
+                Color::Rgb(255, 145, 200)
+            } else {
+                Color::Magenta
+            }),
             format!(
                 "  Synthetic workspace  /  {}",
                 if app.state.review.is_some() {
@@ -222,13 +291,13 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) 
         );
     }
     let hints = if let Some(view) = &app.state.review {
-        review(frame, app, body, view, hits);
+        review(frame, app, body, view, hits, controls);
         match view.focus {
             Pane::Files => [Review(Open), Review(Right), Review(Back)],
             Pane::Code => [Review(Left), Review(Back), Help],
         }
     } else {
-        inbox(frame, app, body, hits);
+        inbox(frame, app, body, hits, controls);
         [Review(Open), Review(TogglePreview), Review(Quit)]
     };
     if controls.dialog.is_some() {
@@ -255,6 +324,42 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) 
             }
         }
         frame.render_widget(Paragraph::new(text), footer);
+    }
+    if theme == Theme::Ascii || (!mono && theme != Theme::Terminal) {
+        for cell in &mut frame.buffer_mut().content {
+            if theme == Theme::Ascii {
+                match cell.symbol() {
+                    "│" => {
+                        cell.set_symbol("|");
+                    }
+                    "─" => {
+                        cell.set_symbol("-");
+                    }
+                    "┌" | "└" | "┐" | "┘" => {
+                        cell.set_symbol("+");
+                    }
+                    _ => (),
+                }
+            } else if cell.modifier.contains(Modifier::REVERSED) {
+                cell.modifier.remove(Modifier::REVERSED);
+                cell.bg = Color::Rgb(66, 66, 66);
+                cell.fg = if cell.symbol() == ">" {
+                    Color::Rgb(255, 213, 115)
+                } else {
+                    Color::White
+                };
+            } else if theme == Theme::Light {
+                cell.bg = Color::White;
+                if cell.fg == Color::Reset {
+                    cell.fg = Color::Black;
+                }
+            } else {
+                cell.bg = Color::Rgb(25, 25, 25);
+                if cell.fg == Color::Reset {
+                    cell.fg = Color::White;
+                }
+            }
+        }
     }
 }
 
@@ -296,6 +401,35 @@ mod tests {
         assert!(screen(&app, 50, 24).contains("Retry interrupted"));
         let _ = app.dispatch(Back);
         assert_eq!(before, screen(&app, 120, 24));
+    }
+
+    #[test]
+    fn temporary_collapse_and_zoom_preserve_selection() {
+        let mut app = App::load(&Demo);
+        let mut c = Controls::default();
+        let _ = app.dispatch(Action::Open);
+        let _ = app.dispatch(Action::Down);
+        let original = app.state.clone();
+        let wide = screen(&app, 110, 24);
+        assert!(wide.contains("CHANGELOG"));
+        assert!(!screen(&app, 44, 18).contains("CHANGELOG"));
+        let _ = c.invoke(&mut app, Command::Zoom);
+        let mut term = Terminal::new(TestBackend::new(110, 24)).unwrap();
+        term.draw(|f| draw(f, &app, &c, &mut Hits::default()))
+            .unwrap();
+        assert!(
+            !term
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|x| x.symbol())
+                .collect::<String>()
+                .contains("CHANGELOG")
+        );
+        let _ = c.invoke(&mut app, Command::Zoom);
+        assert_eq!(app.state, original);
+        assert_eq!(screen(&app, 110, 24), wide);
     }
 
     #[test]
