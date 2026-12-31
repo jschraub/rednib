@@ -24,6 +24,10 @@ fn description_lines(text: &str) -> impl Iterator<Item = Line<'static>> + '_ {
 }
 
 fn row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool) {
+    marked_row(frame, area, y, text, active, "");
+}
+
+fn marked_row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool, marker: &str) {
     if y >= usize::from(area.height) {
         return;
     }
@@ -35,10 +39,16 @@ fn row(frame: &mut Frame, area: Rect, y: usize, text: &str, active: bool) {
     };
     let pointer = if active { "> " } else { "  " };
     frame.buffer_mut().set_style(target, style);
-    let content = Rect {
+    let width = Span::raw(marker).width() as u16;
+    let end = target.right().saturating_sub(1);
+    let mut content = Rect {
         width: target.width.saturating_sub(1),
         ..target
     };
+    if width > 0 && content.width >= width + 3 {
+        content.width -= width + 1;
+        frame.render_widget(marker, Rect::new(end - width, target.y, width, 1));
+    }
     frame.render_widget(Paragraph::new(format!("{pointer}{}", safe(text))), content);
 }
 
@@ -149,7 +159,7 @@ fn inbox(
         .take(list.height.into())
         .enumerate()
     {
-        row(
+        marked_row(
             frame,
             list,
             y,
@@ -159,6 +169,11 @@ fn inbox(
                 format!("#{}  {}", c.id, c.title)
             },
             !controls.overlay() && index == first + y,
+            match (c.pinned, controls.prefs.show_icons()) {
+                (false, _) => "",
+                (true, false) => "Pin",
+                (true, true) => "📌",
+            },
         );
     }
     list
@@ -858,9 +873,9 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     .areas(frame.area());
     let theme = controls.prefs.theme;
     let mono = controls.plain || matches!(theme, Theme::Mono | Theme::Ascii);
-    let logo = match theme {
-        Theme::Ascii => " {v} RedNib ",
-        Theme::Enhanced => " {✒} RedNib \u{e0b0} ",
+    let logo = match (controls.prefs.show_icons(), theme) {
+        (false, _) => " RedNib ",
+        (true, Theme::Enhanced) => " {✒} RedNib \u{e0b0} ",
         _ => " {✒} RedNib ",
     };
     let keys = controls.palette_keys(app);
@@ -1373,6 +1388,30 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect()
+    }
+
+    #[test]
+    fn pins_stay_inside_the_list_beside_wide_titles() {
+        let mut app = App::load(&Demo);
+        app.changes[0].pinned = true;
+        app.changes[0].title = "界".repeat(100);
+        app.changes[1].pinned = true;
+        for (theme, icon, width) in [(Theme::Dark, "📌", 2), (Theme::Ascii, "Pin", 3)] {
+            let mut controls = Controls::default();
+            controls.prefs.theme = theme;
+            let mut term = Terminal::new(TestBackend::new(120, 20)).unwrap();
+            let mut list = Rect::default();
+            term.draw(|f| list = inbox(f, &app, f.area(), &mut Hits::default(), &mut controls))
+                .unwrap();
+            let buf = term.backend().buffer();
+            for y in 0..2 {
+                let x = list.right() - 1 - width;
+                assert_eq!(buf[(x - 1, y)].symbol(), " ");
+                let marker: String = (x..x + width).map(|col| buf[(col, y)].symbol()).collect();
+                assert_eq!(marker.trim_end(), icon);
+                assert_eq!(buf[(list.right() - 1, y)].symbol(), " ");
+            }
+        }
     }
 
     #[test]

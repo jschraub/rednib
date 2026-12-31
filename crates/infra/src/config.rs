@@ -16,6 +16,7 @@ use toml::Value;
 pub struct Appearance {
     pub preset: Option<Theme>,
     pub footer: Option<bool>,
+    pub icons: Option<bool>,
     pub mouse: Option<bool>,
 }
 #[derive(Clone, Default, Deserialize, JsonSchema)]
@@ -260,6 +261,7 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         ),
     ] {
         settings.footer = appearance.footer.or(settings.footer);
+        settings.icons = appearance.icons.or(settings.icons);
         settings.theme = appearance.preset.or(settings.theme);
         settings.mouse = appearance.mouse.or(settings.mouse);
         if review.skills.is_some() {
@@ -276,10 +278,11 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         }
         settings.review.max_retries = review.max_retries.or(settings.review.max_retries);
         explanation.push_str(&format!(
-            "\n{scope}: footer={} mouse={} theme={:?} retries={} skills={} criteria={}",
+            "\n{scope}: footer={} mouse={} theme={:?} icons={} retries={} skills={} criteria={}",
             settings.footer.unwrap_or(true),
             settings.mouse.unwrap_or(true),
             settings.theme.unwrap_or_default(),
+            settings.icons.unwrap_or(true),
             settings.review.max_retries.unwrap_or(0),
             settings.review.skills.as_ref().map_or(0, Vec::len),
             settings.review.criteria.as_ref().map_or(0, Vec::len)

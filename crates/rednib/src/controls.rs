@@ -29,6 +29,7 @@ pub enum Command {
     Refresh,
     Mouse,
     Footer,
+    Icons,
     Zoom,
     Collapse,
     Grow,
@@ -56,6 +57,8 @@ impl Binding {
             }
             Command::Footer if c.prefs.footer => "Hide footer",
             Command::Footer => "Show footer",
+            Command::Icons if c.prefs.show_icons() => "Hide icons",
+            Command::Icons => "Show icons",
             _ => self.label,
         }
     }
@@ -84,7 +87,7 @@ impl Binding {
             Explore(_) | Details => "Review",
             Review(Action::Quit) | Palette | Help | Reload | Inspect | Queue | Mouse => "General",
             Review(_) | LeftPane => "Navigation",
-            Footer | Zoom | Collapse | Grow | Shrink | Theme | Reset => "Layout",
+            Footer | Icons | Zoom | Collapse | Grow | Shrink | Theme | Reset => "Layout",
         }
     }
     pub fn description(&self) -> &'static str {
@@ -117,6 +120,7 @@ impl Binding {
             Refresh => "Check GitHub for updates.",
             Mouse => "Switch between app controls and terminal text selection.",
             Footer => "Show or hide keyboard hints.",
+            Icons => "Switch between icons and text for pins and the header.",
             Zoom => "Expand the focused pane or restore the previous layout.",
             Collapse => "Hide or restore the secondary pane.",
             Grow => "Increase the primary pane width.",
@@ -176,6 +180,9 @@ impl Binding {
         use Action::*;
         let pane = app.state.review.as_ref().map(|v| v.focus);
         match self.command {
+            Command::Icons if controls.prefs.theme == settings::Theme::Ascii => {
+                Some("Switch from the ASCII theme to use icons")
+            }
             Command::Refresh if !controls.connected_inbox => Some("Connect a GitHub account"),
             Command::Task(task) => task.disabled(app, controls),
             Command::Explore(_) if pane.is_none() || app.showing_details() => {
@@ -454,6 +461,12 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
         ),
         (Mouse, "Toggle mouse", "capture selection", "m"),
         (Footer, "Toggle footer", "hide footer show footer", ""),
+        (
+            Icons,
+            "Toggle icons",
+            "show hide icons font glyphs text",
+            "",
+        ),
         (Zoom, "Zoom", "restore pane", "z"),
         (Collapse, "Collapse", "restore files preview", "Ctrl+L"),
         (Grow, "Grow pane", "resize wider", "+"),
@@ -643,6 +656,9 @@ impl Controls {
         }
         if let Some(value) = s.footer {
             self.prefs.footer = value;
+        }
+        if let Some(value) = s.icons {
+            self.prefs.icons = value;
         }
         if let Some(value) = s.theme {
             self.prefs.theme = value;
@@ -894,6 +910,7 @@ impl Controls {
             Command::Refresh => self.submitted = Some("refresh".into()),
             Command::Mouse => self.prefs.mouse = !self.prefs.mouse,
             Command::Footer => self.prefs.footer = !self.prefs.footer,
+            Command::Icons => self.prefs.icons = !self.prefs.icons,
             Command::Zoom => self.zoom = !self.zoom,
             Command::Collapse if app.state.review.is_none() => {
                 return app.dispatch(Action::TogglePreview);
