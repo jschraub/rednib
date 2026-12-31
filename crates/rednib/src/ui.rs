@@ -393,7 +393,7 @@ fn code_line(
     index: usize,
     continuation: u16,
     view: &Review,
-    focused_pane: bool,
+    highlighted: bool,
 ) {
     let line = &file.lines[index];
     let number = |v: Option<usize>| v.map(|n| n.to_string()).unwrap_or_default();
@@ -454,12 +454,7 @@ fn code_line(
         },
         body,
     );
-    let cursor = index == view.line;
-    let in_range = view.origin.is_some_and(|origin| {
-        (origin.min(view.line)..=origin.max(view.line)).contains(&index)
-            && line.number(view.side).is_some()
-    });
-    if focused_pane && (cursor || in_range) {
+    if highlighted {
         frame
             .buffer_mut()
             .set_style(area, Style::new().reversed().bold());
@@ -472,7 +467,7 @@ fn code_line(
                 },
                 Style::new().bg(color).fg(Color::Black),
             );
-            if cursor {
+            if index == view.line {
                 draw_pointer(frame, area)
             }
         }
@@ -765,7 +760,14 @@ fn review(
     let work = c.local.active.as_ref().map(|s| &s.work);
     let active_range = opened
         .zip(work)
-        .map(|(g, w)| g.item(w, g.active()).1.location());
+        .map(|(g, w)| g.item(w, g.active()).1.location())
+        .filter(|loc| loc.first > 0 && loc.side == selected)
+        .map(|loc| loc.first..=loc.last)
+        .or_else(|| {
+            view.origin?;
+            let anchor = view.anchor(change)?;
+            Some(anchor.first..=anchor.last)
+        });
     let reserved = if editing.is_some() && lines.height >= 4 {
         7
     } else if let (Some(g), Some(work)) = (opened, work)
@@ -849,26 +851,16 @@ fn review(
             }
             let rect = Rect::new(body.x, body.y + y as u16, body.width, 1);
             hits.add(rect, Target::Source(i, file.lines[i].side(side)));
-            code_line(
-                frame,
-                rect,
-                file,
-                i,
-                *n,
-                view,
-                (!c.overlay() || inline.is_some()) && view.focus == Pane::Code && side == selected,
-            );
-            if let Some(loc) = active_range
+            let highlighted = (!c.overlay() || inline.is_some())
+                && view.focus == Pane::Code
                 && side == selected
-                && loc.side == selected
-                && file.lines[i]
-                    .number(selected)
-                    .is_some_and(|number| (loc.first..=loc.last).contains(&number))
-            {
-                frame
-                    .buffer_mut()
-                    .set_style(rect, Style::new().underlined());
-            }
+                && (i == view.line
+                    || active_range.as_ref().is_some_and(|range| {
+                        file.lines[i]
+                            .number(selected)
+                            .is_some_and(|number| range.contains(&number))
+                    }));
+            code_line(frame, rect, file, i, *n, view, highlighted);
         }
     }
     focused
@@ -2122,6 +2114,77 @@ mod tests {
         app.changes.clear();
         assert!(screen(&app, 70, 30).contains("No proposed changes"));
     }
+    #[test]
+    fn reopening_saved_ranges_highlights_only_the_active_annotation() {
+        use crossterm::event::KeyCode;
+        use rednib_core::{
+            annotation::{Destination, Item, Location},
+            session::{Session, Work},
+        };
+        let mut app = App::load(&Demo);
+        app.changes[0].files[0] = rednib_core::Diff::parse(
+            "src/editor.rs".into(),
+            "@@ -249,4 +249,7 @@\n outside\n first\n second\n+third\n+fourth\n+last\n next",
+        );
+        let _ = app.dispatch(Action::Open);
+        let view = app.state.review.as_mut().unwrap();
+        view.line = 5;
+        let item = |start, destination| {
+            let mut selected = view.clone();
+            selected.origin = Some(start);
+            Item {
+                original: Location::capture(&app.changes[0], &selected, "").unwrap(),
+                text: "Saved text".into(),
+                destination,
+                placement: None,
+                replacement: None,
+                link: None,
+                copied_from: None,
+            }
+        };
+        let mut c = Controls::default();
+        c.local.active = Some(Session {
+            id: 1,
+            version: 1,
+            source: app.changes[0].clone(),
+            work: Work {
+                items: vec![item(1, Destination::Comment), item(4, Destination::Note)],
+                ..Default::default()
+            },
+        });
+        for split in [true, false] {
+            app.state.review.as_mut().unwrap().split = split;
+            let _ = c.invoke(&mut app, Command::Review(Action::Open));
+            assert!(c.local.groups.is_some());
+            let mut term = Terminal::new(TestBackend::new(140, 24)).unwrap();
+            for (key, start) in [
+                (None, 4),
+                (Some(KeyCode::Right), 7),
+                (Some(KeyCode::Esc), 8),
+            ] {
+                if let Some(key) = key {
+                    c.group_key(key);
+                }
+                term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                    .unwrap();
+                let buf = term.backend().buffer();
+                for y in 3..=8 {
+                    let cell = &buf[(139, y)];
+                    assert_eq!(
+                        cell.bg == Color::Rgb(66, 66, 66),
+                        y >= start,
+                        "row {y}, split={split}, start={start}"
+                    );
+                    assert!(!cell.modifier.contains(Modifier::UNDERLINED));
+                    if split {
+                        assert_ne!(buf[(81, y)].bg, Color::Rgb(66, 66, 66));
+                    }
+                }
+                assert_eq!(buf[(if split { 83 } else { 25 }, 8)].symbol(), "▶");
+            }
+        }
+    }
+
     #[test]
     fn shift_selection_highlights_whole_lines_in_one_pane() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
