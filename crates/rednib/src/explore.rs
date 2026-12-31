@@ -321,7 +321,7 @@ impl Explorer {
                 .collect::<Vec<_>>();
             if parts.is_empty() {
                 return Ok(format!(
-                    "{} patch bytes / :offline save [changed before after history threads --confirm] / source size unknown",
+                    "{} patch bytes / choose Save offline snapshot in Commands / source size unknown",
                     diff.files
                         .iter()
                         .filter_map(|p| p.patch.as_ref())
@@ -409,7 +409,7 @@ impl Explorer {
         }
         if action.starts_with("fold") || action == "reveal all" {
             v.fold(c.files.get(v.open).ok_or("Select a file first")?, action)?;
-            return Ok("Z Fold or reveal / :reveal all".into());
+            return Ok("Z Fold or reveal / Reveal all folds".into());
         }
         if matches!(
             action,

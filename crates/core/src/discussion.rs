@@ -81,8 +81,7 @@ impl Discussion {
                     && item.placement.is_none()
                 {
                     replies.entry(id).or_default().push_str(&format!(
-                        "\nUnpublished reply / :edit {} / :discard-item {}\n{}\n",
-                        i + 1,
+                        "\nUnpublished reply / item {}\n{}\n",
                         i + 1,
                         item.text
                     ));
@@ -131,7 +130,7 @@ impl Discussion {
             out += text;
         }
         if !self.pending.is_empty() {
-            out += "\nPending on GitHub / submission blocked / :import N copies locally only\n";
+            out += "\nPending on GitHub / submission blocked / Import pending draft copies locally only\n";
             for (i, m) in self.pending.iter().enumerate() {
                 out += &m.text(&format!("Pending {}", i + 1))
             }

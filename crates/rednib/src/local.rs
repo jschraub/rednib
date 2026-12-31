@@ -148,14 +148,18 @@ impl Controls {
             self.explorer.origin(s.source.clone(), s.work.view.clone())
         }
         if !s.work.unfinished.is_empty() {
-            self.notice = format!("{} unfinished / :draft 1", s.work.unfinished.len())
+            self.notice = format!(
+                "{} unfinished / Resume unfinished text",
+                s.work.unfinished.len()
+            )
         }
         self.workspace = format!("Local review {id}");
         if s.work.records.iter().any(|r| r.needs_check()) {
-            self.notice = "Verification required / reopen from connected inbox / :receipts".into()
+            self.notice =
+                "Verification required / reopen from connected inbox / Publication receipts".into()
         }
         if !db.writable(id) {
-            self.notice = "Read-only / :takeover to edit".into()
+            self.notice = "Read-only / Take over local review to edit".into()
         }
         self.local = Local {
             active: Some(s),
@@ -223,7 +227,7 @@ impl Controls {
                         .pending
                         .as_ref()
                         .map(|(row, _)| row.clone())
-                        .ok_or("Check :revisions first")?,
+                        .ok_or("Check new revisions first")?,
                     None,
                 )
             } else {
@@ -265,7 +269,7 @@ impl Controls {
                 .explorer
                 .pending
                 .as_ref()
-                .ok_or("Check :revisions first")?;
+                .ok_or("Check new revisions first")?;
             let mut next = s.reconcile(pending, name == "impact" || scope == "--retarget")?;
             let uncertain = next
                 .work
@@ -313,7 +317,7 @@ impl Controls {
                 return Err("Finish or cancel the unfinished edit before moving this item".into());
             }
             if s.work.published(i + 1) {
-                return Err("Published item / inspect :receipts".into());
+                return Err("Published item / open Publication receipts".into());
             }
             let item = next.work.items.get_mut(i).ok_or("Unknown item")?;
             item.placement = Some(match name {
@@ -375,7 +379,7 @@ impl Controls {
                 "start" | "edit" | "copy" | "convert" | "draft" | "save"
             )
         {
-            return Err("Read-only / :takeover to edit".into());
+            return Err("Read-only / Take over local review to edit".into());
         }
         if name == "suggest" {
             self.local_action(c, v, "start")?;
@@ -489,7 +493,7 @@ impl Controls {
                     .and_then(|s| s.work.unfinished.iter().position(|(id, _)| *id == Some(i)))
             {
                 if name == "convert" {
-                    return Err(format!("Finish :draft {} before converting", slot + 1));
+                    return Err(format!("Finish draft {} before converting", slot + 1));
                 }
                 return self.local_action(c, v, &format!("draft {}", slot + 1));
             }
@@ -598,7 +602,7 @@ impl Controls {
             .unwrap()
             .writable(self.local.active.as_ref().unwrap().id)
         {
-            return Err("Read-only / :takeover to edit".into());
+            return Err("Read-only / Take over local review to edit".into());
         }
         Ok(format!(
             "Local review {} / saved",

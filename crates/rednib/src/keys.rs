@@ -13,9 +13,9 @@ pub struct Keymap {
 impl Keymap {
     pub fn resolve(settings: &Keyboard) -> Result<Self, String> {
         Ok(Self {
-            inbox: resolve(settings, &settings.inbox)?,
-            files: resolve(settings, &settings.files)?,
-            code: resolve(settings, &settings.code)?,
+            inbox: resolve(settings, &settings.inbox, true)?,
+            files: resolve(settings, &settings.files, false)?,
+            code: resolve(settings, &settings.code, false)?,
             vim: settings.preset == Preset::Vim,
         })
     }
@@ -29,8 +29,8 @@ impl Keymap {
     }
 }
 
-fn resolve(settings: &Keyboard, local: &Overrides) -> Result<Vec<Binding>, String> {
-    let mut entries = bindings();
+fn resolve(settings: &Keyboard, local: &Overrides, inbox: bool) -> Result<Vec<Binding>, String> {
+    let mut entries = bindings(inbox);
     if settings.preset == Preset::Vim {
         for b in &mut entries {
             let alternate = match b.command {
