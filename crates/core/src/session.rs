@@ -32,7 +32,7 @@ pub enum Edited {
     Cancelled,
 }
 impl Work {
-    fn draft_id(&self, i: usize) -> i64 {
+    pub fn draft_id(&self, i: usize) -> i64 {
         self.draft_ids.get(i).copied().unwrap_or(-(i as i64) - 1)
     }
     pub fn apply_edit(
@@ -50,9 +50,18 @@ impl Work {
             self.draft_ids
                 .iter()
                 .position(|id| *id == base.draft_id(i))
-                .filter(|&j| self.unfinished.get(j) == base.unfinished.get(i))
+                // Saving a sibling edit detaches this draft from its old item.
+                // Its stable ID and unchanged contents still identify our text.
+                .filter(|&j| {
+                    self.unfinished
+                        .get(j)
+                        .zip(base.unfinished.get(i))
+                        .is_some_and(|((target, text), (old, original))| {
+                            text == original && (target == old || target.is_none())
+                        })
+                })
         });
-        let conflict = slot.is_some() && current.is_none()
+        let conflict = slot.is_some() && current.is_none_or(|i| self.unfinished[i].0 != index)
             || index
                 .is_some_and(|i| self.items.get(i) != base.items.get(i) || self.published(i + 1));
         let draft_id = if let Some(i) = current {
@@ -132,8 +141,27 @@ fn concurrent_legacy_drafts_survive_slot_shifts_and_conflicts() {
         w.apply_edit(&base, None, Some(1), Edit::Save(&item), 4),
         Ok(Edited::Conflict(1))
     );
-    assert_eq!(w.unfinished, vec![(None, changed), (None, item)]);
+    assert_eq!(
+        w.unfinished,
+        vec![(None, changed.clone()), (None, item.clone())]
+    );
     assert!(w.items.is_empty());
+
+    let editing = Work {
+        items: vec![item.clone()],
+        unfinished: vec![(Some(0), item.clone())],
+        ..Default::default()
+    };
+    let mut latest = editing.clone();
+    latest
+        .apply_edit(&editing, Some(0), None, Edit::Save(&changed), 5)
+        .unwrap();
+    assert_eq!(
+        latest.apply_edit(&editing, Some(0), Some(0), Edit::Save(&item), 6),
+        Ok(Edited::Conflict(0))
+    );
+    assert_eq!(latest.unfinished, vec![(None, item)]);
+    assert_eq!(latest.items, vec![changed]);
 }
 use std::collections::{BTreeMap, BTreeSet};
 type Marks = BTreeMap<String, BTreeSet<usize>>;

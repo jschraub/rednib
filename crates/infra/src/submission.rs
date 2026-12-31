@@ -81,7 +81,12 @@ impl Journal {
             work.selection.acknowledged = false;
         }
         let saved = self.checkpoint(s, work);
-        self.release_submission(s.id).map_err(|e| e.to_string())?;
+        let complete = saved.is_ok()
+            && result.is_ok()
+            && plan.intent == Intent::Review
+            && s.work.confirmed_review().is_some();
+        self.release_submission(s, complete)
+            .map_err(|e| e.to_string())?;
         saved.map_err(|e| e.to_string())?;
         result
     }

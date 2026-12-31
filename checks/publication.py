@@ -136,7 +136,7 @@ class Host(BaseHTTPRequestHandler):
 
 
 def workflow(test):
-    for mode in ("opening", "cached", "retarget", "stale", "switched", "success", "lost", "crash", "pending", "push", *replies, *corrections):
+    for mode in ("opening", "cached", "retarget", "stale", "switched", "parallel", "success", "lost", "crash", "pending", "push", *replies, *corrections):
         scenario(test, mode)
 
 
@@ -228,6 +228,21 @@ def scenario(test, mode):
             else:
                 command(fd, b"comment-only")
             assert not host.writes
+            if mode == "parallel":
+                with session(args, home, port=host.server_port) as (other, peer, frame):
+                    if b"TestReview" not in frame:
+                        receive(other,b"TestReview")
+                    if b"example.rs" not in step(other,b"\r"):
+                        receive(other,b"example.rs")
+                    output=step(other,b"n")+paste(other,b"local change since preview")+step(other,b"\x13")
+                    if b"saved" not in output:
+                        receive(other,b"saved")
+                    os.write(fd,b"\x1b[19~")
+                    receive(fd,b"expired")
+                    assert not host.writes and host.identities==2
+                    peer.terminate()
+                process.terminate()
+                return
             os.write(fd, b"\x1b[19~\x1b[19~")
             if mode == "switched":
                 receive(fd, b" changed")

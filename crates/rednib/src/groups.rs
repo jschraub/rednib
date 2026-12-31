@@ -10,6 +10,29 @@ pub struct Groups {
     pub scroll: u16,
 }
 impl Groups {
+    pub fn refresh(&self, old: &Work, new: &Work, c: &Change, v: &Review) -> Option<Self> {
+        let mut next = Self::collect(new, c, v, self.all)?;
+        for group in 0..3 {
+            let Some(&(draft, index)) = self.rows[group].get(self.positions[group]) else {
+                continue;
+            };
+            if let Some(pos) = next.rows[group].iter().position(|&(other, i)| {
+                draft == other
+                    && if draft {
+                        old.draft_id(index) == new.draft_id(i)
+                    } else {
+                        index == i
+                    }
+            }) {
+                next.positions[group] = pos;
+                if group == self.group {
+                    next.group = group;
+                    next.scroll = self.scroll;
+                }
+            }
+        }
+        Some(next)
+    }
     pub fn index(destination: Destination) -> usize {
         match destination {
             Destination::Comment => 0,

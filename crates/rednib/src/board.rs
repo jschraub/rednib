@@ -606,6 +606,10 @@ impl Controls {
             return Err("Review changed / inspect the refreshed preview".into());
         }
         plan.confirm(&session, &data)?;
+        if self.local.db.as_ref().and_then(|db| db.revision(id).ok()) != Some(version) {
+            self.board.fresh = false;
+            return Err("Review changed / preview expired / Esc then reopen Submit review".into());
+        }
         let mut db = self.local.db.take().ok_or("No review writer")?;
         let stop = Arc::<AtomicBool>::default();
         let flag = stop.clone();
@@ -633,19 +637,12 @@ impl Controls {
             return false;
         };
         match job.rx.try_recv() {
-            Ok((mut db, mut s, mut result)) => {
+            Ok((db, s, result)) => {
                 if result.is_ok()
                     && self.board.intent == Intent::Review
                     && let Some(done) = s.work.confirmed_review()
                 {
-                    if db.finish(&mut s, false).is_ok() {
-                        self.board.completed = Some(done)
-                    } else {
-                        result = Err(
-                            "Published / local completion failed / open Publication receipts"
-                                .into(),
-                        )
-                    }
+                    self.board.completed = Some(done)
                 }
 
                 self.local.db = Some(db);

@@ -637,6 +637,12 @@ def shared_review(binary, home):
             receive(a, FRAME)
         step(a, b"\r")
         assert any("from second terminal" in header(headers[a], target=i) for i in range(5, 11))
+        command(b,b"edit 1")
+        step(b,b"\x01")
+        paste(b,b"updated while reading")
+        step(b,b"\x13")
+        while not any("updated while reading" in header(headers[a],target=i) for i in range(5,11)):
+            receive(a,FRAME)
         step(a, b"\x1b")
         step(a, b"n")
         assert any("Private note" in header(headers[a], target=i) for i in range(5, 11))

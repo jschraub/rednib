@@ -10,6 +10,8 @@ use std::{
     time::Duration,
 };
 pub struct Journal {
+    suspended: bool,
+    submitter: String,
     shared: bool,
     dir: std::path::PathBuf,
     db: Connection,
@@ -30,6 +32,25 @@ impl Journal {
         self.db
             .query_row("SELECT version FROM reviews WHERE id=?", [id], |r| r.get(0))
             .map_err(Error::other)
+    }
+    pub fn observe(&mut self, id: i64) -> io::Result<(i64, Option<&'static str>)> {
+        let (version,state,generation,submitting):(i64,String,i64,bool)=self.db.query_row(
+            "SELECT version,state,generation,submitting FROM reviews JOIN writers USING(id) WHERE id=?",
+            [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(Error::other)?;
+        let status = match state.as_str() {
+            "completed" => Some("Review completed / read-only"),
+            "discarded" => Some("Review discarded / read-only"),
+            _ if submitting => Some("Submission in progress / read-only"),
+            _ if self.lease.is_some_and(|lease| lease != (id, generation)) => {
+                Some("Ownership transferred / read-only")
+            }
+            _ => None,
+        };
+        self.suspended = submitting;
+        if status.is_some() && !submitting {
+            self.lease = None
+        }
+        Ok((version, status))
     }
     pub fn latest_open(&self) -> io::Result<Option<i64>> {
         self.db
@@ -114,6 +135,8 @@ impl Journal {
         .map_err(Error::other)?;
         tx.commit().map_err(Error::other)?;
         Ok(Self {
+            suspended: false,
+            submitter: crate::repository::nonce(),
             shared: false,
             db,
             _usage: usage,
@@ -150,29 +173,42 @@ impl Journal {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(Error::other)?;
         crate::backup::compatible(&tx)?;
-        if tx.execute("UPDATE writers SET submitting=1 WHERE id=? AND owner=? AND generation=? AND expires>unixepoch() AND submitting=0",params![s.id,self.owner,g]).map_err(Error::other)?!=1 ||tx.execute("UPDATE reviews SET work=?,version=version+1 WHERE id=? AND version=? AND reviewer=? AND state='open'",params![encode(&next)?,s.id,s.version,format!("github:{uid}")]).map_err(Error::other)?!=1{return Err(Error::other("Account or review changed"))}
+        if tx.execute("UPDATE writers SET submitting=1,owner=? WHERE id=? AND owner=? AND generation=? AND expires>unixepoch() AND submitting=0",params![self.submitter,s.id,self.owner,g]).map_err(Error::other)?!=1 ||tx.execute("UPDATE reviews SET work=?,version=version+1 WHERE id=? AND version=? AND reviewer=? AND state='open'",params![encode(&next)?,s.id,s.version,format!("github:{uid}")]).map_err(Error::other)?!=1{return Err(Error::other("Account or review changed"))}
         tx.commit().map_err(Error::other)?;
         s.work = next;
         s.version += 1;
         Ok(lock)
     }
     pub(crate) fn checkpoint(&mut self, s: &mut Session, next: Work) -> io::Result<()> {
-        if self.db.execute("UPDATE reviews SET work=?,version=version+1,updated=unixepoch() WHERE id=? AND version=? AND EXISTS(SELECT 1 FROM writers WHERE id=reviews.id AND submitting=1 AND owner=?)",params![encode(&next)?,s.id,s.version,self.owner]).map_err(Error::other)?!=1{return Err(Error::other("Receipt save failed / verify before retry"))}
+        if self.db.execute("UPDATE reviews SET work=?,version=version+1,updated=unixepoch() WHERE id=? AND version=? AND EXISTS(SELECT 1 FROM writers WHERE id=reviews.id AND submitting=1 AND owner=?)",params![encode(&next)?,s.id,s.version,self.submitter]).map_err(Error::other)?!=1{return Err(Error::other("Receipt save failed / verify before retry"))}
         s.work = next;
         s.version += 1;
         Ok(())
     }
-    pub(crate) fn release_submission(&mut self, id: i64) -> io::Result<()> {
-        self.db
-            .execute(
-                "UPDATE writers SET submitting=0,expires=unixepoch()+12 WHERE id=? AND owner=?",
-                params![id, self.owner],
-            )
+    pub(crate) fn release_submission(&mut self, s: &mut Session, complete: bool) -> io::Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(Error::other)?;
+        if tx.execute("UPDATE writers SET submitting=0,owner=?,expires=CASE WHEN ? THEN 0 ELSE unixepoch()+12 END WHERE id=? AND owner=? AND submitting=1",
+                params![self.owner,complete,s.id,self.submitter]).map_err(Error::other)?!=1 {
+            return Err(Error::other("Submission ownership changed"))
+        }
+        if complete && tx.execute("UPDATE reviews SET state='completed',version=version+1,updated=unixepoch() WHERE id=? AND version=? AND state='open'",params![s.id,s.version]).map_err(Error::other)?!=1 {
+            return Err(Error::other("Published / local completion failed / inspect receipts"))
+        }
+        tx.commit().map_err(Error::other)?;
+        if complete {
+            self.lease = None;
+            s.version += 1
+        }
         Ok(())
     }
     pub fn writable(&self, id: i64) -> bool {
-        self.lease.is_some_and(|(i, _)| id == i)
+        !self.suspended && self.lease.is_some_and(|(i, _)| id == i)
+    }
+    pub fn detach(&mut self) {
+        self.lease = None;
     }
     pub fn claim(&mut self, id: i64, takeover: bool) -> io::Result<Session> {
         crate::backup::compatible(&self.db)?;
@@ -208,14 +244,19 @@ impl Journal {
         WHERE submitting=0 AND (owner=?2 OR expires<=unixepoch() OR ?3) RETURNING generation",params![id,self.owner,takeover],|r|r.get(0)).optional().map_err(Error::other)?;
         tx.commit().map_err(Error::other)?;
         self.lease = generation.map(|g| (id, g));
+        self.suspended = false;
         self.load(id)
     }
     pub fn renew(&mut self) -> io::Result<()> {
+        if self.suspended {
+            return Ok(());
+        }
         let Some((id, g)) = self.lease else {
             return Ok(());
         };
         crate::backup::compatible(&self.db)?;
         if self.db.execute("UPDATE writers SET expires=unixepoch()+12 WHERE id=? AND owner=? AND generation=? AND submitting=0 AND expires>unixepoch()",params![id,self.owner,g]).map_err(Error::other)?==0{
+            if self.observe(id)?.1.is_some() && self.suspended{return Ok(())}
             self.lease=None;return Err(Error::other("Ownership transferred / read-only"))
         }
         Ok(())
@@ -331,7 +372,7 @@ impl Journal {
             .filter(|(id, _)| *id == s.id)
             .ok_or(Error::other("Read-only / use :takeover"))?;
         let source = source.map(encode).transpose()?;
-        let n=self.db.execute("UPDATE reviews SET source=coalesce(?,source),work=?,state=?,version=version+1,updated=unixepoch() WHERE id=? AND version=? AND EXISTS(SELECT 1 FROM writers WHERE id=reviews.id AND generation=? AND owner=? AND submitting=0 AND expires>unixepoch())",params![source,encode(work)?,if work.paused{"paused"}else{"open"},s.id,s.version,generation,self.owner]).map_err(Error::other)?;
+        let n=self.db.execute("UPDATE reviews SET source=coalesce(?,source),work=?,state=?,version=version+1,updated=unixepoch() WHERE id=? AND version=? AND state IN ('open','paused') AND EXISTS(SELECT 1 FROM writers WHERE id=reviews.id AND generation=? AND owner=? AND submitting=0 AND expires>unixepoch())",params![source,encode(work)?,if work.paused{"paused"}else{"open"},s.id,s.version,generation,self.owner]).map_err(Error::other)?;
         if n != 1 {
             return Err(Error::other("Review changed in another terminal"));
         }
@@ -363,6 +404,44 @@ mod tests {
             )],
             ..Default::default()
         }
+    }
+    #[test]
+    fn shared_editors_fence_submission_reconciliation_and_completion() {
+        let home = tempfile::tempdir().unwrap();
+        let mut a = Journal::shared(home.path()).unwrap();
+        let mut b = Journal::shared(home.path()).unwrap();
+        let mut s = a.start("github:7", &fixture(), &Review::default()).unwrap();
+        let mut other = b.claim(s.id, false).unwrap();
+        let work = s.work.clone();
+        b.save(&mut other).unwrap();
+        assert!(a.reserve(&mut s, 7, work.clone()).is_err());
+        assert!(a.replace_comparison(&mut s).is_err());
+        assert!(a.finish(&mut s, true).is_err());
+        s = a.load(s.id).unwrap();
+        {
+            let _guard = a.reserve(&mut s, 7, work.clone()).unwrap();
+            other = b.load(s.id).unwrap();
+            assert!(b.reserve(&mut other, 7, work.clone()).is_err());
+            assert!(b.checkpoint(&mut other, work.clone()).is_err());
+            assert!(b.release_submission(&mut other, false).is_err());
+            assert!(b.finish(&mut other, false).is_err());
+            assert!(b.replace_comparison(&mut other).is_err());
+            assert!(b.update(&mut other, |_, _, _| Ok(())).is_err());
+            assert!(b.observe(s.id).unwrap().1.is_some());
+            assert!(!b.writable(s.id));
+            a.release_submission(&mut s, false).unwrap();
+        }
+        assert!(b.observe(s.id).unwrap().1.is_none());
+        assert!(b.writable(s.id));
+        s.source.target = "stable".into();
+        a.replace_comparison(&mut s).unwrap();
+        assert!(b.update(&mut other, |_, _, _| Ok(())).is_err());
+        other = b.load(s.id).unwrap();
+        a.finish(&mut s, false).unwrap();
+        assert!(b.finish(&mut other, true).is_err());
+        assert!(b.update(&mut other, |_, _, _| Ok(())).is_err());
+        assert!(b.observe(s.id).unwrap().1.unwrap().contains("completed"));
+        assert!(!b.writable(s.id));
     }
     #[test]
     fn expired_writer_cannot_renew_after_suspension() {
@@ -475,5 +554,5 @@ fn submission_is_exclusive_and_exact() {
     b.claim(s.id, true).unwrap();
     assert!(!b.writable(s.id));
     assert!(a.save(&mut s).is_err());
-    a.release_submission(s.id).unwrap();
+    a.release_submission(&mut s, false).unwrap();
 }
