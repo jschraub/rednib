@@ -65,7 +65,9 @@ impl Controls {
     fn retry_record(&mut self, arg: &str) -> Result<String, String> {
         let (n, warning) = arg.split_once(' ').unwrap_or((arg, ""));
         if warning != "--risk-duplicate" || !self.board.fresh {
-            return Err("Refresh :threads first. Duplicate risk / :retry N --risk-duplicate".into());
+            return Err(
+                "Refresh :threads first. Duplicate risk / :retry N --risk-duplicate".into(),
+            );
         }
         let i = n
             .parse::<usize>()
