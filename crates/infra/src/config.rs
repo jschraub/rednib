@@ -41,6 +41,9 @@ pub struct Override {
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Workspace {
+    pub organizations: Vec<String>,
+    pub exclude: Vec<String>,
+    pub account_requests: bool,
     pub id: Option<String>,
     pub credentials: BTreeMap<String, Credential>,
     pub github: Option<String>,
@@ -248,6 +251,9 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
     })
 }
 fn validate(w: &Workspace) -> Result<(), String> {
+    if w.organizations.iter().any(|org| !name(org)) || w.exclude.iter().any(|r| !repository(r)) {
+        return Err("Invalid organization or excluded repository".into());
+    }
     if w.id.as_deref().is_some_and(|s| !name(s))
         || w.credentials.iter().any(|(login, source)| {
             !name(login)

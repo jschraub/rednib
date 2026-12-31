@@ -1,7 +1,7 @@
 use crate::Controls;
 use rednib_app::App;
 use rednib_core::{Change, State, inbox::Pull};
-use rednib_infra::github::{Failure, Github, Repo, name, repository};
+use rednib_infra::github::{Discovery, Failure, Github, Repo, name, repository};
 use rednib_infra::{cache::Cache, settings};
 use std::{
     io,
@@ -18,10 +18,11 @@ pub fn now() -> i64 {
 }
 enum Page {
     Repositories(Vec<Repo>),
-    Pulls(u64, Vec<Pull>),
+    Pulls(u64, Discovery),
 }
 #[derive(Clone)]
 struct Source {
+    config: rednib_infra::config::Workspace,
     credential: rednib_infra::config::Credential,
     workspace: String,
     uid: Option<u64>,
@@ -35,7 +36,18 @@ impl Source {
             return Err(Failure::Mismatch);
         }
         match &self.repo {
-            Some(repo) => api.pulls(repo).map(|p| Page::Pulls(api.account.id, p)),
+            Some(repo) if repo == "monitored" => {
+                Ok(Page::Pulls(api.account.id, api.discover(&self.config)))
+            }
+            Some(repo) => api.pulls(repo).map(|pulls| {
+                Page::Pulls(
+                    api.account.id,
+                    Discovery {
+                        pulls,
+                        ..Default::default()
+                    },
+                )
+            }),
             None => api.repositories().map(Page::Repositories),
         }
     }
@@ -58,7 +70,6 @@ impl Live {
             && let Some(login) = &resolved.workspace.github
         {
             args = vec!["--github".into(), login.clone()];
-            args.extend(resolved.workspace.repositories.first().cloned());
         }
         if args.is_empty() || args == ["--demo"] || cfg!(test) {
             return Ok(None);
@@ -87,7 +98,16 @@ impl Live {
             .join(id);
         let cache = Cache::open(&dir, &args[1])?;
         let identity = cache.identity().map_err(io::Error::other)?;
+        let config = c
+            .resolved
+            .as_ref()
+            .map(|s| s.workspace.clone())
+            .unwrap_or_default();
+        let monitored = !config.repositories.is_empty()
+            || !config.organizations.is_empty()
+            || config.account_requests;
         let source = Source {
+            config,
             credential: c
                 .resolved
                 .as_ref()
@@ -97,7 +117,11 @@ impl Live {
             workspace,
             uid: identity.as_ref().map(|v| v.0),
             login: args[1].clone(),
-            repo: args.get(2).cloned().or_else(|| identity.and_then(|v| v.1)),
+            repo: args
+                .get(2)
+                .cloned()
+                .or_else(|| monitored.then(|| "monitored".to_string()))
+                .or_else(|| identity.and_then(|v| v.1).filter(|r| repository(r))),
         };
         let snapshot = source
             .repo
@@ -191,13 +215,30 @@ impl Live {
                     })
                     .collect()
             }
-            Ok(Page::Pulls(uid, pulls)) => {
+            Ok(Page::Pulls(
+                uid,
+                Discovery {
+                    mut pulls,
+                    failures,
+                },
+            )) => {
                 let t = now();
-                if self.cache.commit(uid, label, &pulls, t).is_err() {
+                if let Some((scope, error)) = failures.first() {
+                    c.workspace = format!("Incomplete {scope}: {} [r] Retry", error.advice());
+                    let fresh: std::collections::HashSet<_> = pulls.iter().map(|p| p.id).collect();
+                    pulls.extend(
+                        self.pulls
+                            .iter()
+                            .filter(|p| !fresh.contains(&p.id))
+                            .cloned(),
+                    );
+                } else if self.cache.commit(uid, label, &pulls, t).is_err() {
                     c.workspace = "Save failed. Previous cache retained. [r] Retry".into();
                     return true;
                 }
-                self.updated = Some(t);
+                if failures.is_empty() {
+                    self.updated = Some(t);
+                }
                 self.source.uid = Some(uid);
                 self.pulls = pulls;
                 app.changes = self.pulls.iter().map(|p| p.row(now())).collect();

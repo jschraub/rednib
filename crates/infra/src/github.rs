@@ -187,6 +187,97 @@ impl Github {
     pub fn repositories(&self) -> Result<Vec<Repo>, Failure> {
         self.pages("/user/repos?sort=full_name")
     }
+    fn requested(&self) -> Result<Vec<String>, Failure> {
+        #[derive(Deserialize)]
+        struct Search {
+            items: Vec<Item>,
+            total_count: usize,
+            incomplete_results: bool,
+        }
+        #[derive(Deserialize)]
+        struct Item {
+            repository_url: String,
+        }
+        let mut repos = vec![];
+        for page in 1..=10 {
+            let search: Search = self
+                .transport
+                .get(&format!(
+                    "/search/issues?q=is:pr+is:open+review-requested:{}&per_page=100&page={page}",
+                    self.account.login
+                ))?
+                .json()
+                .map_err(|_| Failure::Invalid)?;
+            if search.incomplete_results {
+                return Err(Failure::Invalid);
+            }
+            for item in search.items {
+                repos.push(
+                    item.repository_url
+                        .strip_prefix("https://api.github.com/repos/")
+                        .filter(|r| repository(r))
+                        .ok_or(Failure::Invalid)?
+                        .to_owned(),
+                );
+            }
+            if repos.len() >= search.total_count {
+                return Ok(repos);
+            }
+        }
+        Err(Failure::Invalid)
+    }
+    pub fn discover(&self, w: &crate::config::Workspace) -> Discovery {
+        use std::collections::BTreeMap;
+        let mut sources = BTreeMap::new();
+        let mut result = Discovery::default();
+        for repo in &w.repositories {
+            sources.insert(repo.to_lowercase(), false);
+        }
+        for org in &w.organizations {
+            match self.pages::<Repo>(&format!("/orgs/{org}/repos")) {
+                Ok(repos) => {
+                    for r in repos {
+                        sources.insert(r.full_name.to_lowercase(), false);
+                    }
+                }
+                Err(e) => result.failures.push((org.clone(), e)),
+            }
+        }
+        if w.account_requests {
+            match self.requested() {
+                Ok(repos) => {
+                    for r in repos {
+                        sources.entry(r.to_lowercase()).or_insert(true);
+                    }
+                }
+                Err(e) => result.failures.push(("requests".into(), e)),
+            }
+        }
+        let mut unique = BTreeMap::new();
+        for (repo, outside) in sources {
+            if w.exclude.iter().any(|r| r.eq_ignore_ascii_case(&repo)) {
+                continue;
+            }
+            match self.pulls(&repo) {
+                Ok(rows) => {
+                    for mut p in rows {
+                        if !p.repo.eq_ignore_ascii_case(&repo) {
+                            result.failures.push((repo.clone(), Failure::Mismatch));
+                            break;
+                        }
+                        if outside && !p.direct {
+                            continue;
+                        }
+                        p.outside = outside;
+                        unique.insert(p.id, p);
+                    }
+                }
+                Err(e) => result.failures.push((repo, e)),
+            }
+        }
+        result.pulls = unique.into_values().collect();
+        result
+    }
     pub fn pulls(&self, repo: &str) -> Result<Vec<Pull>, Failure> {
         if !repository(repo) {
             return Err(Failure::Invalid);
@@ -199,6 +290,11 @@ impl Github {
 }
 
 use rednib_core::inbox::Pull;
+#[derive(Default)]
+pub struct Discovery {
+    pub pulls: Vec<Pull>,
+    pub failures: Vec<(String, Failure)>,
+}
 pub fn repository(value: &str) -> bool {
     value
         .split_once('/')
@@ -247,6 +343,7 @@ impl Remote {
         let repo = self.base.repo.ok_or(Failure::Invalid)?;
         let me = |u: &Person| u.login.eq_ignore_ascii_case(login);
         Ok(Pull {
+            outside: false,
             id: self.id,
             number: self.number,
             repo: repo.full_name,
@@ -303,6 +400,17 @@ mod tests {
         Github::verify(login, gh, &url)
     }
     const WHO: &str = r#"{"id":7,"login":"sam"}"#;
+    #[test]
+    fn combines_sources_and_keeps_failures_separate() {
+        let api=fake("sam",vec![WHO,r#"[{"id":1,"full_name":"org/a"},{"id":2,"full_name":"org/skip"},{"id":3,"full_name":"org/b"}]"#,"[]","invalid"]).unwrap();
+        let result = api.discover(&crate::config::Workspace {
+            repositories: vec!["Org/A".into()],
+            organizations: vec!["org".into()],
+            exclude: vec!["org/skip".into()],
+            ..Default::default()
+        });
+        assert_eq!(result.failures, vec![("org/b".into(), Failure::Invalid)]);
+    }
     #[test]
     fn reads_repository_metadata_and_rejects_invalid_paths() {
         let api = fake(
