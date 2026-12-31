@@ -167,12 +167,14 @@ def mouse(binary, home):
         for key in b"hide footer":
             step(fd, bytes([key]))
         step(fd, b"\r")
+        palette_action(fd, b"hide diff signs")
         os.write(fd, b"q")
     with session([binary], home) as (_, process, start):
         assert b"Quit" not in start and b"48;2;66;66;66" in start
         assert "│".encode() in start
         state = (home / ".local/state/rednib/interface.toml").read_text()
         assert "inbox = 50" in state
+        assert "diff_signs = false" in state
         process.terminate()
 
 

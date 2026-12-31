@@ -30,6 +30,7 @@ pub enum Command {
     Mouse,
     Footer,
     Icons,
+    DiffSigns,
     Zoom,
     Collapse,
     Grow,
@@ -59,6 +60,8 @@ impl Binding {
             Command::Footer => "Show footer",
             Command::Icons if c.prefs.show_icons() => "Hide icons",
             Command::Icons => "Show icons",
+            Command::DiffSigns if c.prefs.diff_signs => "Hide diff signs",
+            Command::DiffSigns => "Show diff signs",
             _ => self.label,
         }
     }
@@ -69,7 +72,7 @@ impl Binding {
             Modal(_) => "Editing",
             TogglePin | Refresh | Review(Action::TogglePreview) => "Inbox",
             Find | FindChange | FindRepo | Next | Previous => "Search",
-            Fold | Split => "Diff",
+            Fold | Split | DiffSigns => "Diff",
             Explore("threads") => "Discussions",
             Explore("submit" | "mark all and submit") => "Submission",
             Explore(
@@ -121,6 +124,7 @@ impl Binding {
             Mouse => "Switch between app controls and terminal text selection.",
             Footer => "Show or hide keyboard hints.",
             Icons => "Switch between icons and text for pins and the header.",
+            DiffSigns => "Toggle +/- beside line numbers. Monochrome always shows signs.",
             Zoom => "Expand the focused pane or restore the previous layout.",
             Collapse => "Hide or restore the secondary pane.",
             Grow => "Increase the primary pane width.",
@@ -465,6 +469,12 @@ pub fn bindings(inbox: bool) -> Vec<Binding> {
             Icons,
             "Toggle icons",
             "show hide icons font glyphs text",
+            "",
+        ),
+        (
+            DiffSigns,
+            "Toggle diff signs",
+            "show hide diff signs gutter +/- plus minus markers color",
             "",
         ),
         (Zoom, "Zoom", "restore pane", "z"),
@@ -919,6 +929,7 @@ impl Controls {
             Command::Mouse => self.prefs.mouse = !self.prefs.mouse,
             Command::Footer => self.prefs.footer = !self.prefs.footer,
             Command::Icons => self.prefs.icons = !self.prefs.icons,
+            Command::DiffSigns => self.prefs.diff_signs = !self.prefs.diff_signs,
             Command::Zoom => self.zoom = !self.zoom,
             Command::Collapse if app.state.review.is_none() => {
                 return app.dispatch(Action::TogglePreview);
