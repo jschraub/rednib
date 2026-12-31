@@ -86,6 +86,8 @@ impl Session {
         }
         let mut updated = self.clone();
         let w = &mut updated.work;
+        w.selection.acknowledged = false;
+        w.selection.fallback.clear();
         w.history.push((self.source.clone(), w.progress.clone()));
         w.context = None;
         w.view = Review {

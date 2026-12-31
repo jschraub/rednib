@@ -1052,8 +1052,27 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         let inner = block.inner(body);
         frame.render_widget(block, body);
         let text = controls.board_text();
-        let paragraph =
-            Paragraph::new(description_lines(&text).collect::<Vec<_>>()).wrap(Wrap { trim: false });
+        let mut fenced = false;
+        let paragraph = Paragraph::new(
+            description_lines(&text)
+                .map(|line| {
+                    let raw = line.to_string();
+                    if raw.starts_with("```") {
+                        fenced = !fenced;
+                        line.dim()
+                    } else if fenced {
+                        line.cyan()
+                    } else if raw.starts_with('#') || raw.starts_with("Thread ") {
+                        line.bold()
+                    } else if raw.starts_with('>') {
+                        line.italic()
+                    } else {
+                        line
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
+        .wrap(Wrap { trim: false });
         controls.board.scroll = controls.board.scroll.min(
             paragraph
                 .line_count(inner.width)
