@@ -45,6 +45,7 @@ pub struct Override {
 #[serde(default, deny_unknown_fields)]
 pub struct Workspace {
     pub draft_editor: Vec<String>,
+    pub restrict_export: bool,
     pub fetch: crate::strategy::Fetch,
     pub alerts: rednib_core::alerts::Alerts,
     pub sync: Schedule,

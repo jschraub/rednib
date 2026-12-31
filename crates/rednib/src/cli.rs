@@ -44,13 +44,55 @@ impl Options {
         })
     }
     pub fn offline(&self) -> io::Result<bool> {
-        if self.args == ["sessions"] || self.args.first().is_some_and(|a| a == "recover") {
+        if self.args == ["sessions"]
+            || self
+                .args
+                .first()
+                .is_some_and(|a| matches!(a.as_str(), "recover" | "export"))
+        {
             let resolved = config::resolve(&self.file, self.workspace.as_deref(), None)
                 .map_err(io::Error::other)?;
             let root = settings::location("XDG_STATE_HOME", ".local/state")
                 .ok_or(io::Error::other("Missing state directory"))?;
             let id = rednib_infra::workspaces::storage(&root, &self.file, &resolved)?;
             let mut db = crate::local::journal(&id)?;
+            if self.args[0] == "export" {
+                use rednib_infra::export;
+                let session = db.load(self.args.get(1).and_then(|v| v.parse().ok()).ok_or(
+                    io::Error::other("Use export ID [--format FORMAT] [--output PATH]"),
+                )?)?;
+                let has = |name| self.args.iter().any(|v| v == name);
+                let value = |name| {
+                    self.args
+                        .windows(2)
+                        .find(|v| v[0] == name)
+                        .map(|v| v[1].as_str())
+                };
+                let scope = export::Selection {
+                    notes: has("--notes"),
+                    instructions: has("--instructions"),
+                    excerpts: has("--excerpts"),
+                };
+                if scope.notes || scope.instructions || scope.excerpts {
+                    if resolved.workspace.restrict_export {
+                        return Err(io::Error::other("Workspace restricts sensitive exports"));
+                    }
+                    eprintln!("Includes sensitive local material");
+                }
+                let text =
+                    export::render(&session, value("--format").unwrap_or("markdown"), &scope)?;
+                if let Some(path) = value("--output") {
+                    export::write(std::path::Path::new(path), &text)?
+                } else {
+                    println!(
+                        "{}",
+                        text.chars()
+                            .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+                            .collect::<String>()
+                    )
+                }
+                return Ok(true);
+            }
             if self.args[0] == "recover" {
                 let n = self
                     .args
