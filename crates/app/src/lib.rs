@@ -20,7 +20,7 @@ impl App {
     }
 
     pub fn dispatch(&mut self, action: Action) -> ControlFlow<()> {
-        let (state, command) = self.state.update(action);
+        let (state, command) = self.state.update(&self.changes, action);
         self.state = state;
         match command {
             Some(Command::Exit) => ControlFlow::Break(()),

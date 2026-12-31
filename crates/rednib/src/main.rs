@@ -4,7 +4,8 @@ use crossterm::{
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use ratatui::{Frame, Terminal, backend::CrosstermBackend, widgets::Paragraph};
+mod ui;
+use ratatui::{Terminal, backend::CrosstermBackend};
 use rednib_app::App;
 use rednib_core::Action;
 use rednib_infra::Demo;
@@ -30,14 +31,6 @@ impl Drop for Screen {
     }
 }
 
-fn draw(frame: &mut Frame, app: &App) {
-    let mut lines = vec!["RedNib   Synthetic workspace   /   Inbox     [q] Quit".into()];
-    for change in &app.changes {
-        lines.push(format!("#{}  {}", change.id, change.title).into());
-    }
-    frame.render_widget(Paragraph::new(lines), frame.area());
-}
-
 fn main() -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("RedNib needs an interactive terminal"));
@@ -52,7 +45,7 @@ fn main() -> io::Result<()> {
     execute!(io::stdout(), EnterAlternateScreen)?;
     let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     loop {
-        term.draw(|frame| draw(frame, &app))?;
+        term.draw(|frame| ui::draw(frame, &app))?;
         while !event::poll(Duration::from_millis(50))? {
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
@@ -65,6 +58,9 @@ fn main() -> io::Result<()> {
             && key.kind != KeyEventKind::Release
         {
             let action = match key.code {
+                KeyCode::Up => Action::Up,
+                KeyCode::Down => Action::Down,
+                KeyCode::Char('p') => Action::TogglePreview,
                 KeyCode::Char('q') => Action::Quit,
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Action::Quit,
                 KeyCode::Esc => Action::Back,
