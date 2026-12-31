@@ -202,6 +202,12 @@ def cached_inbox(binary, home):
             step(fd, bytes([ch]))
         os.write(fd, b"\r")
         receive(fd, b"Fix2")
+        os.write(fd, b"\x1b")
+        receive(fd, b"Choose repository")
+        os.write(fd, b"\r")
+        receive(fd, b"Fix2")
+        os.write(fd, b"b")
+        receive(fd, b"Choose repository")
         os.write(fd, b"q")
 
 

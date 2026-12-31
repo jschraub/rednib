@@ -223,6 +223,8 @@ fn run(
                     if controls.dialog.is_none()
                         && let Some(l) = &mut live
                         && key.code == event::KeyCode::Esc
+                        && app.state.review.is_none()
+                        && !controls.repository_inbox
                     {
                         l.cancel(&mut controls);
                     }

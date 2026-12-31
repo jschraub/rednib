@@ -8,7 +8,7 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
-Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. On an unconfigured launch you can also type `:connect LOGIN` and press Enter. No Git checkout of the reviewed repository is needed.
+Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` or `b` to return from pull request details to the inbox, then again to choose another repository. On an unconfigured launch you can also type `:connect LOGIN` and press Enter. No Git checkout of the reviewed repository is needed.
 
 ### Inbox reference
 

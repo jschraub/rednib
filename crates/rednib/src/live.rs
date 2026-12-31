@@ -218,11 +218,13 @@ impl Source {
     }
 }
 pub struct Live {
+    repositories: Vec<Repo>,
     next: i64,
     heartbeat: i64,
     version: i64,
     observe: std::time::Instant,
     retry: i64,
+    limited_until: i64,
     follow_on_open: bool,
     decisions: Decisions,
     opened: Option<u64>,
@@ -378,12 +380,15 @@ impl Live {
         let pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
         app.changes = source.rows(&pulls, &decisions);
         app.state = State::initial(&app.changes);
+        c.repository_inbox = target.is_none() && source.repo.as_deref().is_some_and(repository);
         let mut live = Self {
+            repositories: vec![],
             next: 0,
             heartbeat: 0,
             version: -1,
             observe: std::time::Instant::now(),
             retry: 0,
+            limited_until: 0,
             follow_on_open,
             decisions,
             opened: None,
@@ -421,8 +426,9 @@ impl Live {
             self.heartbeat = 0;
             return;
         }
-        if now() < self.retry {
-            c.notice = format!("Backoff: retry in {}s", self.retry - now());
+        let retry = self.retry.max(self.limited_until);
+        if now() < retry {
+            c.notice = format!("Backoff: retry in {}s", retry - now());
             return;
         }
         if self.pending.is_some() {
@@ -437,8 +443,10 @@ impl Live {
             .filter_map(|d| d.location.clone())
             .collect();
         c.workspace = format!(
-            "{} / loading @{} [Esc] Cancel",
-            source.workspace, source.login
+            "{} / loading @{} [Esc] {}",
+            source.workspace,
+            source.login,
+            if c.repository_inbox { "Back" } else { "Cancel" }
         );
         if let Some(t) = self.updated {
             c.workspace = format!(
@@ -476,7 +484,7 @@ impl Live {
                     if (request
                         || time >= self.next
                         || self.updated.is_some_and(|t| time - t >= interval))
-                        && time >= self.retry
+                        && time >= self.retry.max(self.limited_until)
                         && self.pending.is_none()
                     {
                         self.next = time + interval;
@@ -542,12 +550,62 @@ impl Live {
             app.state.selected = app.changes.first().map(|c| c.id);
         }
     }
+    fn leave_scope(&mut self) {
+        self.source
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.pending = None;
+        self.cache.release();
+        self.source.marks.clear();
+        self.version = -1;
+        self.next = 0;
+        self.retry = 0;
+        self.heartbeat = 0;
+    }
+
+    fn show_repositories(&mut self, app: &mut App, c: &mut Controls) {
+        let Some(repo) = self.source.repo.take() else {
+            return;
+        };
+        self.leave_scope();
+        let repo_id = self.pulls.first().map_or(0, |p| p.repo_id);
+        self.pulls.clear();
+        self.updated = None;
+        c.repository_inbox = false;
+        c.repository = None;
+        app.changes = self
+            .repositories
+            .iter()
+            .cloned()
+            .map(repository_row)
+            .collect();
+        if app.changes.is_empty() {
+            // A restored inbox can be opened before the first repository listing.
+            app.changes.push(repository_row(Repo {
+                id: repo_id,
+                full_name: repo.clone(),
+            }));
+        }
+        app.state.selected = app.changes.iter().find(|r| r.project == repo).map(|r| r.id);
+        if self.repositories.is_empty() {
+            self.refresh(c);
+        }
+        c.workspace = format!(
+            "{} / @{} / Choose repository",
+            self.source.workspace, self.source.login
+        );
+    }
+
     pub fn action(&mut self, action: &str, app: &mut App, c: &mut Controls) {
         if app.state.review.is_some() || self.source.repo.is_none() {
             c.notice = "Return to the inbox first".into();
             return;
         }
         c.notice.clear();
+        if action == "repositories" && c.repository_inbox {
+            self.show_repositories(app, c);
+            return;
+        }
         if let Some(section) = match action {
             "mine" => Some(Section::Mine),
             "history" => Some(Section::History),
@@ -637,11 +695,29 @@ impl Live {
             && app.state.review.is_some()
             && let Some(i) = app.state.index(&app.changes)
         {
-            self.source.repo = Some(app.changes[i].project.clone());
-            self.heartbeat = 0;
-            app.state = Default::default();
-            app.changes.clear();
-            self.pending = None;
+            let repo = app.changes[i].project.clone();
+            let snapshot = match self.cache.load(&repo) {
+                Ok(snapshot) => snapshot,
+                Err(_) => {
+                    app.state.review = None;
+                    c.notice = "Cannot load repository cache".into();
+                    return;
+                }
+            };
+            self.leave_scope();
+            c.notice.clear();
+            self.updated = snapshot.as_ref().map(|s| s.updated);
+            self.pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
+            c.repository_inbox = true;
+            c.repository = Some(repo.clone());
+            c.workspace = format!(
+                "{} / @{} / {repo}",
+                self.source.workspace, self.source.login
+            );
+            self.source.repo = Some(repo);
+            app.state.review = None;
+            app.state.selected = None;
+            self.render(app);
             self.schedule(app, c);
         }
     }
@@ -709,16 +785,17 @@ impl Live {
         match result {
             Ok(Page::Repositories(uid, repos)) => {
                 self.source.uid = Some(uid);
-                app.changes = repos
-                    .into_iter()
-                    .map(|r| Change {
-                        id: r.id,
-                        project: r.full_name.clone(),
-                        title: r.full_name,
-                        status: "Enter to browse pull requests".into(),
-                        ..Default::default()
-                    })
-                    .collect()
+                let selected = app
+                    .state
+                    .index(&app.changes)
+                    .map(|i| &app.changes[i].project);
+                app.state.selected = repos
+                    .iter()
+                    .find(|r| Some(&r.full_name) == selected)
+                    .map(|r| r.id);
+                app.changes = repos.iter().cloned().map(repository_row).collect();
+                self.repositories = repos;
+                c.notice.clear();
             }
             Ok(Page::Pulls(
                 uid,
@@ -741,11 +818,10 @@ impl Live {
                     return true;
                 }
                 if let Some((scope, error)) = failures.first() {
-                    self.retry = t + if failures.iter().any(|(_, e)| *e == Failure::Limited) {
-                        3600
-                    } else {
-                        60
-                    };
+                    self.retry = t + 60;
+                    if failures.iter().any(|(_, e)| *e == Failure::Limited) {
+                        self.limited_until = t + 3600;
+                    }
                     c.workspace = format!("Incomplete {scope}: {} [r] Retry", error.advice());
                     let fresh: std::collections::HashSet<_> = pulls.iter().map(|p| p.id).collect();
                     pulls.extend(
@@ -773,8 +849,15 @@ impl Live {
                 self.render(app);
             }
             Err(e) => {
-                if self.source.repo.is_some() && self.source.target.is_none() {
-                    self.retry = now() + if e == Failure::Limited { 3600 } else { 60 };
+                if e == Failure::Limited {
+                    self.limited_until = now() + 3600;
+                }
+                if self.source.repo.is_none() {
+                    c.notice = format!("Cannot list repositories: {} [r] Retry", e.advice());
+                    return true;
+                }
+                if self.source.target.is_none() {
+                    self.retry = now() + 60;
                 }
                 c.workspace = format!(
                     "{}: {} [r] Retry",
@@ -792,5 +875,15 @@ impl Live {
             app.state.selected = State::initial(&app.changes).selected;
         }
         true
+    }
+}
+
+fn repository_row(repo: Repo) -> Change {
+    Change {
+        id: repo.id,
+        project: repo.full_name.clone(),
+        title: repo.full_name,
+        status: "Enter to browse pull requests".into(),
+        ..Default::default()
     }
 }

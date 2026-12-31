@@ -101,7 +101,12 @@ fn inbox(frame: &mut Frame, app: &App, area: Rect, hits: &mut Hits, c: &Controls
         let block = rule(border, c.prefs.theme).padding(Padding::horizontal(1));
         let c = &app.changes[index];
         let mut lines = vec![
-            Line::from(format!("{}  #{}", safe(&c.project), c.id)).bold(),
+            Line::from(if c.id == 0 {
+                safe(&c.project)
+            } else {
+                format!("{}  #{}", safe(&c.project), c.id)
+            })
+            .bold(),
             Line::from(safe(&c.status)).italic(),
             Line::default(),
         ];
@@ -287,7 +292,7 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
                 b.label
             },
             b.keys.join(", "),
-            b.disabled(app).unwrap_or("")
+            b.disabled(app, controls).unwrap_or("")
         );
         row(frame, rows, i - first, &text, i == dialog.selected);
     }
@@ -375,7 +380,15 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) 
     } else {
         (
             inbox(frame, app, body, hits, controls),
-            [Review(Open), Review(TogglePreview), Review(Quit)],
+            [
+                Review(Open),
+                Review(TogglePreview),
+                Review(if controls.repository_inbox {
+                    Back
+                } else {
+                    Quit
+                }),
+            ],
         )
     };
     if controls.dialog.is_some() {

@@ -189,15 +189,18 @@ impl Cache {
         )?;
         tx.commit()
     }
-}
-impl Drop for Cache {
-    fn drop(&mut self) {
-        if let Some((scope, g)) = &self.lease {
+    pub fn release(&mut self) {
+        if let Some((scope, g)) = self.lease.take() {
             let _ = self.db.execute(
                 "UPDATE sync SET expires=0 WHERE login=? AND scope=? AND generation=?",
                 params![self.login, scope, g],
             );
         }
+    }
+}
+impl Drop for Cache {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 #[cfg(test)]
@@ -225,6 +228,12 @@ mod tests {
         assert!(a.commit(1, "org/r", &[], 20).is_err());
         b.commit(1, "org/r", &[], 20).unwrap();
         assert_eq!(a.load("org/r").unwrap().unwrap().updated, 20);
+        a.release();
+        assert!(b.owns());
+        assert_eq!(a.coordinate("org/r", 21).unwrap(), None);
+        b.release();
+        assert!(!b.owns());
+        assert_eq!(a.coordinate("org/r", 21).unwrap(), Some(true));
     }
     #[test]
     fn restart_and_rollback() {

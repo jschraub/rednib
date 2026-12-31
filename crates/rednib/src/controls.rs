@@ -31,7 +31,7 @@ pub struct Binding {
 }
 
 impl Binding {
-    pub fn disabled(&self, app: &App) -> Option<&'static str> {
+    pub fn disabled(&self, app: &App, controls: &Controls) -> Option<&'static str> {
         use Action::*;
         let pane = app.state.review.as_ref().map(|v| v.focus);
         match self.command {
@@ -40,7 +40,10 @@ impl Binding {
             }
             Command::Review(Open) if pane == Some(Pane::Code) => Some("Select a file in Files"),
             Command::Review(TogglePreview) if pane.is_some() => Some("Available in Inbox"),
-            Command::Review(Back | Left | Right) if pane.is_none() => Some("Open a change first"),
+            Command::Review(Back) if pane.is_none() && !controls.repository_inbox => {
+                Some("Already at the top level")
+            }
+            Command::Review(Left | Right) if pane.is_none() => Some("Open a change first"),
             Command::Review(Left) if pane == Some(Pane::Files) => Some("Already in Files"),
             Command::Review(Right) if pane == Some(Pane::Code) => Some("Already in code"),
             _ => None,
@@ -61,7 +64,7 @@ pub fn bindings() -> Vec<Binding> {
             "show hide inbox",
             "p",
         ),
-        (Review(Back), "Back", "return inbox", "b Esc"),
+        (Review(Back), "Back", "return inbox repositories", "b Esc"),
         (Review(Up), "Move up", "previous", "Up"),
         (Review(Down), "Move down", "next", "Down"),
         (Palette, "Commands", "palette search", "Ctrl+P"),
@@ -138,6 +141,7 @@ fn fuzzy(query: &str, text: &str) -> bool {
 }
 
 pub struct Controls {
+    pub repository_inbox: bool,
     pub storage: Option<String>,
     pub prompt: Option<String>,
     pub submitted: Option<String>,
@@ -160,6 +164,7 @@ pub struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
+            repository_inbox: false,
             map: Keymap::resolve(&settings::Keyboard::default()).unwrap(),
             workspace: "Synthetic workspace".into(),
             storage: None,
@@ -239,7 +244,7 @@ impl Controls {
         matches.sort_by_key(|b| {
             (
                 !b.label.eq_ignore_ascii_case(&dialog.query),
-                b.disabled(app).is_some(),
+                b.disabled(app, self).is_some(),
                 !b.label
                     .to_lowercase()
                     .starts_with(&dialog.query.to_lowercase()),
@@ -249,7 +254,7 @@ impl Controls {
     }
 
     pub fn invoke(&mut self, app: &mut App, command: Command) -> ControlFlow<()> {
-        if self.binding(app, command).disabled(app).is_some() {
+        if self.binding(app, command).disabled(app, self).is_some() {
             return ControlFlow::Continue(());
         }
         self.dialog = None;
@@ -295,6 +300,9 @@ impl Controls {
             }
             Command::Reload => self.reload(),
             Command::Inspect => self.inspect = true,
+            Command::Review(Action::Back) if app.state.review.is_none() => {
+                self.submitted = Some("repositories".into());
+            }
             Command::Review(action) => return app.dispatch(action),
             Command::Palette | Command::Help => {
                 self.dialog = Some(Dialog {
