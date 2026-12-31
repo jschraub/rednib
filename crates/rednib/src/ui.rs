@@ -1,3 +1,4 @@
+use crate::controls::{Command, Controls};
 use ratatui::{
     Frame,
     layout::{Constraint::*, Layout, Rect},
@@ -6,7 +7,7 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph, Wrap},
 };
 use rednib_app::App;
-use rednib_core::{Pane, Review};
+use rednib_core::{Action, Pane, Review};
 
 fn safe(text: &str) -> String {
     text.chars()
@@ -145,12 +146,53 @@ fn review(frame: &mut Frame, app: &App, area: Rect, view: &Review) {
     }
 }
 
-pub fn draw(frame: &mut Frame, app: &App) {
+fn palette(frame: &mut Frame, app: &App, controls: &Controls) {
+    use ratatui::widgets::Clear;
+    let Some(dialog) = &controls.dialog else {
+        return;
+    };
+    let area = frame.area().centered(Max(72), Max(17));
+    let block = Block::bordered().title(if dialog.help {
+        " Help · action or key "
+    } else {
+        " Commands "
+    });
+    let inner = block.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    let [query, rows, hints] = Layout::vertical([Length(1), Fill(1), Length(1)]).areas(inner);
+    frame.render_widget(format!(" / {}", safe(&dialog.query)), query);
+    let first = page(dialog.selected, rows.height);
+    let results = controls.results(app);
+    if results.is_empty() {
+        frame.render_widget(" No matching commands", rows);
+    }
+    for (i, b) in results
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(rows.height.into())
+    {
+        let text = format!(
+            "{:<18} {:<18} {}",
+            b.label,
+            b.keys.join(", "),
+            b.disabled(app).unwrap_or("")
+        );
+        row(frame, rows, i - first, &text, i == dialog.selected);
+    }
+    frame.render_widget(" [Up/Down] Select  [Enter] Run  [Esc] Cancel", hints);
+}
+
+pub fn draw(frame: &mut Frame, app: &App, controls: &Controls) {
+    use Action::*;
+    use Command::*;
     let [header, body, footer] =
         Layout::vertical([Length(2), Fill(1), Length(2)]).areas(frame.area());
     frame.render_widget(
         Line::from(vec![
             Span::raw(" RedNib ").bold(),
+            format!(" [{}] Commands", controls.binding(Palette).keys.join(", ")).into(),
             format!(
                 "  Synthetic workspace  /  {}",
                 if app.state.review.is_some() {
@@ -165,12 +207,26 @@ pub fn draw(frame: &mut Frame, app: &App) {
     );
     let hints = if let Some(view) = &app.state.review {
         review(frame, app, body, view);
-        "\n [e] Files   [Enter] Open   [b] Back"
+        match view.focus {
+            Pane::Files => [Review(Open), Review(Right), Review(Back)],
+            Pane::Code => [Review(Left), Review(Back), Help],
+        }
     } else {
         inbox(frame, app, body);
-        "\n [Enter] Open   [p] Preview   [q] Quit"
+        [Review(Open), Review(TogglePreview), Review(Quit)]
     };
-    frame.render_widget(Paragraph::new(hints), footer);
+    if controls.dialog.is_some() {
+        palette(frame, app, controls);
+    } else {
+        let mut text = String::from("\n");
+        for command in hints {
+            let b = controls.binding(command);
+            if let Some(key) = b.keys.first() {
+                text.push_str(&format!(" [{key}] {}  ", b.label));
+            }
+        }
+        frame.render_widget(Paragraph::new(text), footer);
+    }
 }
 
 #[cfg(test)]
@@ -182,7 +238,9 @@ mod tests {
 
     fn screen(app: &App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|f| draw(f, app)).unwrap();
+        terminal
+            .draw(|f| draw(f, app, &Controls::default()))
+            .unwrap();
         terminal
             .backend()
             .buffer()
