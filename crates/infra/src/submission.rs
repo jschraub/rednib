@@ -74,7 +74,7 @@ impl Journal {
                     }
                 }
             }
-        } else {
+        } else if plan.intent == Intent::Review {
             work.selection.verdict = None;
             work.selection.summary.clear();
             work.selection.acknowledged = false;

@@ -193,6 +193,10 @@ impl Verdict {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Operation {
+    Resolution {
+        thread: String,
+        resolve: bool,
+    },
     Review {
         verdict: Option<Verdict>,
         summary: String,
@@ -233,22 +237,71 @@ impl Action {
                     )
                 }
             }
+            Operation::Resolution { thread, resolve } => {
+                out += &format!(
+                    "{} thread {thread}\n",
+                    if *resolve { "Resolve" } else { "Reopen" }
+                )
+            }
             Operation::Reply { thread, body } => out += &format!("Reply / {thread}\n{body}\n"),
         }
         out
     }
 }
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub enum Intent {
+    #[default]
+    Review,
+    One {
+        item: usize,
+        resolve: bool,
+    },
+    Resolution {
+        thread: String,
+        resolve: bool,
+    },
+}
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
+    pub intent: Intent,
     pub actions: Vec<Action>,
     pub problems: Vec<String>,
     pub excluded: Vec<usize>,
 }
 impl Preview {
     pub fn build(s: &Session, d: &Discussion) -> Self {
-        let mut plan = Self::default();
+        Self::prepare(s, d, &Intent::Review)
+    }
+    pub fn prepare(s: &Session, d: &Discussion, intent: &Intent) -> Self {
+        let mut plan = Self {
+            intent: intent.clone(),
+            ..Default::default()
+        };
+        let mut selection = s.work.selection.clone();
+        let mut resolution = None;
+        match intent {
+            Intent::Review => (),
+            Intent::One { item, resolve } => {
+                selection.summary.clear();
+                selection.verdict = Some(Verdict::Comment);
+                selection
+                    .excluded
+                    .extend((1..=s.work.items.len()).filter(|i| i != item));
+                if *resolve {
+                    if let Some(Link::Reply(id)) = item
+                        .checked_sub(1)
+                        .and_then(|i| s.work.items.get(i))
+                        .and_then(|i| i.link.as_ref())
+                    {
+                        resolution = Some((id, true))
+                    } else {
+                        plan.problems.push("Select a reply to resolve".into())
+                    }
+                }
+            }
+            Intent::Resolution { thread, resolve } => resolution = Some((thread, *resolve)),
+        }
         let w = &s.work;
-        let selection = &w.selection;
         if w.records.iter().any(|r| {
             matches!(
                 r.outcome,
@@ -285,6 +338,9 @@ impl Preview {
         let mut comments = vec![];
         let mut items = vec![];
         for (i, item) in w.items.iter().enumerate() {
+            if matches!(intent, Intent::Resolution { .. }) {
+                break;
+            }
             let n = i + 1;
             if w.records
                 .iter()
@@ -337,36 +393,78 @@ impl Preview {
             }
             items.push(n);
         }
-        match selection.verdict {
-            None => plan
-                .problems
-                .push("Choose :approve, :comment-only or :changes".into()),
-            Some(Verdict::Approve | Verdict::Changes)
-                if d.author.eq_ignore_ascii_case(&d.login) =>
-            {
+        if matches!(intent, Intent::Resolution { .. }) {
+            plan.actions.clear()
+        } else if let Intent::One { item, .. } = intent {
+            if !items.is_empty() {
+                plan.actions.push(Action {
+                    items,
+                    op: Operation::Review {
+                        verdict: Some(Verdict::Comment),
+                        summary: summary.join("\n\n"),
+                        comments,
+                    },
+                })
+            }
+            if plan.actions.len() != 1 || plan.actions[0].items != [*item] {
                 plan.problems
-                    .push("Own change / choose :comment-only".into())
+                    .push("Select one eligible unpublished public item".into())
             }
-            Some(Verdict::Approve) if !selection.blocking.is_empty() && !selection.acknowledged => {
-                plan.problems
-                    .push("Blocking concerns / :acknowledge to approve".into())
+        } else {
+            match selection.verdict {
+                None => plan
+                    .problems
+                    .push("Choose :approve, :comment-only or :changes".into()),
+                Some(Verdict::Approve | Verdict::Changes)
+                    if d.author.eq_ignore_ascii_case(&d.login) =>
+                {
+                    plan.problems
+                        .push("Own change / choose :comment-only".into())
+                }
+                Some(Verdict::Approve)
+                    if !selection.blocking.is_empty() && !selection.acknowledged =>
+                {
+                    plan.problems
+                        .push("Blocking concerns / :acknowledge to approve".into())
+                }
+                Some(Verdict::Changes) if summary.is_empty() => {
+                    plan.problems.push("Request changes needs :summary".into())
+                }
+                Some(Verdict::Comment) if summary.is_empty() && comments.is_empty() => plan
+                    .problems
+                    .push("Add a summary or inline comment, or post one reply".into()),
+                _ => (),
             }
-            Some(Verdict::Changes) if summary.is_empty() => {
-                plan.problems.push("Request changes needs :summary".into())
-            }
-            Some(Verdict::Comment) if summary.is_empty() && comments.is_empty() => plan
-                .problems
-                .push("Add a summary or inline comment, or post one reply".into()),
-            _ => (),
+            plan.actions.push(Action {
+                items,
+                op: Operation::Review {
+                    verdict: selection.verdict.clone(),
+                    summary: summary.join("\n\n"),
+                    comments,
+                },
+            });
         }
-        plan.actions.push(Action {
-            items,
-            op: Operation::Review {
-                verdict: selection.verdict.clone(),
-                summary: summary.join("\n\n"),
-                comments,
-            },
-        });
+        if let Some((id, resolve)) = resolution {
+            if !d.threads.iter().any(|t| {
+                t.id == *id
+                    && t.is_resolved != resolve
+                    && if resolve {
+                        t.viewer_can_resolve
+                    } else {
+                        t.viewer_can_unresolve
+                    }
+            }) {
+                plan.problems
+                    .push("Thread changed or resolution unavailable".into())
+            }
+            plan.actions.push(Action {
+                items: vec![],
+                op: Operation::Resolution {
+                    thread: id.clone(),
+                    resolve,
+                },
+            });
+        }
         for a in &plan.actions {
             if !a.op.matches(d, &d.head).is_empty() {
                 plan.problems
@@ -441,7 +539,10 @@ impl Verdict {
 }
 impl Preview {
     pub fn confirm(&self, s: &Session, d: &Discussion) -> Result<Vec<Record>, &'static str> {
-        if !self.problems.is_empty() || self.actions.is_empty() || Self::build(s, d) != *self {
+        if !self.problems.is_empty()
+            || self.actions.is_empty()
+            || Self::prepare(s, d, &self.intent) != *self
+        {
             return Err("Selection changed or blocked / inspect preview");
         }
         Ok(self
@@ -471,6 +572,7 @@ impl Operation {
         head: &str,
     ) -> Vec<&'a crate::discussion::Message> {
         match self {
+            Self::Resolution { .. } => vec![],
             Self::Reply { thread, body } => d
                 .threads
                 .iter()
@@ -536,6 +638,14 @@ impl Record {
     pub fn candidates(&self, d: &Discussion) -> Vec<String> {
         if self.reviewer != d.reviewer || self.node != d.node {
             return vec![];
+        }
+        if let Operation::Resolution { thread, resolve } = &self.action.op {
+            return d
+                .threads
+                .iter()
+                .filter(|t| t.id == *thread && t.is_resolved == *resolve)
+                .map(|t| t.id.clone())
+                .collect();
         }
         self.action
             .op
