@@ -134,6 +134,9 @@ impl Session {
             .iter_mut()
             .chain(w.unfinished.iter_mut().map(|p| &mut p.1))
         {
+            if item.link.is_some() {
+                continue;
+            }
             if item.replacement.is_some() {
                 item.replacement = Some(false)
             }

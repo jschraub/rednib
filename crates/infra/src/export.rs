@@ -145,6 +145,7 @@ fn no_private_material_by_default() {
         },
         placement: None,
         replacement: None,
+        link: None,
         copied_from: None,
     };
     s.work.items.push(item.clone());

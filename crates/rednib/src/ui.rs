@@ -1473,6 +1473,7 @@ mod tests {
             destination: Destination::Comment,
             placement: None,
             replacement: None,
+            link: None,
             copied_from: None,
         };
         for (theme, plain, background) in [

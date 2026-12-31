@@ -14,13 +14,37 @@ impl Controls {
     pub fn board_action(
         &mut self,
         c: &mut Change,
-        _v: &mut Review,
+        v: &mut Review,
         action: &str,
     ) -> Option<Result<String, String>> {
+        if let Some(n) = action.strip_prefix("reply ") {
+            return Some(self.reply(c, v, n));
+        }
         match action {
             "threads" | "unresolved" => Some(self.threads(c, action == "unresolved")),
             _ => None,
         }
+    }
+    fn reply(&mut self, c: &mut Change, v: &mut Review, n: &str) -> Result<String, String> {
+        let i = n
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .ok_or("Use :reply N")?;
+        let d = self.board.data.as_ref().ok_or("Read :threads first")?;
+        let item = d.threads.get(i).ok_or("Unknown thread")?.reply(&d.head)?;
+        self.local_action(c, v, "start")?;
+        let s = self.local.active.as_mut().unwrap();
+        let mut next = s.work.clone();
+        next.discussion = self.board.data.clone();
+        self.local
+            .db
+            .as_mut()
+            .unwrap()
+            .save_work(s, next)
+            .map_err(|e| e.to_string())?;
+        self.local.editor = Some(crate::editor::Editor::new(item, None));
+        Ok(format!("Reply to thread {} / Add to review only", i + 1))
     }
     fn threads(&mut self, c: &Change, unresolved: bool) -> Result<String, String> {
         if c.comparison.is_none() {
@@ -91,7 +115,18 @@ impl Controls {
     pub fn board_text(&self) -> String {
         self.board.data.as_ref().map_or_else(
             || "No cached discussions".into(),
-            |d| d.text(self.board.unresolved),
+            |d|{
+ let mut text=d.text(self.board.unresolved);
+ if let Some(s)=&self.local.active{
+ for (i,item) in s.work.items.iter().enumerate(){
+ if let Some(rednib_core::discussion::Link::Reply(id))=&item.link && item.destination==rednib_core::annotation::Destination::Comment && item.placement.is_none(){
+ let label=d.threads.iter().position(|t|t.id==*id).map_or("unavailable".into(),|i|(i+1).to_string());
+ text+=&format!("\nUnpublished reply to thread {label} / :edit {} / :discard-item {}\n{}\n",i+1,i+1,item.text);
+ }
+ }
+ }
+ text+"\n:reply N adds a local reply"
+ },
         )
     }
     pub fn board_key(&mut self, key: KeyCode) {

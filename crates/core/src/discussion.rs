@@ -146,3 +146,48 @@ fn outdated_threads_keep_their_distinct_origins() {
     assert!(d.text(true).contains("Outdated"));
     assert!(!d.text(true).contains("reply b"));
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Link {
+    Reply(String),
+}
+impl Thread {
+    pub fn reply(&self, head: &str) -> Result<crate::annotation::Item, &'static str> {
+        use crate::{annotation::*, source::Side};
+        if !self.viewer_can_reply || self.is_resolved || self.is_outdated {
+            return Err("Thread resolved, outdated or unavailable / refresh discussions");
+        }
+        Ok(Item {
+            link: Some(Link::Reply(self.id.clone())),
+            text: String::new(),
+            destination: Destination::Comment,
+            original: Location {
+                path: self.path.clone(),
+                first: self.start_line.or(self.line).unwrap_or_default(),
+                last: self.line.unwrap_or_default(),
+                revision: Some(head.into()),
+                side: if self.diff_side == "LEFT" {
+                    Side::Before
+                } else {
+                    Side::After
+                },
+                source: String::new(),
+            },
+            placement: None,
+            replacement: None,
+            copied_from: None,
+        })
+    }
+}
+#[test]
+fn reply_uses_thread_identity_across_reordering() {
+    let mut t = Thread {
+        id: "thread-a".into(),
+        viewer_can_reply: true,
+        ..Default::default()
+    };
+    let draft = t.reply("rev").unwrap();
+    t.id = "thread-b".into();
+    assert_ne!(draft.link, t.reply("rev").unwrap().link);
+    t.is_resolved = true;
+    assert!(t.reply("rev").is_err());
+}
