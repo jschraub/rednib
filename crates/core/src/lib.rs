@@ -3,6 +3,7 @@ pub mod comparison;
 pub mod context;
 pub mod criteria;
 pub mod fold;
+pub mod managed;
 pub mod presentation;
 pub mod reconcile;
 pub mod session;

@@ -771,7 +771,7 @@ def review_setup(binary, home):
     settings = "[profiles.backend]\ndepth='thorough'\nfocus=['security']\n[review]\nprofile='backend'\n"
     file = config(home, settings)
     spy = home / "opencode"
-    spy.write_text("#!/bin/sh\n: > invoked\n")
+    spy.write_text('#!/bin/sh\n: > "$HOME/invoked"\n')
     spy.chmod(0o700)
     def screen():
         return "\n".join(header(headers[fd], target=y) for y in range(1, 37))
@@ -814,6 +814,20 @@ def review_setup(binary, home):
         os.write(fd,b"q")
     assert b"private-brief" not in subprocess.check_output([binary,"export","1"],env={"HOME":str(home)})
     assert not (home / "invoked").exists() and file.read_text()==settings
+    spy.write_text("""#!/bin/sh
+test "$*" = "auth list --format json --standalone" || exit 1
+echo '[{"id":"openai","connections":[{"type":"credential","method":"oauth","label":"private-account"}]}]'
+""")
+    with session([binary,"--demo"],home) as (fd,_,data):
+        headers[fd]=bytearray(data)
+        step(fd,b"\r")
+        palette_action(fd,b"check opencode readiness")
+        while "Manual review available" not in screen():
+            receive(fd,FRAME)
+        assert "OpenAI OAuth found" in screen() and "private-account" not in screen(),screen()
+        step(fd,b"\x1b")
+        del headers[fd]
+        os.write(fd,b"q")
 
 
 def annotations(binary, home):

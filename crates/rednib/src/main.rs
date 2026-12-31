@@ -354,7 +354,10 @@ fn run(
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
                 controls.heartbeat();
-                if controls.context_poll() || controls.board_poll() || controls.observe_review(&app)
+                if controls.readiness_poll()
+                    || controls.context_poll()
+                    || controls.board_poll()
+                    || controls.observe_review(&app)
                 {
                     break;
                 }
