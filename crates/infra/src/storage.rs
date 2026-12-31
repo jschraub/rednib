@@ -17,6 +17,8 @@ pub struct Plan {
     pub git: u64,
     pub reclaim: u64,
     pub blocked: Vec<String>,
+    recovery: Vec<PathBuf>,
+    recovery_bytes: u64,
     ids: Vec<i64>,
     paths: Vec<PathBuf>,
     checkouts: Vec<(crate::repository::Store, String)>,
@@ -24,12 +26,14 @@ pub struct Plan {
 impl Plan {
     pub fn summary(&self) -> String {
         format!(
-            "{} reviews / {} local items / {} review bytes / {} offline bytes / {} Git bytes / {} eligible bytes / {}",
+            "{} reviews / {} local items / {} review bytes / {} offline bytes / {} Git bytes / {} recovery copies ({} bytes) / {} eligible bytes / {}",
             self.sessions,
             self.items,
             self.review_bytes,
             self.offline,
             self.git,
+            self.recovery.len(),
+            self.recovery_bytes,
             self.reclaim,
             self.blocked.join(", ")
         )
@@ -89,8 +93,58 @@ fn age(path: &Path, now: i64) -> io::Result<i64> {
             .unwrap_or_default()
             .as_secs() as i64)
 }
+fn recovery_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix("recovery-"))
+        .and_then(|s| s.split_once('-'))
+        .is_some_and(|(pid, t)| pid.parse::<u32>().is_ok() && t.parse::<u128>().is_ok())
+}
+fn recovery_plan(dir: &Path, repo: Option<&str>, purge: bool, plan: &mut Plan) -> io::Result<()> {
+    for path in children(dir)?
+        .into_iter()
+        .filter(|p| p.is_dir() && recovery_name(p))
+    {
+        let files = children(&path)?;
+        if files.is_empty() {
+            continue;
+        }
+        if files.iter().any(|p| {
+            !p.is_file()
+                || !p.file_name().and_then(|s| s.to_str()).is_some_and(|s| {
+                    crate::backup::ORIGINAL.contains(&s)
+                        || matches!(
+                            s,
+                            "verified.sqlite"
+                                | "verified.sqlite-wal"
+                                | "verified.sqlite-shm"
+                                | "verified.sqlite-journal"
+                        )
+                })
+        }) {
+            plan.blocked.push(format!(
+                "Inspect unknown recovery files in {}",
+                path.display()
+            ));
+            continue;
+        }
+        let bytes = size(&path)?;
+        plan.recovery_bytes += bytes;
+        // A retained database can belong to multiple repositories or be damaged.
+        // Never infer a safe subset from an unreadable original.
+        if purge && repo.is_some() {
+            plan.blocked.push(format!("Recovery copy {} is workspace-wide; preserve it outside managed storage before a repository purge",path.display()));
+        } else if purge {
+            plan.reclaim += bytes
+        }
+        plan.recovery.push(path);
+    }
+    Ok(())
+}
 fn inventory(dir: &Path, repo: Option<&str>, now: i64, purge: Option<bool>) -> io::Result<Plan> {
+    crate::backup::ready(dir)?;
     let mut plan = Plan::default();
+    recovery_plan(dir, repo, purge.is_some(), &mut plan)?;
     let mut protected = BTreeSet::new();
     let db_path = dir.join("reviews.sqlite");
     if db_path.is_symlink() {
@@ -337,16 +391,25 @@ pub fn purge(
     let dirs = if let Some(id) = workspace {
         vec![root.join(id)]
     } else {
-        children(root)?
-            .into_iter()
-            .filter(|d| {
-                d.is_dir()
-                    && d.file_name().unwrap().to_str().is_some_and(github::name)
-                    && ["reviews.sqlite", "inbox.sqlite", "git", "offline"]
-                        .iter()
-                        .any(|s| d.join(s).exists())
-            })
-            .collect()
+        let mut dirs = vec![];
+        for d in children(root)? {
+            if d.is_dir()
+                && d.file_name().unwrap().to_str().is_some_and(github::name)
+                && ([
+                    "reviews.sqlite",
+                    "inbox.sqlite",
+                    "git",
+                    "offline",
+                    ".restore-pending",
+                ]
+                .iter()
+                .any(|s| d.join(s).exists())
+                    || children(&d)?.iter().any(|p| recovery_name(p)))
+            {
+                dirs.push(d)
+            }
+        }
+        dirs
     };
     let mut guards = vec![];
     let mut plans = vec![];
@@ -408,7 +471,7 @@ pub fn purge(
                     .map_err(Error::other)?;
             }
         }
-        for path in plan.paths {
+        for path in plan.paths.into_iter().chain(plan.recovery) {
             fs::remove_dir_all(path).map_err(|e| {
                 Error::other(format!("Partial purge; inspect remaining storage: {e}"))
             })?;

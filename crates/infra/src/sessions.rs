@@ -11,6 +11,7 @@ use std::{
 };
 pub struct Journal {
     db: Connection,
+    _usage: crate::storage::Guard,
     owner: String,
     lease: Option<(i64, i64)>,
 }
@@ -72,6 +73,8 @@ impl Journal {
             .recursive(true)
             .mode(0o700)
             .create(dir)?;
+        let usage = crate::storage::guard(dir, false)?;
+        crate::backup::ready(dir)?;
         let path = dir.join("reviews.sqlite");
         if path.is_symlink() {
             return Err(Error::other("Unsafe review database path"));
@@ -100,6 +103,7 @@ impl Journal {
         tx.commit().map_err(Error::other)?;
         Ok(Self {
             db,
+            _usage: usage,
             owner: crate::repository::nonce(),
             lease: None,
         })
