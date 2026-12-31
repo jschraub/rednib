@@ -5,6 +5,7 @@ use rednib_infra::{sessions::Journal, settings};
 use std::io::{self, Error};
 #[derive(Default)]
 pub struct Local {
+    pub renewed: Option<std::time::Instant>,
     pub changed: Option<std::time::Instant>,
     pub groups: Option<crate::groups::Groups>,
     pub reading: bool,
@@ -19,10 +20,28 @@ pub fn journal(id: &str) -> io::Result<Journal> {
     Journal::open(&root.join(id))
 }
 impl Controls {
+    pub fn heartbeat(&mut self) {
+        if self
+            .local
+            .renewed
+            .is_some_and(|t| t.elapsed().as_secs() < 4)
+        {
+            return;
+        }
+        self.local.renewed = Some(std::time::Instant::now());
+        if let Some(db) = &mut self.local.db
+            && let Err(e) = db.renew()
+        {
+            self.notice = e.to_string()
+        }
+    }
     pub fn save_position(&mut self, app: &App) -> bool {
         let Some(s) = &mut self.local.active else {
             return true;
         };
+        if self.local.db.as_ref().is_some_and(|db| !db.writable(s.id)) {
+            return !self.local.failed;
+        }
         if self.local.failed {
             return false;
         }
@@ -87,12 +106,12 @@ impl Controls {
         }
     }
     pub fn resume(&mut self, app: &mut App, id: i64) -> io::Result<()> {
-        let db = journal(
+        let mut db = journal(
             self.storage
                 .as_deref()
                 .ok_or(Error::other("Select a workspace"))?,
         )?;
-        let s = db.load(id)?;
+        let s = db.claim(id, false)?;
         app.changes = vec![s.work.context.as_ref().map_or(&s.source, |p| &p.0).clone()];
         app.state = rednib_core::State::initial(&app.changes);
         app.state.review = Some(
@@ -109,6 +128,9 @@ impl Controls {
             self.notice = format!("{} unfinished / :draft 1", s.work.unfinished.len())
         }
         self.workspace = format!("Local review {id}");
+        if !db.writable(id) {
+            self.notice = "Read-only / :takeover to edit".into()
+        }
         self.local = Local {
             active: Some(s),
             db: Some(db),
@@ -124,6 +146,28 @@ impl Controls {
     ) -> Result<String, String> {
         use rednib_core::annotation::{Destination, Item, Location};
         let (name, scope) = action.split_once(' ').unwrap_or((action, ""));
+        if action == "takeover" {
+            let id = self.local.active.as_ref().ok_or("Open a review")?.id;
+            let db = self.local.db.as_mut().ok_or("Missing review database")?;
+            let s = db.claim(id, true).map_err(|e| e.to_string())?;
+            if !db.writable(id) {
+                return Err("Review unavailable or submission active".into());
+            }
+            *c = s.source.clone();
+            *v = s.work.view.clone();
+            self.local.active = Some(s);
+            self.explorer = Default::default();
+            return Ok("Ownership transferred / latest saved state loaded".into());
+        }
+        if let Some(s) = &self.local.active
+            && self.local.db.as_ref().is_some_and(|db| !db.writable(s.id))
+            && matches!(
+                name,
+                "start" | "edit" | "copy" | "convert" | "draft" | "save"
+            )
+        {
+            return Err("Read-only / :takeover to edit".into());
+        }
         if name == "suggest" {
             self.local_action(c, v, "start")?;
             let original = Location::capture(c, v, "")?;
@@ -282,6 +326,15 @@ impl Controls {
                 db: Some(db),
                 ..Default::default()
             };
+        }
+        if !self
+            .local
+            .db
+            .as_ref()
+            .unwrap()
+            .writable(self.local.active.as_ref().unwrap().id)
+        {
+            return Err("Read-only / :takeover to edit".into());
         }
         Ok(format!(
             "Local review {} / saved",
