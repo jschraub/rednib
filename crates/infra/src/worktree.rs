@@ -58,6 +58,42 @@ fn collision_check(dir: &Path, head: &Commit) -> io::Result<()> {
     Ok(())
 }
 impl Store {
+    pub(crate) fn check_removal(&self, discard: bool) -> io::Result<()> {
+        let root = self.directory();
+        if !root.exists() {
+            return Ok(());
+        }
+        for e in fs::read_dir(root)? {
+            let path = e?.path();
+            if path.extension().is_some_and(|e| e == "json") {
+                continue;
+            }
+            let id = path.file_name().unwrap().to_string_lossy();
+            let (info, dir, _) = self.inspect(&id)?;
+            if info.keep {
+                return Err(Error::other("Kept or active worktree"));
+            }
+            if !discard
+                && (!checked(
+                    &dir,
+                    &[
+                        "status",
+                        "--porcelain",
+                        "--ignored",
+                        "--untracked-files=all",
+                    ],
+                )?
+                .is_empty()
+                    || checked(&dir, &["rev-parse", "HEAD"])?.strip_suffix(b"\n")
+                        != Some(info.head.id().as_bytes()))
+            {
+                return Err(Error::other(
+                    "Modified worktree requires --discard-modified",
+                ));
+            }
+        }
+        Ok(())
+    }
     fn directory(&self) -> PathBuf {
         self.root.join("checkouts")
     }
