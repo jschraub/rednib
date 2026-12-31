@@ -1096,7 +1096,7 @@ fn modal_hints(
             continue;
         }
         let rect = Rect::new(x, area.y, width, 1);
-        frame.render_widget(text, rect);
+        frame.render_widget(text.fg(Color::Reset), rect);
         hits.add(rect, Target::Shortcut(action.command));
         x += width;
         shown += 1;
@@ -1391,10 +1391,12 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             } else {
                 full
             };
-        let block = rule(Borders::ALL, theme).title(Line::from(vec![label, Span::raw(location)]));
+        let block = annotations::border(theme, color).title(Line::from(vec![
+            label,
+            Span::raw(location).fg(Color::Reset),
+        ]));
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        annotations::margin(frame, area, theme, color);
         let actions = controls.modal_actions();
         let count = if e.preview || e.normal || e.item.replacement.is_some() {
             2
@@ -2124,7 +2126,16 @@ mod tests {
                         .unwrap();
                     let buf = term.backend().buffer();
                     assert_eq!(buf[(x + 2, y as u16)].fg, color);
-                    assert_eq!(buf[(x, y as u16 + 1)].fg, color);
+                    let right = rows[y].chars().position(|ch| ch == '╮').unwrap() as u16;
+                    let bottom = rows.iter().position(|row| row.contains('╰')).unwrap() as u16;
+                    for col in [x, right] {
+                        for row in y as u16..=bottom {
+                            assert_eq!(buf[(col, row)].fg, color);
+                        }
+                    }
+                    assert_eq!(buf[(right - 1, y as u16)].fg, color);
+                    assert_eq!(buf[(right - 1, bottom)].fg, color);
+                    assert_eq!(buf[(x + 2, bottom)].fg, Color::Reset);
                     assert_eq!(buf[(x + 1, y as u16 + 1)].fg, Color::Reset);
                     controls.edit_key(crossterm::event::KeyCode::Tab.into());
                 }
