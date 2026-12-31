@@ -211,7 +211,7 @@ impl Groups {
     pub fn summary(&self) -> String {
         self.rows
             .iter()
-            .zip(["review draft", "private note", "instruction"])
+            .zip(["review draft", "note", "instruction"])
             .filter(|(row, _)| !row.is_empty())
             .map(|(row, name)| {
                 let n = row.len();

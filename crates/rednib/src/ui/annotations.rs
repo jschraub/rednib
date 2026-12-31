@@ -118,7 +118,7 @@ pub(super) fn summary(
     let labels = if compact {
         ["draft", "note", "ask", "finding"]
     } else {
-        ["review draft", "private note", "instruction", "finding"]
+        ["review draft", "note", "instruction", "finding"]
     };
     for (i, (group, n)) in g
         .types()

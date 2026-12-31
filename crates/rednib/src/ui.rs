@@ -3336,7 +3336,7 @@ mod tests {
             let buf = term.backend().buffer();
             let row = (0..120).map(|x| buf[(x, 4)].symbol()).collect::<String>();
             let start = row[..row.find("Verify fallback").unwrap()].chars().count() as u16;
-            assert!(row.contains("1 private note") && !row.contains("second line"));
+            assert!(row.contains("1 note") && !row.contains("second line"));
             assert_eq!(row.contains("[Enter]"), line == 0);
             assert!(buf[(start, 4)].modifier.contains(Modifier::ITALIC));
             assert!(!buf[(start - 3, 4)].modifier.contains(Modifier::ITALIC));
