@@ -1,4 +1,5 @@
 pub mod comparison;
+pub mod fold;
 pub mod presentation;
 pub mod source;
 pub mod tree;
@@ -30,6 +31,7 @@ pub enum Pane {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Review {
+    pub folds: Vec<fold::Fold>,
     pub split: bool,
     pub options: presentation::Options,
     pub returning: Option<source::Return>,
@@ -92,7 +94,6 @@ impl Review {
                                             let other = step(self.open, files.len(), action);
                                             if other != self.open {
                                                 self.highlighted = other;
-                                                self.navigate(change, Action::Left);
                                                 self.focus = Pane::Files;
                                                 self.navigate(change, Action::Open);
                                                 self.line = if action == Action::Up {
@@ -104,7 +105,8 @@ impl Review {
                                         }
                                         break;
                                     }
-                                    if !self.options.hidden(f, next)
+                                    if self.fold_at(f.lines[next].aligned).is_none()
+                                        && !self.options.hidden(f, next)
                                         && (!self.split
                                             || f.lines[next].number(line.side(self.side)).is_some())
                                     {
