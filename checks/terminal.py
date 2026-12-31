@@ -438,6 +438,28 @@ def paste(fd, text):
     return step(fd, b"\x1b[200~" + text + b"\x1b[201~")
 
 
+def split_annotations(binary, home):
+    with session([binary, "--demo"], home, 140) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        step(fd, b"\r")
+        step(fd, b"D")
+        divider = header(headers[fd], 140, 3).rindex("│")
+        for key, label, right in [(b"c", "1 review draft", True), (b"A", "1 private note", False)]:
+            step(fd, key)
+            paste(fd, b"local text")
+            step(fd, b"\x13")
+            line = header(headers[fd], 140, 5)
+            assert line[divider] == "│" and label in line, line
+            assert (line.index(label) > divider) == right, line
+            assert (line.index("[Enter]") > divider) == right, line
+            step(fd, f"\x1b[<0;{line.index(label)+1};5M".encode())
+            assert any("local text" in header(headers[fd], 140, i) for i in range(12, 24))
+            step(fd, b"\x1b")
+            step(fd, b"\x1b[D")
+        del headers[fd]
+        os.write(fd, b"q")
+
+
 def editor_navigation(binary, home):
     with session([binary, "--demo"], home, 40) as (fd, _, data):
         headers[fd] = bytearray(data)
@@ -459,7 +481,7 @@ def editor_navigation(binary, home):
         click(11, "Return")
         click(11, "Save")
         step(fd, b"\r")
-        assert "1 draft " in header(headers[fd], 40, 13)
+        assert "1 review draft " in header(headers[fd], 40, 13)
         click(24, "Back")
         del headers[fd]
         os.write(fd, b"q")
@@ -659,7 +681,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
+    for test_case in [split_annotations, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:
