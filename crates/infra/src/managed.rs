@@ -2,6 +2,8 @@ use rednib_core::{
     criteria::Review,
     managed::{Evidence, SignIn},
 };
+#[cfg(target_os = "linux")]
+pub mod sandbox;
 use std::{
     fs,
     io::Read,
