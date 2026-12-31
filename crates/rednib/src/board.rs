@@ -21,6 +21,9 @@ impl Controls {
         v: &mut Review,
         action: &str,
     ) -> Option<Result<String, String>> {
+        if let Some(arg) = action.strip_prefix("retry ") {
+            return Some(self.retry_record(arg));
+        }
         if action == "receipts" {
             self.board.visible = true;
             self.board.preview = false;
@@ -57,6 +60,42 @@ impl Controls {
         match action {
             "pending" | "threads" | "unresolved" => Some(self.threads(c, action == "unresolved")),
             _ => None,
+        }
+    }
+    fn retry_record(&mut self, arg: &str) -> Result<String, String> {
+        let (n, warning) = arg.split_once(' ').unwrap_or((arg, ""));
+        if warning != "--risk-duplicate" || !self.board.fresh {
+            return Err("Refresh :threads first. Duplicate risk / :retry N --risk-duplicate".into());
+        }
+        let i = n
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .ok_or("Choose a receipt")?;
+        let s = self.local.active.as_mut().ok_or("No review")?;
+        let mut w = s.work.clone();
+        let r = w.records.get_mut(i).ok_or("Unknown receipt")?;
+        if !r.needs_check() || !r.candidates(self.board.data.as_ref().unwrap()).is_empty() {
+            return Err("Inspect matching published feedback first".into());
+        }
+        r.outcome = rednib_core::publication::Outcome::Cancelled;
+        self.local
+            .db
+            .as_mut()
+            .unwrap()
+            .save_work(s, w)
+            .map_err(|e| e.to_string())?;
+        Ok("Retry enabled / :submit to review again".into())
+    }
+    pub fn recover_publication(&mut self, c: &Change) {
+        if self
+            .local
+            .active
+            .as_ref()
+            .is_some_and(|s| s.work.records.iter().any(|r| r.needs_check()))
+        {
+            self.notice = self.threads(c, false).unwrap_or_else(|e| e);
+            self.board.receipts = true;
         }
     }
     fn readiness(&mut self, name: &str, arg: &str) -> Result<String, String> {
@@ -295,6 +334,7 @@ impl Controls {
                     && db.writable(s.id)
                 {
                     let mut next = s.work.clone();
+                    rednib_core::publication::verify(&mut next.records, &data);
                     next.discussion = Some(data.clone());
                     if db.save_work(s, next).is_err() {
                         self.notice = "Discussions loaded / cache save failed".into()
@@ -315,6 +355,12 @@ impl Controls {
             let mut out = String::from("Publication receipts / Esc Back\n");
             if let Some(s) = &self.local.active {
                 for (i, r) in s.work.records.iter().enumerate() {
+                    if r.needs_check() {
+                        out += "Verification required / refresh :threads before retry / duplicate risk\n";
+                        if let Some(d) = &self.board.data {
+                            out += &format!("Candidates: {:?}\n", r.candidates(d))
+                        }
+                    }
                     out += &format!(
                         "\n{} / {:?} / {}\n{}",
                         i + 1,

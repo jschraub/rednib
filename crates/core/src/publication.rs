@@ -367,6 +367,12 @@ impl Preview {
                 comments,
             },
         });
+        for a in &plan.actions {
+            if !a.op.matches(d, &d.head).is_empty() {
+                plan.problems
+                    .push("Matching feedback already on GitHub / inspect :threads".into())
+            }
+        }
         plan
     }
     pub fn render(&self, s: &Session, d: &Discussion) -> String {
@@ -415,6 +421,8 @@ pub enum Outcome {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default)]
+    pub prior: Vec<String>,
     pub action: Action,
     pub outcome: Outcome,
     pub started: i64,
@@ -440,6 +448,12 @@ impl Preview {
             .actions
             .iter()
             .map(|action| Record {
+                prior: action
+                    .op
+                    .matches(d, &d.head)
+                    .iter()
+                    .map(|m| m.id.clone())
+                    .collect(),
                 action: action.clone(),
                 outcome: Outcome::Prepared,
                 started: 0,
@@ -450,6 +464,120 @@ impl Preview {
             .collect())
     }
 }
+impl Operation {
+    pub fn matches<'a>(
+        &self,
+        d: &'a Discussion,
+        head: &str,
+    ) -> Vec<&'a crate::discussion::Message> {
+        match self {
+            Self::Reply { thread, body } => d
+                .threads
+                .iter()
+                .filter(|t| t.id == *thread)
+                .flat_map(|t| t.messages.iter().skip(1))
+                .filter(|m| {
+                    m.viewer_did_author
+                        && m.body == *body
+                        && m.state.as_deref() == Some("SUBMITTED")
+                })
+                .collect(),
+            Self::Review {
+                summary,
+                comments,
+                verdict,
+            } => d
+                .reviews
+                .iter()
+                .filter(|m| {
+                    if !m.viewer_did_author
+                        || m.body != *summary
+                        || m.state.as_deref() != verdict.as_ref().map(Verdict::state)
+                        || m.commit.as_ref().is_none_or(|c| c.oid != head)
+                    {
+                        return false;
+                    }
+                    let mut remaining = comments.clone();
+                    for t in &d.threads {
+                        for entry in &t.messages {
+                            if entry
+                                .pull_request_review
+                                .as_ref()
+                                .is_some_and(|r| r.id == m.id)
+                            {
+                                let Some(pos) = remaining.iter().position(|r| {
+                                    entry.viewer_did_author
+                                        && entry.body == r.body
+                                        && t.path == r.path
+                                        && t.diff_side == if r.left { "LEFT" } else { "RIGHT" }
+                                        && t.original_line.or(t.line) == Some(r.last)
+                                        && t.original_start_line.or(t.start_line).unwrap_or(r.last)
+                                            == r.first
+                                }) else {
+                                    return false;
+                                };
+                                remaining.remove(pos);
+                            }
+                        }
+                    }
+                    remaining.is_empty()
+                })
+                .collect(),
+        }
+    }
+}
+impl Record {
+    pub fn needs_check(&self) -> bool {
+        matches!(
+            self.outcome,
+            Outcome::InFlight | Outcome::Uncertain | Outcome::Staged(_)
+        )
+    }
+    pub fn candidates(&self, d: &Discussion) -> Vec<String> {
+        if self.reviewer != d.reviewer || self.node != d.node {
+            return vec![];
+        }
+        self.action
+            .op
+            .matches(d, &self.head)
+            .into_iter()
+            .filter(|m| {
+                if let Outcome::Staged(id) = &self.outcome {
+                    return &m.id == id;
+                }
+                !self.prior.contains(&m.id)
+                    && time::OffsetDateTime::parse(
+                        &m.created_at,
+                        &time::format_description::well_known::Rfc3339,
+                    )
+                    .is_ok_and(|t| (t.unix_timestamp() - self.started).abs() < 180)
+            })
+            .map(|m| m.id.clone())
+            .collect()
+    }
+}
+pub fn verify(records: &mut [Record], d: &Discussion) {
+    let mut used: BTreeSet<_> = records
+        .iter()
+        .filter_map(|r| {
+            if let Outcome::Published(id) = &r.outcome {
+                Some(id.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    for r in records.iter_mut().filter(|r| r.needs_check()) {
+        if let [id] = r.candidates(d).as_slice()
+            && used.insert(id.clone())
+        {
+            r.outcome = Outcome::Published(id.clone())
+        } else if r.outcome == Outcome::InFlight {
+            r.outcome = Outcome::Uncertain
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

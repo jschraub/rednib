@@ -164,10 +164,24 @@ impl Journal {
     }
     pub fn claim(&mut self, id: i64, takeover: bool) -> io::Result<Session> {
         crate::backup::compatible(&self.db)?;
+        let lock = self.submission_lock(id);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(Error::other)?;
+        // A kernel lock dies with the submitting process. Only reclaim a recorded
+        // submission after acquiring that same lock under this transaction.
+        if tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM writers WHERE id=? AND submitting=1)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(Error::other)?
+            && lock.is_ok()
+        {
+            tx.execute("UPDATE writers SET submitting=0,expires=0 WHERE id=? AND EXISTS(SELECT 1 FROM reviews WHERE id=writers.id AND json_array_length(work,'$.records')>0)",[id]).map_err(Error::other)?;
+        }
         let generation=tx.query_row("INSERT INTO writers(id,owner,generation,expires) SELECT ?1,?2,1,unixepoch()+12 WHERE EXISTS(SELECT 1 FROM reviews WHERE id=?1 AND state IN ('open','paused'))
         ON CONFLICT(id) DO UPDATE SET owner=?2,generation=generation+1,expires=unixepoch()+12
         WHERE submitting=0 AND (owner=?2 OR expires<=unixepoch() OR ?3) RETURNING generation",params![id,self.owner,takeover],|r|r.get(0)).optional().map_err(Error::other)?;
