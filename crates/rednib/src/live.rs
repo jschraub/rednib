@@ -86,18 +86,18 @@ impl Source {
                 if self.target.is_none() && !view.matches(p, time).unwrap_or(false) {
                     return None;
                 }
-                let mut row = p.row(time);
                 if self.target.is_none() && !self.section.includes(p, &self.login) {
                     return None;
                 }
+                let mut row = p.row(time);
+                let meta = row.inbox_row.as_mut()?;
+                meta.compact = view.compact;
+                meta.show_repo = self.repo.as_deref() == Some("monitored");
                 if self.section != Section::Inbox || self.target.is_some() {
                     if let Some(outcome) = &p.outcome {
-                        row.title.insert_str(0, &format!("[{outcome}] "));
+                        meta.badges.insert_str(0, &format!("[{outcome}] "));
                     }
                     return Some(((0, &p.created, p.id), row, p));
-                }
-                if view.compact {
-                    row.title = format!("#{} {}", p.number, p.title);
                 }
                 let local = decisions.get(&p.id).cloned().unwrap_or_default();
                 if self.hidden != local.hidden.is_some() {
@@ -114,14 +114,14 @@ impl Source {
                     } else {
                         label
                     };
-                    row.title.insert_str(0, &format!("[{state}] "));
+                    meta.badges.insert_str(0, &format!("[{state}] "));
                 }
                 if local.followed {
-                    row.title.insert_str(0, "[Follow] ");
+                    meta.badges.insert_str(0, "[Follow] ");
                 }
                 row.pinned = local.pinned;
                 if self.marks.contains(&p.id) {
-                    row.title.insert_str(0, "[x] ");
+                    meta.badges.insert_str(0, "[x] ");
                 }
                 if self.repo.as_deref() == Some("monitored") {
                     let reasons = self.config.rules(&p.repo).reasons(p, &self.login);
