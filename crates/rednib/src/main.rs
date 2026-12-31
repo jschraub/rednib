@@ -14,6 +14,7 @@ mod live;
 mod local;
 mod mouse;
 mod picker;
+mod setup;
 mod ui;
 use ratatui::{Terminal, backend::CrosstermBackend};
 use rednib_app::App;
@@ -426,6 +427,12 @@ fn run(
                         if controls.dialog.is_some() && key.kind != KeyEventKind::Release =>
                     {
                         let _ = controls.key(&mut app, key);
+                    }
+                    Event::Paste(text)
+                        if let Some(brief) =
+                            controls.setup.as_mut().and_then(|s| s.editing.as_mut()) =>
+                    {
+                        brief.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
                     }
                     Event::Paste(text) if let Some(dialog) = &mut controls.dialog => {
                         dialog

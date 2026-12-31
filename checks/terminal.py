@@ -767,6 +767,43 @@ draft_editor = ["/bin/sh", "-c", 'echo external > "$1"', "editor"]
     assert b"external" in subprocess.check_output([binary, "export", "1"], env={"HOME": str(home)})
 
 
+def review_setup(binary, home):
+    settings = "[profiles.backend]\ndepth='thorough'\nfocus=['security']\n[review]\nprofile='backend'\n"
+    file = config(home, settings)
+    spy = home / "opencode"
+    spy.write_text("#!/bin/sh\n: > invoked\n")
+    spy.chmod(0o700)
+    def screen():
+        return "\n".join(header(headers[fd], target=y) for y in range(1, 37))
+    with session([binary, "--demo"], home) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        step(fd, b"\r")
+        palette_action(fd, b"review setup")
+        assert "Thorough" in screen() and "[x] Security" in screen(), screen()
+        assert not (home / ".local/state/rednib/default/reviews.sqlite").exists()
+        step(fd, b"\x1b[C")
+        assert "Standard" in screen() and "[ ] Security" in screen(), screen()
+        step(fd, b"\x1b[C")
+        assert "Quick" in screen() and "Significant" in screen()
+        for _ in range(5):
+            step(fd, DOWN)
+        step(fd, b"\r")
+        paste(fd, b"private-brief\nsecond-line")
+        step(fd, b"\x13")
+        step(fd, b"\x13")
+        del headers[fd]
+        os.write(fd,b"q")
+    with session([binary,"resume","1"],home) as (fd,_,data):
+        headers[fd]=bytearray(data)
+        palette_action(fd,b"review setup")
+        assert "Significant" in screen() and "private-brief" in screen() and "second-line" in screen(),screen()
+        step(fd,b"\x1b")
+        del headers[fd]
+        os.write(fd,b"q")
+    assert b"private-brief" not in subprocess.check_output([binary,"export","1"],env={"HOME":str(home)})
+    assert not (home / "invoked").exists() and file.read_text()==settings
+
+
 def annotations(binary, home):
     def run(*args):
         return subprocess.run([binary, *args], env={"HOME": str(home)}, capture_output=True)
@@ -874,7 +911,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
+    for test_case in [review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:

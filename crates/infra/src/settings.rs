@@ -33,6 +33,7 @@ pub struct Settings {
     pub workspaces: BTreeMap<String, crate::config::Workspace>,
     pub appearance: crate::config::Appearance,
     pub review: crate::config::Review,
+    pub profiles: BTreeMap<String, crate::config::Review>,
     pub writing: crate::config::Writing,
     pub mouse: Option<bool>,
     pub footer: Option<bool>,

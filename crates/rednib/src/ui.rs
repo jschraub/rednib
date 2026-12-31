@@ -1992,7 +1992,9 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         };
         frame.render_widget(Paragraph::new(tips).wrap(Wrap { trim: false }), help);
     }
-    if controls.inspect {
+    if controls.setup.is_some() {
+        setup_panel(frame, app, controls, hits);
+    } else if controls.inspect {
         hits.clear();
         let area = frame.area().centered(Max(90), Max(16));
         clear_overlay(frame, area);
@@ -2038,6 +2040,179 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             &mut controls.configuration,
             hits,
             true,
+        );
+    }
+}
+
+fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) {
+    use rednib_core::criteria::Focus;
+    hits.clear();
+    let Some(panel) = &c.setup else { return };
+    let area = frame.area().centered(Max(92), Max(32));
+    clear_overlay(frame, area);
+    let title = if panel.editing.is_some() {
+        " Private brief [Ctrl+S] Apply [Esc] Cancel "
+    } else {
+        " Review setup [Left/Right] Change [Ctrl+S] Save [Esc] Cancel "
+    };
+    let block = rule(Borders::ALL, c.prefs.theme).title(hotkeys(title));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.is_empty() {
+        return;
+    }
+    if let Some(text) = &panel.editing {
+        let mut lines = description_lines(text).collect::<Vec<_>>();
+        if text.is_empty() || text.ends_with('\n') {
+            lines.push(Line::default())
+        }
+        lines.last_mut().unwrap().push_span("▏".fg(ACCENT));
+        let p = Paragraph::new(lines).wrap(Wrap { trim: false });
+        let offset = p
+            .line_count(inner.width)
+            .saturating_sub(inner.height as usize);
+        frame.render_widget(p.scroll((offset.min(u16::MAX as usize) as u16, 0)), inner);
+        return;
+    }
+    let effective = panel.effective(c);
+    let error = effective.as_ref().err().unwrap_or(&panel.error);
+    let [body, status] = Layout::vertical([Fill(1), Length(1)]).areas(inner);
+    if error.is_empty() {
+        frame.render_widget(
+            " Local preview only • No agent will start".dark_gray(),
+            status,
+        );
+    } else {
+        frame.render_widget(safe(error).red(), status)
+    }
+    let e = effective.unwrap_or_default();
+    let r = e.review;
+    let field = |key: &str, label: &str, value: String| {
+        let origin = e.sources.get(key).map_or("default", String::as_str);
+        Line::from(vec![
+            Span::raw(format!("{label:<18}")),
+            Span::raw(format!("{:<23}", safe(&value))),
+            Span::raw(safe(origin)).dark_gray(),
+        ])
+    };
+    let mut lines = vec![
+        field("profile", "Profile", r.profile.unwrap_or_default()),
+        field(
+            "depth",
+            "Depth",
+            format!(
+                "{:?}",
+                r.depth.unwrap_or(rednib_core::criteria::Depth::Standard)
+            ),
+        ),
+        field(
+            "scope",
+            "Finding scope",
+            match r.scope {
+                Some(rednib_core::criteria::Scope::ChangedLines) => "Changed lines",
+                Some(rednib_core::criteria::Scope::BroaderContext) => "Broader context",
+                _ => "Change-related",
+            }
+            .into(),
+        ),
+        field(
+            "reporting",
+            "Reporting",
+            format!(
+                "{:?}",
+                r.reporting
+                    .unwrap_or(rednib_core::criteria::Reporting::Balanced)
+            )
+            .replace("CriticalOnly", "Critical only"),
+        ),
+        field(
+            "positive",
+            "Positive feedback",
+            if r.positive == Some(true) {
+                "On"
+            } else {
+                "Off"
+            }
+            .into(),
+        ),
+        hotkeys("Private brief     [Enter] Edit"),
+        hotkeys(if panel.draft.reset_builtin {
+            "Built-in profile  [Enter] Restore configured overrides"
+        } else {
+            "Built-in profile  [Enter] Ignore profile overrides for this review"
+        }),
+        hotkeys("Review choices    [Enter] Reset to configuration"),
+    ];
+    for f in Focus::ALL {
+        let mark = if r.focus.as_ref().is_some_and(|v| v.contains(f)) {
+            "[x]"
+        } else {
+            "[ ]"
+        };
+        lines.push(field(
+            "focus",
+            "Focus",
+            format!("{mark} {f:?}").replace("ErrorHandling", "Error handling"),
+        ));
+    }
+    let width = body.width.saturating_sub(2).max(1);
+    let mut details = |label: &str, value: &str| {
+        lines.push(Line::from(label.to_owned()).bold());
+        for line in description_lines(if value.is_empty() { "—" } else { value }) {
+            let mut current = String::new();
+            let mut len = 0;
+            for g in line.styled_graphemes(Style::default()) {
+                let w = Span::raw(g.symbol).width();
+                if len + w > width as usize {
+                    lines.push(Line::from(std::mem::take(&mut current)));
+                    len = 0
+                }
+                current.push_str(g.symbol);
+                len += w;
+            }
+            lines.push(Line::from(current));
+        }
+    };
+    details("Private brief", &panel.draft.brief);
+    for (key, values) in [("criteria", r.criteria), ("skills", r.skills)] {
+        details(
+            &format!(
+                "{} / {}",
+                key,
+                e.sources.get(key).map_or("default", String::as_str)
+            ),
+            &values.unwrap_or_default().join("\n"),
+        );
+    }
+    if let Some(i) = app.state.index(&app.changes) {
+        details("Author description", &app.changes[i].description);
+    }
+    details(
+        "Public summary",
+        c.local
+            .active
+            .as_ref()
+            .map_or("", |s| &s.work.selection.summary),
+    );
+    let cursor = &mut c.configuration;
+    cursor.last = u16::try_from(lines.len() - 1).unwrap_or(u16::MAX);
+    cursor.row = cursor.row.min(cursor.last);
+    let first = cursor.row.saturating_sub(body.height.saturating_sub(1));
+    hits.add(body, Target::Text(first));
+    for (i, line) in lines
+        .into_iter()
+        .skip(first.into())
+        .take(body.height.into())
+        .enumerate()
+    {
+        let row = Rect::new(body.x, body.y + i as u16, body.width, 1);
+        if i as u16 + first == cursor.row {
+            frame.buffer_mut().set_style(row, Style::new().reversed());
+            draw_pointer(frame, row);
+        }
+        frame.render_widget(
+            line,
+            Rect::new(row.x + 2, row.y, width.min(row.width.saturating_sub(2)), 1),
         );
     }
 }

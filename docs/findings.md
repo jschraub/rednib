@@ -19,6 +19,18 @@ The default Standard review covers correctness, maintainability, error handling 
 
 ## Named review profiles
 
+In **Review setup**, select `standard`, `quick`, `comprehensive`, `architecture`,
+`performance`, `security`, `testing`, `documentation`, `requirements` or a custom
+name. The source column identifies the winning scope or profile for each choice.
+**Built-in profile** temporarily ignores changes in the selected built-in's
+profile table for this review. **Review choices** clears individual overrides
+and restores configured defaults while keeping the private brief.
+
+Use `depth`, `focus`, `scope`, `reporting` and `positive` in a review or
+profile table. Write multiword values in lowercase with hyphens, for example
+`error-handling`, `changed-lines`, `change-related`, `broader-context` and
+`critical-only`. `rednib config schema` lists all accepted choices.
+
 V1 supports built-in and custom named profiles. Select a profile by name. A custom profile sets only the fields it needs. Other fields keep their ordinary review defaults. Profiles cannot inherit from other profiles. To reuse a profile as a starting point, copy its settings.
 
 ```toml
