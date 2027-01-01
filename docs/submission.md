@@ -14,6 +14,8 @@ Start with no verdict. Require an explicit choice of Approve, Comment or Request
 
 Start with an empty summary unless the reviewer selects a Markdown template or configures a workspace or repository default. Require text only when the host does. **Draft with AI** uses approved outgoing feedback, the selected verdict, template and writing style. Require explicit selection for any extra material. Summarize concerns without repeating every comment. Allow editing. If the verdict changes, flag previously generated wording and offer regeneration without overwriting edits.
 
+In `--demo`, save a draft, choose **Comment only**, **Approve** or **Request changes** in Commands, then open **Draft summary with AI**. Inspect the selected comments. Paste extra context explicitly or press `x` to remove it. `g` simulates a response. `e` edits the text and cancels an outstanding response. Esc finishes editing. When existing wording is present, `Tab` swaps it with the generated alternative and `d` drops the alternative. `Ctrl+S` approves the displayed summary locally. Esc outside the editor discards the proposal. A changed verdict requires a fresh decision before publication.
+
 Support configurable shortcuts throughout. Activating **Submit review** inside the preview is final confirmation. Keep it distinct from typing and navigation. Do not ask again for an unchanged, valid submission. Bind confirmation to the exact outgoing content, target, comparison, identity and actions shown.
 
 ## Host-specific actions

@@ -16,6 +16,7 @@ pub enum Command {
     Context,
     Questions,
     Feedback,
+    Summary,
     Readiness,
     StartAgent,
     AgentQueue(QueueAction),
@@ -97,7 +98,7 @@ impl Binding {
             | TogglePin
             | Refresh
             | Review(Action::TogglePreview) => "Inbox",
-            Questions | Feedback => "Review",
+            Questions | Feedback | Summary => "Review",
             Find | FindChange | FindRepo | Next | Previous => "Search",
             Fold | Split | DiffSigns | AnnotationHints => "Diff",
             Explore("threads") => "Discussions",
@@ -141,6 +142,9 @@ impl Binding {
             Details => "Inspect the change description, revisions and diff coverage.",
             Context => "Inspect and select material for one Managed investigation.",
             Questions => "Review saved instructions and ask selected questions in the demo.",
+            Summary => {
+                "Inspect selected comments and draft a local summary for the chosen verdict."
+            }
             Feedback => {
                 "Compare earlier evidence and record a local follow-up without starting an agent."
             }
@@ -312,7 +316,12 @@ impl Binding {
             Command::Explore(_) if pane.is_none() || app.showing_details() => {
                 Some("Open a diff first")
             }
-            Command::Feedback if pane.is_none() || controls.local.active.is_none() => {
+            Command::Summary if !controls.findings.demo => {
+                Some("Managed assistance disabled / available in demo")
+            }
+            Command::Feedback | Command::Summary
+                if pane.is_none() || controls.local.active.is_none() =>
+            {
                 Some("Open a local review first")
             }
             Command::Questions
@@ -345,6 +354,7 @@ impl Binding {
             }
             Command::Setup
             | Command::Feedback
+            | Command::Summary
             | Command::Questions
             | Command::Context
             | Command::StartAgent
@@ -688,6 +698,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         (Review(Right), "Code", "focus right diff", "Right"),
         (Questions,"Review questions","ask now saved instructions pending investigating answered",""),
         (Feedback,"Reassess earlier feedback","revision changed affected questions answers findings addressed follow-up",""),
+        (Summary,"Draft summary with AI","generate review summary verdict regenerate writing demo",""),
         (
             Review(TogglePreview),
             "Toggle preview",
@@ -853,6 +864,7 @@ pub struct Controls {
     pub exit: Option<Exit>,
     pub questions: crate::questions::Panel,
     pub feedback: Option<crate::feedback::Panel>,
+    pub summary: Option<crate::summary::Panel>,
     pub findings: crate::findings::Panel,
     pub preference: Option<(Preference, usize)>,
     pub monitored: bool,
@@ -903,6 +915,7 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             feedback: None,
+            summary: None,
             board: Default::default(),
             questions: Default::default(),
             exit: None,
@@ -1024,6 +1037,7 @@ impl Controls {
             || self.board.visible
             || self.questions.open
             || self.feedback.is_some()
+            || self.summary.is_some()
             || self.findings.open
             || self.preference.is_some()
             || self.local.tabs.is_some()
@@ -1351,6 +1365,7 @@ impl Controls {
             Command::StartAgent => self.prepare_agent(app),
             Command::AgentQueue(action) => self.queue_action(app, action),
             Command::Findings => self.show_findings(app),
+            Command::Summary => self.open_summary(),
             Command::Feedback => {
                 self.feedback = Some(crate::feedback::Panel::new(
                     self.local.active.as_ref().unwrap(),
@@ -1571,6 +1586,10 @@ impl Controls {
             || (self.exit == Some(Exit::Waiting) && !self.findings.running())
     }
     pub fn key(&mut self, app: &mut App, key: KeyEvent) -> ControlFlow<()> {
+        if self.summary.is_some() {
+            self.summary_key(key);
+            return ControlFlow::Continue(());
+        }
         if key.code == KeyCode::Enter && self.feedback.is_some() {
             self.preview_follow_up(app);
             return ControlFlow::Continue(());

@@ -1071,6 +1071,39 @@ def retained_decision(binary, home):
             os.write(fd,b"q")
 
 
+def summary_approval(binary, home):
+    for restart in (False, True):
+        with session([binary,"--demo"], home) as (fd, _, data):
+            headers[fd] = bytearray(data)
+            def screen():
+                return "\n".join(header(headers[fd],target=y) for y in range(9,30))
+            step(fd,b"\r")
+            if not restart:
+                step(fd,DOWN)
+                for key,text in [(b"n",b"Private context"),(b"c",b"Check empty input.")]:
+                    step(fd,key)
+                    paste(fd,text)
+                    step(fd,b"\x13")
+                palette_action(fd,b"comment only")
+            else:
+                palette_action(fd,b"request changes")
+            palette_action(fd,b"draft summary with ai")
+            assert "Selected comments: 1" in screen() and "Private context" not in screen(), screen()
+            if restart:
+                assert "Verdict changed" in screen() and "My latest edit" in screen(),screen()
+                step(fd,b"\x1b")
+            else:
+                step(fd,b"g")
+                while "Simulated wording ready" not in screen():
+                    receive(fd,FRAME)
+                assert "I have feedback" in screen()
+                step(fd,b"e")
+                paste(fd,b" My latest edit")
+                step(fd,b"\x1b")
+                step(fd,b"\x13")
+            del headers[fd]
+            os.write(fd,b"q")
+
 def ask_saved_question(binary, home):
     with session([binary,"--demo"], home) as (fd, _, data):
         headers[fd] = bytearray(data)
@@ -1505,6 +1538,8 @@ if __name__ == "__main__":
             round_trip(binary, Path(home), vim)
     with tempfile.TemporaryDirectory() as home:
         ask_saved_question(binary, Path(home))
+    with tempfile.TemporaryDirectory() as home:
+        summary_approval(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:
         mouse(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:

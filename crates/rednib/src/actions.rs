@@ -111,6 +111,21 @@ impl Task {
             Scope::Inbox => None,
             _ if app.state.review.is_none() || app.showing_details() => Some("Open a diff first"),
             Scope::Discussion if c.board.data.is_none() => Some("Open GitHub discussions"),
+            Scope::Submission
+                if c.findings.demo
+                    && c.local.active.is_some()
+                    && matches!(
+                        self.action,
+                        "approve"
+                            | "changes"
+                            | "comment-only"
+                            | "template review"
+                            | "template changes"
+                            | "summary"
+                    ) =>
+            {
+                None
+            }
             Scope::Submission if !board || !c.board.preview => Some("Open Submit review first"),
             _ => None,
         }

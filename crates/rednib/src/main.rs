@@ -17,6 +17,7 @@ mod mouse;
 mod picker;
 mod questions;
 mod setup;
+mod summary;
 mod ui;
 use ratatui::{Terminal, backend::CrosstermBackend};
 use rednib_app::App;
@@ -379,6 +380,7 @@ fn run(
             while !event::poll(Duration::from_millis(50))? {
                 controls.heartbeat();
                 if controls.expire_confirmation()
+                    || controls.poll_summary(std::time::Instant::now())
                     || controls.poll_findings(&app)
                     || controls.readiness_poll()
                     || controls.context_poll()
@@ -474,6 +476,7 @@ fn run(
                     {
                         let _ = controls.key(&mut app, key);
                     }
+                    _ if controls.summary_paste(&event) => (),
                     Event::Paste(text)
                         if let Some(brief) =
                             controls.setup.as_mut().and_then(|s| s.editing.as_mut()) =>
