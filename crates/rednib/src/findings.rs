@@ -1095,7 +1095,7 @@ fn standalone_findings_reach_the_panel_during_manual_review() {
     };
     let fixture = || Evidence {
         installed: true,
-        sign_in: SignIn::Subscription,
+        sign_in: SignIn::Subscription(1),
         verified_model: Some("test/fixture".into()),
         policy_verified: true,
         isolation_verified: true,

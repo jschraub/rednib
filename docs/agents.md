@@ -48,6 +48,8 @@ Before releasing review content, check the chosen sign-in through supported runt
 
 If authentication interrupts a run, preserve readable partial results and their pinned comparison, mark the run incomplete and pause affected work. Reauthentication alone never restarts inference. Require explicit approval to resume where supported or start a new run. Check concurrent renewal and cancellation without disrupting other sessions.
 
+The Managed launcher compares a process-local subscription generation across preparation attempts and after the handshake. The adapter must change it when the verified account changes and keep it stable through renewal for the same account. A generation never goes into the prompt or the recovery database. The installed OpenCode metadata check cannot establish this identity, so production launch remains disabled.
+
 Verify that isolation preserves required organization settings before enabling assistance. Anthropic documents that [bare mode](https://code.claude.com/docs/en/headless) skips subscription login and [custom gateways](https://code.claude.com/docs/en/llm-gateway) can prevent organization policy retrieval. A successful completion alone cannot establish compatibility. Keep manual review available when these checks fail.
 
 ## OpenCode launch decision

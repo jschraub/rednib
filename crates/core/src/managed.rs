@@ -39,7 +39,10 @@ pub enum SignIn {
     Offline,
     WrongBilling,
     Ambiguous,
-    Subscription,
+    /// A process-local generation assigned by the trusted adapter. Change it
+    /// on account switches, never on token rotation for the same account.
+    /// Never use a provider ID, credential, or account label as the generation.
+    Subscription(u64),
 }
 
 pub struct Evidence {
@@ -73,7 +76,7 @@ impl Evidence {
             SignIn::Offline => Some("Provider unreachable / check connection"),
             SignIn::WrongBilling => Some("Subscription required / API billing disabled"),
             SignIn::Ambiguous => Some("Select one subscription identity in OpenCode"),
-            SignIn::Subscription => None,
+            SignIn::Subscription(_) => None,
         } {
             failures.push(reason)
         }
