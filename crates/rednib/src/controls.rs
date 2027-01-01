@@ -870,7 +870,7 @@ pub struct Controls {
     pub monitored: bool,
     pub picker: crate::picker::Picker,
     pub readiness: Option<String>,
-    checking: Option<std::sync::mpsc::Receiver<String>>,
+    checking: Option<Checking>,
     pub context: Option<crate::context::Panel>,
     pub setup: Option<crate::setup::Panel>,
     pub board: crate::board::Board,
@@ -911,6 +911,15 @@ pub struct Controls {
     pub modal_key: Option<KeyEvent>,
 }
 
+struct Checking {
+    result: std::sync::mpsc::Receiver<String>,
+    probe: std::sync::Arc<rednib_infra::managed::Probe>,
+}
+impl Drop for Checking {
+    fn drop(&mut self) {
+        self.probe.cancel()
+    }
+}
 impl Default for Controls {
     fn default() -> Self {
         Self {
@@ -1021,7 +1030,7 @@ impl Controls {
         let Some(rx) = &self.checking else {
             return false;
         };
-        self.readiness = Some(match rx.try_recv() {
+        self.readiness = Some(match rx.result.try_recv() {
             Ok(text) => text,
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             Err(_) => "Checks interrupted / manual review available".into(),
@@ -1391,7 +1400,11 @@ impl Controls {
                         .map(|s| s.work.setup.clone())
                         .unwrap_or_default();
                     let (tx, rx) = std::sync::mpsc::channel();
-                    self.checking = Some(rx);
+                    let probe = std::sync::Arc::new(rednib_infra::managed::Probe::default());
+                    self.checking = Some(Checking {
+                        result: rx,
+                        probe: probe.clone(),
+                    });
                     self.configuration = Reader::default();
                     self.inspect = true;
                     self.readiness = Some("Checking local requirements…".into());
@@ -1402,7 +1415,9 @@ impl Controls {
                             Some(&project),
                         )
                         .and_then(|cfg| cfg.criteria(&project, &setup))
-                        .map(|criteria| rednib_infra::managed::installed_status(&criteria.review))
+                        .map(|criteria| {
+                            rednib_infra::managed::installed_status(&criteria.review, &probe)
+                        })
                         .unwrap_or_else(|_| {
                             "Cannot verify review configuration / check settings".into()
                         });
@@ -1838,6 +1853,74 @@ mod tests {
     use rednib_infra::Demo;
     fn press(c: &mut Controls, app: &mut App, code: KeyCode) {
         assert!(c.key(app, KeyEvent::from(code)).is_continue());
+    }
+    #[test]
+    fn closing_readiness_rejects_late_results() {
+        let Some(root) = std::env::var_os("REDNIB_CHECK_FIXTURE") else {
+            let home = tempfile::tempdir().unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", home.path())
+                .env("REDNIB_CHECK_FIXTURE", home.path());
+            child.envs(std::env::vars_os().filter(|(key, _)| key == "LLVM_PROFILE_FILE"));
+            assert!(
+                child
+                    .args([
+                        "--exact",
+                        "controls::tests::closing_readiness_rejects_late_results"
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            return;
+        };
+        use std::os::unix::fs::PermissionsExt;
+        let binary = std::path::Path::new(&root).join("opencode");
+        std::fs::write(&binary,"#!/bin/sh\necho '[{\"id\":\"openai\",\"connections\":[{\"type\":\"credential\",\"method\":\"oauth\",\"label\":\"private\"}]}]'\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut app = App::load(&Demo);
+        let mut c = Controls::default();
+        press(&mut c, &mut app, KeyCode::Enter);
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.toml");
+        std::fs::write(&path, "[invalid").unwrap();
+        c.config = Some(path);
+        let _ = c.invoke(&mut app, Command::Readiness);
+        let start = std::time::Instant::now();
+        while !c.readiness_poll() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+            std::thread::yield_now();
+        }
+        assert!(c.readiness.as_ref().unwrap().contains("Cannot verify"));
+        press(&mut c, &mut app, KeyCode::Esc);
+        std::fs::write(c.config.as_ref().unwrap(), "").unwrap();
+        let _ = c.invoke(&mut app, Command::Readiness);
+        while !c.readiness_poll() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(4));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let text = c.readiness.as_ref().unwrap();
+        assert!(
+            text.contains("OAuth found") && !text.contains("private"),
+            "{text}"
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        c.checking = Some(Checking {
+            result: rx,
+            probe: Default::default(),
+        });
+        assert!(!c.readiness_poll());
+        press(&mut c, &mut app, KeyCode::Esc);
+        assert!(tx.send("obsolete".into()).is_err());
+        assert!(!c.inspect && c.readiness.is_none() && !c.readiness_poll());
+        c.checking = Some(Checking {
+            result: std::sync::mpsc::channel().1,
+            probe: Default::default(),
+        });
+        assert!(c.readiness_poll() && c.readiness.unwrap().contains("interrupted"));
     }
     #[test]
     fn note_and_search_keys_are_independent() {

@@ -172,11 +172,12 @@ fn account(bytes: &[u8]) -> SignIn {
 
 // Only the explicit readiness command may query OpenCode. Do not export
 // credentials, forward project configuration, or print raw account metadata.
-fn sign_in(binary: &Path) -> SignIn {
+fn sign_in(binary: &Path, stop: &Probe) -> SignIn {
     probe(
         binary,
         std::time::Duration::from_secs(5),
         UnixStream::pair(),
+        stop,
     )
 }
 
@@ -184,6 +185,7 @@ fn probe(
     binary: &Path,
     timeout: std::time::Duration,
     pair: std::io::Result<(UnixStream, UnixStream)>,
+    stop: &Probe,
 ) -> SignIn {
     use std::os::fd::OwnedFd;
     use std::os::unix::process::CommandExt;
@@ -218,6 +220,12 @@ fn probe(
             cmd.env(key, v);
         }
     }
+    // Closing the panel waits only for an active subprocess. Configuration
+    // reads before the probe and guidance reads after it hold no guard.
+    let _running = stop.running.lock().unwrap();
+    if stop.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return SignIn::Unknown;
+    }
     let Ok(mut child) = cmd.spawn() else {
         return SignIn::Unknown;
     };
@@ -225,7 +233,7 @@ fn probe(
     let deadline = Instant::now() + timeout;
     let mut bytes = Vec::new();
     let mut chunk = [0; 8192];
-    while Instant::now() < deadline {
+    while Instant::now() < deadline && !stop.cancelled.load(std::sync::atomic::Ordering::Acquire) {
         match reader.read(&mut chunk) {
             Ok(0) => {
                 // Only a still-running child needs another poll. On a wait
@@ -288,12 +296,12 @@ fn readiness_bounds_output_and_waits_for_both_eof_and_success() {
     let check = |body: &str, timeout| {
         fs::write(&binary, format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        probe(&binary, timeout, UnixStream::pair())
+        probe(&binary, timeout, UnixStream::pair(), &Probe::default())
     };
     let oauth =
         r#"echo '[{"id":"openai","connections":[{"type":"credential","method":"oauth"}]}]'"#;
     let normal = Duration::from_secs(2);
-    assert_eq!(sign_in(&binary), SignIn::Unknown);
+    assert_eq!(sign_in(&binary, &Probe::default()), SignIn::Unknown);
     assert_eq!(
         check(&format!("printf '%60000s' ''\n{oauth}"), normal),
         SignIn::OAuth
@@ -303,12 +311,13 @@ fn readiness_bounds_output_and_waits_for_both_eof_and_success() {
         check(&format!("{oauth}\nexec 1>&-\n/bin/sleep 0.1"), normal),
         SignIn::OAuth
     );
-    assert_eq!(sign_in(&binary), SignIn::OAuth);
+    assert_eq!(sign_in(&binary, &Probe::default()), SignIn::OAuth);
     assert_eq!(
         probe(
             &binary,
             normal,
-            Err(std::io::Error::other("no descriptors"))
+            Err(std::io::Error::other("no descriptors")),
+            &Probe::default()
         ),
         SignIn::Unknown
     );
@@ -316,6 +325,45 @@ fn readiness_bounds_output_and_waits_for_both_eof_and_success() {
         check(&format!("{oauth}\nprintf '%65536s' ''"), normal),
         SignIn::Unknown
     );
+}
+
+#[test]
+fn cancelling_readiness_reaps_the_probe_before_returning() {
+    if !in_probe_process("managed::cancelling_readiness_reaps_the_probe_before_returning") {
+        return;
+    }
+    use std::{
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+    let home = tempfile::tempdir().unwrap();
+    let binary = home.path().join("opencode");
+    fs::write(
+        &binary,
+        "#!/bin/sh\n/bin/sleep 10 &\necho started > \"$0.ready\"\nwait\n",
+    )
+    .unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    let stop = Probe::default();
+    let pair = UnixStream::pair().unwrap();
+    let observer = pair.0.try_clone().unwrap();
+    std::thread::scope(|scope| {
+        let job = scope.spawn(|| probe(&binary, Duration::from_secs(5), Ok(pair), &stop));
+        let start = Instant::now();
+        while !binary.with_extension("ready").exists() {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let start = Instant::now();
+        stop.cancel();
+        assert_eq!(job.join().unwrap(), SignIn::Unknown);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        eprintln!("Probe cancellation: {:?}", start.elapsed());
+    });
+    assert_eq!(drain_probe(observer), 0);
+    fs::remove_file(binary.with_extension("ready")).unwrap();
+    assert_eq!(sign_in(&binary, &stop), SignIn::Unknown);
+    assert!(!binary.with_extension("ready").exists());
 }
 
 #[test]
@@ -340,25 +388,35 @@ fn abandoned_probe_closes_the_helpers_inherited_stdout() {
         .unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
         let pair = UnixStream::pair().unwrap();
-        let mut observer = pair.0.try_clone().unwrap();
+        let observer = pair.0.try_clone().unwrap();
         let start = Instant::now();
         assert_eq!(
-            probe(&binary, Duration::from_millis(300), Ok(pair)),
+            probe(
+                &binary,
+                Duration::from_millis(300),
+                Ok(pair),
+                &Probe::default()
+            ),
             SignIn::Unknown
         );
         assert!(home.path().join("opencode.pid").exists());
         // EOF requires every inherited writer to close, including the helper
         // whose parent has already exited. Drain any excess response bytes.
-        observer.set_nonblocking(false).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(std::io::copy(&mut observer, &mut std::io::sink()));
-        });
-        rx.recv_timeout(Duration::from_secs(1))
-            .expect("probe helper still holds stdout")
-            .unwrap();
+        drain_probe(observer);
         assert!(start.elapsed() < Duration::from_secs(2));
     }
+}
+
+#[cfg(test)]
+fn drain_probe(mut observer: UnixStream) -> u64 {
+    observer.set_nonblocking(false).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(std::io::copy(&mut observer, &mut std::io::sink()));
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(1))
+        .expect("probe helper still holds stdout")
+        .unwrap()
 }
 
 #[test]
@@ -402,7 +460,19 @@ fn readiness_requires_one_recognized_openai_connection() {
     assert_eq!(account(b"not json"), SignIn::Unknown);
 }
 
-pub fn installed_status(review: &Review) -> String {
+#[derive(Default)]
+pub struct Probe {
+    cancelled: std::sync::atomic::AtomicBool,
+    running: std::sync::Mutex<()>,
+}
+impl Probe {
+    pub fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        drop(self.running.lock().unwrap());
+    }
+}
+pub fn installed_status(review: &Review, stop: &Probe) -> String {
     let binary = std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
             .filter(|dir| dir.is_absolute())
@@ -413,7 +483,9 @@ pub fn installed_status(review: &Review) -> String {
     // standalone process. Never export auth or treat a CLI on PATH as proof.
     let evidence = Evidence {
         installed: binary.is_some(),
-        sign_in: binary.as_deref().map_or(SignIn::Unknown, sign_in),
+        sign_in: binary
+            .as_deref()
+            .map_or(SignIn::Unknown, |b| sign_in(b, stop)),
         model_verified: false,
         policy_verified: false,
         isolation_verified: false,
@@ -434,7 +506,10 @@ pub fn installed_status(review: &Review) -> String {
 fn missing_runtime_preserves_manual_review() {
     let home = tempfile::tempdir().unwrap();
     if std::env::var_os("PATH").is_none() {
-        assert!(installed_status(&Review::default()).contains("Manual review available"));
+        assert!(
+            installed_status(&Review::default(), &Probe::default())
+                .contains("Manual review available")
+        );
         return;
     }
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
