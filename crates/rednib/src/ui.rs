@@ -2895,6 +2895,23 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         hits.clear();
         let area = frame.area().centered(Max(90), Max(25));
         clear_overlay(frame, area);
+        if let Some(a) = &panel.analysis {
+            let block = rule(Borders::ALL, controls.prefs.theme)
+                .title(" Suggest a review skill ")
+                .padding(Padding::horizontal(1));
+            let [body, status, keys] =
+                Layout::vertical([Fill(1), Length(1), Length(1)]).areas(block.inner(area));
+            frame.render_widget(block, area);
+            frame.render_widget(
+                Paragraph::new(description_lines(&a.text()).collect::<Vec<_>>())
+                    .wrap(Wrap { trim: false })
+                    .scroll((panel.scroll, 0)),
+                body,
+            );
+            frame.render_widget(safe(&panel.notice), status);
+            frame.render_widget(hotkeys(a.keys()), keys);
+            return;
+        }
         let block = rule(Borders::ALL, controls.prefs.theme)
             .title(" Review skill recommendations ")
             .padding(Padding::horizontal(1));

@@ -44,6 +44,7 @@ pub enum Command {
     RemoveRecent,
     Startup,
     Skills,
+    AnalyzeSkills,
     AnnotationHints,
     Monitored,
     Refresh,
@@ -99,7 +100,7 @@ impl Binding {
             | TogglePin
             | Refresh
             | Review(Action::TogglePreview) => "Inbox",
-            Questions | Feedback | Summary | Skills => "Review",
+            Questions | Feedback | Summary | Skills | AnalyzeSkills => "Review",
             Find | FindChange | FindRepo | Next | Previous => "Search",
             Fold | Split | DiffSigns | AnnotationHints => "Diff",
             Explore("threads") => "Discussions",
@@ -131,6 +132,9 @@ impl Binding {
             Task(task) => task.description(),
             Startup => "Choose what opens when you launch RedNib in this workspace.",
             Skills => "Search, edit and decide which personal review guidance to keep.",
+            AnalyzeSkills => {
+                "Select your feedback, notes and questions to suggest a repository rule."
+            }
             AnnotationHints => "Choose how many preview lines appear below annotated code.",
             Monitored => "Open the combined inbox for monitored repositories and followed changes.",
             Find => "Search the current file.",
@@ -318,7 +322,10 @@ impl Binding {
             Command::Summary if !controls.findings.enabled() => {
                 Some("Managed assistance disabled / available in demo")
             }
-            Command::Feedback | Command::Summary
+            Command::AnalyzeSkills if !controls.findings.installed => {
+                Some("Enable the installed agent preview first")
+            }
+            Command::Feedback | Command::Summary | Command::AnalyzeSkills
                 if pane.is_none() || controls.local.active.is_none() =>
             {
                 Some("Open a local review first")
@@ -451,6 +458,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
     use Action::*;
     use Command::*;
     let mut entries = vec![
+        (AnalyzeSkills,"Suggest a review skill","preferences analyze feedback comments notes questions",""),
         (Skills,"Review skill recommendations","preferences personal guidance suggestions approve disapprove modify",""),
         (AnnotationHints,"Annotation hints","display markers summaries comments notes asks instructions findings density preview lines",""),
         (
@@ -1341,6 +1349,7 @@ impl Controls {
         self.count = 0;
         match command {
             Command::Skills => self.open_skills(),
+            Command::AnalyzeSkills => self.analyze_skills(),
             Command::Startup | Command::AnnotationHints => {
                 let current = if command == Command::Startup {
                     Preference::Startup(self.startup())

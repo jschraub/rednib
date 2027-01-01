@@ -4,6 +4,7 @@ use rednib_core::{
 };
 
 pub enum Text<'a> {
+    Skill(&'a [(&'static str, &'a str)]),
     Question(&'a Answer, Option<&'a str>),
     Wording(writing::Request<'a>),
     Summary(&'a summary::Request),

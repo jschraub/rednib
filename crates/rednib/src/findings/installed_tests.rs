@@ -135,6 +135,7 @@ fn installed_controls() {
     assert_eq!(c.local.active.as_ref().unwrap().work.items.len(), 1);
     c.findings_key(&app, Esc);
     check_questions(&mut c, &mut app, &root);
+    check_skill(&mut c, &mut app, &root);
     check_summary(&mut c, &root);
     check_recovery(&mut c, &app, &root);
     check_inbox(&root);
@@ -365,6 +366,79 @@ fn check_questions(c: &mut Controls, app: &mut App, root: &Path) {
         rednib_infra::managed::installed::Reply::question(Default::default(), &answer, None);
     until(|| reply.poll() == Some(Err("Excluded question source")));
     c.question_key(app, Esc);
+}
+
+fn check_skill(c: &mut Controls, app: &mut App, root: &Path) {
+    use crate::controls::Command;
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    let send = KeyEvent::new(Char('g'), KeyModifiers::CONTROL);
+    let file = root.join("config.toml");
+    fs::write(&file, "").unwrap();
+    let _ = c.invoke(app, Command::AnalyzeSkills);
+    assert!(c.skills.is_none());
+    fs::write(&file, CONFIG).unwrap();
+    let prior = fs::read(root.join("requests")).unwrap();
+    let saved = c.local.active.as_ref().unwrap().work.clone();
+    let work = &mut c.local.active.as_mut().unwrap().work;
+    work.answers.clear();
+    work.items.truncate(1);
+    work.items[0].original.path = ".env".into();
+    c.analyze_skills();
+    assert!(draw(c, app).contains("Save a comment"));
+    c.skill_key(Esc.into());
+    c.local.active.as_mut().unwrap().work = saved;
+    let db = c.local.db.take();
+    c.storage = Some("\0".into());
+    c.analyze_skills();
+    assert!(c.skills.is_none());
+    c.storage = None;
+    c.local.db = db;
+    let _ = c.invoke(app, Command::AnalyzeSkills);
+    assert!(draw(c, app).contains("0 selected"));
+    for key in [
+        Enter,
+        PageDown,
+        PageUp,
+        Down,
+        Up,
+        Down,
+        Char(' '),
+        Enter,
+        Enter,
+    ] {
+        c.skill_key(key.into());
+    }
+    let screen = draw(c, app);
+    assert!(
+        screen.contains("Check bounds") && screen.contains("Send to agent"),
+        "{screen}"
+    );
+    fs::write(&file, "").unwrap();
+    c.skill_key(send);
+    assert!(draw(c, app).contains("reopen analysis"));
+    assert_eq!(fs::read(root.join("requests")).unwrap(), prior);
+    fs::write(file, CONFIG).unwrap();
+    c.skill_key(Esc.into());
+    c.skill_key(Enter.into());
+    fs::write(root.join("mode"), "429").unwrap();
+    c.skill_key(send);
+    c.skill_key(Down.into());
+    assert!(draw(c, app).contains("Analyzing selected"));
+    until(|| c.poll_skill());
+    assert!(draw(c, app).contains("quota"));
+    fs::write(root.join("mode"), "valid").unwrap();
+    c.skill_key(send);
+    until(|| c.poll_skill());
+    let screen = draw(c, app);
+    assert!(
+        screen.contains("Check bounds before indexing.") && screen.contains("Pending"),
+        "{screen}"
+    );
+    assert!(!c.poll_skill());
+    c.skill_key(Esc.into());
+    c.analyze_skills();
+    c.skill_key(Esc.into());
+    assert!(c.skills.is_none());
 }
 
 fn check_summary(c: &mut Controls, root: &Path) {

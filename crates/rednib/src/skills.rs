@@ -3,9 +3,11 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rednib_core::skills::{Action, Decision, List, Recommendation};
 use rednib_infra::sessions::Journal;
 use std::io;
+mod analysis;
 
 #[derive(Default)]
 pub struct Panel {
+    pub analysis: Option<analysis::Analysis>,
     owners: Vec<String>,
     owner: usize,
     list: List,
@@ -69,7 +71,7 @@ impl Panel {
         }
     }
     fn save(&mut self, db: &mut Journal, action: Action) {
-        let current = self.rows()[self.selected].0;
+        let current = self.rows().get(self.selected).map(|row| row.0);
         match db.change_recommendations(self.label(), self.version, action) {
             Ok((version, list)) => {
                 self.version = version;
@@ -77,7 +79,7 @@ impl Panel {
                 self.selected = self
                     .rows()
                     .iter()
-                    .position(|(i, _)| *i == current)
+                    .position(|(i, _)| Some(*i) == current)
                     .unwrap_or(0);
                 self.editing = None;
                 self.scroll = 0;
@@ -210,6 +212,10 @@ impl Controls {
         }
     }
     pub fn skill_key(&mut self, key: KeyEvent) {
+        if self.skills.as_ref().is_some_and(|p| p.analysis.is_some()) {
+            self.analysis_key(key);
+            return;
+        }
         if let (Some(panel), Some(db)) = (&mut self.skills, &mut self.local.db)
             && !panel.key(db, key)
         {
