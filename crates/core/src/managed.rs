@@ -1,5 +1,32 @@
 //! Runtime observations are separate from the reviewer's context approval.
 use crate::criteria::Review;
+use std::time::Duration;
+
+/// Only an authoritative terminal outcome can permit another execution.
+/// Agent-internal retries never enter this decision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Interruption {
+    Transient { retry_after: Duration },
+    Authentication,
+    Quota,
+    Blocked,
+    Unknown,
+    Deadline,
+    Cancelled,
+}
+
+impl Interruption {
+    pub fn restart_delay(self, review: &Review, restarts: u16) -> Option<Duration> {
+        let Self::Transient { retry_after } = self else {
+            return None;
+        };
+        if restarts >= review.max_retries.unwrap_or(0) {
+            return None;
+        }
+        let backoff = Duration::from_secs((1 << restarts.min(6)).min(60));
+        Some(backoff.max(retry_after))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignIn {

@@ -5,6 +5,7 @@ use rednib_core::{
 pub mod broker;
 pub mod recovery;
 pub mod results;
+pub mod retry;
 #[cfg(target_os = "linux")]
 pub mod sandbox;
 use std::{
