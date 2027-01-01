@@ -2,7 +2,7 @@ use super::*;
 use rednib_core::inbox::Pull;
 use rednib_infra::{
     github::{Failure, Github},
-    managed::installed,
+    managed::agents,
 };
 use std::sync::{
     Arc,
@@ -18,7 +18,7 @@ pub(super) struct Target {
     change: Change,
     reviewer: String,
     previous: Option<i64>,
-    verify: Box<dyn FnOnce() -> Result<(), &'static str> + Send>,
+    verify: rednib_app::agents::Verify,
 }
 pub(super) struct Preparation {
     stop: Arc<AtomicBool>,
@@ -254,7 +254,7 @@ impl Controls {
             {
                 return Err("Review or settings changed".into());
             }
-            let feed = installed::checked_review(
+            let feed = agents::checked_review(
                 job.approval,
                 &target.change,
                 job.review,
@@ -380,6 +380,30 @@ pub(super) fn check_failures(c: &mut Controls, app: &App) {
     .unwrap();
     fail.store(true, Ordering::Relaxed);
     assert!((checked.verify)().unwrap_err().contains("no inference"));
+    // A push after confirmation invalidates the journaled job before inference.
+    let job = c.inbox_job(fresh()).unwrap();
+    let target = job.inbox.unwrap();
+    let (saved, intent) = mpsc::channel();
+    let feed = agents::checked_review(
+        job.approval,
+        &target.change,
+        job.review,
+        |feed| {
+            saved.send(feed.id).unwrap();
+            Ok(())
+        },
+        Box::new(move || {
+            assert_eq!(intent.try_recv().unwrap(), job.id);
+            Err("PR changed / no inference requested")
+        }),
+    )
+    .unwrap();
+    let report = feed
+        .updates
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert!(report.findings.is_empty());
+    assert!(report.limitations.iter().any(|s| s.contains("PR changed")));
     let (tx, rx) = mpsc::channel();
     c.findings.preparing = Some(Preparation {
         result: rx,

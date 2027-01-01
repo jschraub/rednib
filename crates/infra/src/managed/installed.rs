@@ -298,16 +298,7 @@ fn execute(
     let _ = worker.join();
     result
 }
-pub fn review(
-    approval: Approval,
-    source: &rednib_core::Change,
-    settings: Review,
-    persist: impl FnOnce(&Feed) -> std::io::Result<()>,
-) -> std::io::Result<Feed> {
-    checked_review(approval, source, settings, persist, || Ok(()))
-}
-
-pub fn checked_review(
+pub(super) fn checked_review(
     approval: Approval,
     source: &rednib_core::Change,
     settings: Review,

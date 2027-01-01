@@ -1,7 +1,7 @@
 //! V1 registrations are compiled in. Metadata-only adapters have no runtime.
 use super::{Probe, Review, claude, installed, results::Feed};
 use crate::config::Writing;
-use rednib_app::agents::{Persist, Runtime, Text, select};
+use rednib_app::agents::{Persist, Runtime, Text, Verify, select};
 use rednib_core::{Change, context::Approval};
 
 type Pending = Box<dyn Fn() -> Option<Result<String, &'static str>> + Send>;
@@ -56,11 +56,21 @@ pub fn review(
     settings: Review,
     persist: impl FnOnce(&Feed) -> std::io::Result<()>,
 ) -> std::io::Result<Feed> {
+    checked_review(approval, source, settings, persist, Box::new(|| Ok(())))
+}
+pub fn checked_review(
+    approval: Approval,
+    source: &Change,
+    settings: Review,
+    persist: impl FnOnce(&Feed) -> std::io::Result<()>,
+    verify: Verify,
+) -> std::io::Result<Feed> {
     runtime(&settings).map_err(std::io::Error::other)?.review(
         approval,
         source,
         settings,
         Box::new(persist),
+        verify,
     )
 }
 pub struct Reply(Result<Pending, &'static str>);
@@ -87,8 +97,9 @@ impl Runtime for OpenCode {
         source: &Change,
         settings: Review,
         persist: Persist<'_, Feed>,
+        verify: Verify,
     ) -> std::io::Result<Feed> {
-        installed::review(approval, source, settings, persist)
+        installed::checked_review(approval, source, settings, persist, verify)
     }
     fn text(&self, settings: Review, request: Text<'_>) -> Self::Reply {
         let reply = match request {
