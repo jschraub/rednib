@@ -290,6 +290,7 @@ impl Controls {
         if !self.findings.poll() {
             return answered || written;
         }
+        self.save_installed();
         self.launch_queued(app);
         if self.findings.checkpoint().is_err() {
             self.notice = "Could not save partial agent results".into();

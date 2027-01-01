@@ -4,6 +4,7 @@ use rednib_core::publication::{Verdict, summary::Draft};
 use std::time::{Duration, Instant};
 
 pub struct Panel {
+    reply: Option<rednib_infra::managed::installed::Reply>,
     draft: Draft,
     text: String,
     candidate: Option<String>,
@@ -45,6 +46,7 @@ impl Panel {
         )
     }
     pub fn paste(&mut self, value: &str) {
+        self.reply = None;
         self.due = None;
         let value = value.replace("\r\n", "\n").replace('\r', "\n");
         if let Some(i) = &mut self.editing {
@@ -59,6 +61,22 @@ impl Panel {
         if self.due.is_none_or(|t| now < t) {
             return false;
         }
+        let generated = if let Some(reply) = &self.reply {
+            let Some(result) = reply.poll() else {
+                return false;
+            };
+            self.reply = None;
+            match result {
+                Ok(text) => Some(text),
+                Err(reason) => {
+                    self.due = None;
+                    self.status = reason.into();
+                    return true;
+                }
+            }
+        } else {
+            None
+        };
         self.due = None;
         let r = &self.draft.request;
         let lead = match r.verdict {
@@ -76,12 +94,19 @@ impl Panel {
         if let Some((title, rest)) = r.template.and_then(|s| s.split_once("\n\n")) {
             output = format!("{title}\n\n{output}\n\n{rest}");
         }
+        let live = generated.is_some();
+        let output = generated.unwrap_or(output);
         if self.text.is_empty() || r.template == Some(self.text.as_str()) {
             self.text = output;
         } else {
             self.candidate = Some(output);
         }
-        self.status = "Simulated wording ready · check the text before approval".into();
+        self.status = if live {
+            "OpenCode wording ready · check before approval"
+        } else {
+            "Simulated wording ready · check the text before approval"
+        }
+        .into();
         true
     }
 }
@@ -101,26 +126,47 @@ impl Controls {
         let work = &self.local.active.as_ref().unwrap().work;
         match Draft::prepare(work, None) {
             Err(e) => self.notice = e.into(),
-            Ok(draft) => {
-                self.summary = Some(Panel {
-                    draft,
-                    text: work.selection.summary.clone(),
-                    candidate: None,
-                    due: None,
-                    editing: None,
-                    status: if work.selection.outdated() {
-                        "Verdict changed · check existing text or generate an alternative"
-                    } else {
-                        "Inspect the input, then press g to simulate wording"
-                    }
-                    .into(),
-                    scroll: Reader::default(),
-                })
-            }
+            Ok(draft) => self.summary = Some(Panel {
+                reply: None,
+                draft,
+                text: work.selection.summary.clone(),
+                candidate: None,
+                due: None,
+                editing: None,
+                status: if self.findings.installed {
+                    "g sends writer input to OpenCode · active account can change · no OS sandbox"
+                } else if work.selection.outdated() {
+                    "Verdict changed · check existing text or generate an alternative"
+                } else {
+                    "Inspect the input, then press g to simulate wording"
+                }
+                .into(),
+                scroll: Reader::default(),
+            }),
         }
     }
     pub fn summary_key(&mut self, key: KeyEvent) {
         use KeyCode::*;
+        let settings = if self.findings.installed
+            && key.code == Char('g')
+            && self
+                .summary
+                .as_ref()
+                .is_some_and(|p| p.editing.is_none() && p.due.is_none())
+        {
+            let Some(s) = self.local.active.as_ref() else {
+                return;
+            };
+            match self.writer_settings(&s.source) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    self.summary.as_mut().unwrap().status = e;
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let p = self.summary.as_mut().unwrap();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if let Some(i) = &mut p.editing {
@@ -149,17 +195,21 @@ impl Controls {
             Esc => self.summary = None,
             PageDown => p.scroll.move_by(5),
             PageUp => p.scroll.move_by(-5),
-            Char('g') if p.candidate.is_none() => {
+            Char('g') if p.candidate.is_none() && p.due.is_none() => {
+                p.reply = settings
+                    .map(|r| rednib_infra::managed::installed::Reply::summary(r, &p.draft.request));
                 p.due = Some(Instant::now() + Duration::from_millis(350));
                 p.status = "Generating · editing cancels the request".into();
             }
             Char('x') => {
+                p.reply = None;
                 p.due = None;
                 p.draft.request.extra = None;
                 p.status = "Extra context removed".into()
             }
             Char('d') => p.candidate = None,
             Char('e') => {
+                p.reply = None;
                 p.due = None;
                 p.editing = Some(p.text.len());
                 p.status = "Review the edited summary before saving".into()

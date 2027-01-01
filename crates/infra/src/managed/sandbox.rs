@@ -1065,7 +1065,10 @@ mod tests {
                 feed.cancel();
                 feed.cancel();
                 assert!(start.elapsed() < Duration::from_millis(100));
-                assert_eq!(feed.report.limitations, ["Cancelled by reviewer"]);
+                assert_eq!(
+                    feed.report.limitations,
+                    ["Cancelled by reviewer / remote outcome unknown"]
+                );
             } else {
                 feed.report = feed.updates.recv_timeout(Duration::from_secs(3)).unwrap();
                 while feed.report.status == rednib_core::findings::Status::Running {

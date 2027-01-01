@@ -141,7 +141,7 @@ impl Binding {
             LeftPane => "Move focus to the pane on the left.",
             Details => "Inspect the change description, revisions and diff coverage.",
             Context => "Inspect and select material for one Managed investigation.",
-            Questions => "Review saved instructions and ask selected questions in the demo.",
+            Questions => "Review saved instructions and ask selected questions.",
             Summary => {
                 "Inspect selected comments and draft a local summary for the chosen verdict."
             }
@@ -149,21 +149,17 @@ impl Binding {
                 "Compare earlier evidence and record a local follow-up without starting an agent."
             }
             Readiness => "Check OpenCode and required instructions without sending code.",
-            StartAgent => {
-                "Confirm a simulated run in demo mode. Live assistance requires verified isolation and billing."
-            }
+            StartAgent => "Inspect the selected context before starting a review.",
             Findings => "Inspect findings as they arrive, including evidence and coverage.",
             AgentQueue(action) => match action {
-                QueueAction::Discard => {
-                    "Remove interrupted demo results without restarting inference."
-                }
+                QueueAction::Discard => "Remove interrupted results without restarting inference.",
                 QueueAction::Pause => "Finish active reviews and hold waiting reviews.",
                 QueueAction::Resume => "Recheck waiting reviews and fill available slots.",
                 QueueAction::First | QueueAction::Last => {
                     "Change the highlighted PR's position in the waiting queue."
                 }
                 QueueAction::Cancel => "Stop the highlighted review. Keep partial results.",
-                QueueAction::CancelAll => "Stop all simulated reviews. Keep partial results.",
+                QueueAction::CancelAll => "Stop all agent reviews. Keep partial results.",
             },
             Overview => "See agent activity, patch coverage, omissions and outstanding findings.",
             Setup => "Preview criteria and edit the private brief without starting an agent.",
@@ -316,7 +312,7 @@ impl Binding {
             Command::Explore(_) if pane.is_none() || app.showing_details() => {
                 Some("Open a diff first")
             }
-            Command::Summary if !controls.findings.demo => {
+            Command::Summary if !controls.findings.enabled() => {
                 Some("Managed assistance disabled / available in demo")
             }
             Command::Feedback | Command::Summary
@@ -325,7 +321,7 @@ impl Binding {
                 Some("Open a local review first")
             }
             Command::Questions
-                if !controls.findings.demo
+                if !controls.findings.enabled()
                     || pane.is_none()
                     || !controls
                         .local
@@ -333,7 +329,7 @@ impl Binding {
                         .as_ref()
                         .is_some_and(crate::questions::available) =>
             {
-                Some("Save an instruction with I in a demo diff first")
+                Some("Save an instruction with I in an assisted review first")
             }
             Command::Details | Command::Setup | Command::Context | Command::Readiness
                 if pane.is_none() =>
@@ -346,11 +342,11 @@ impl Binding {
             {
                 Some("Select a change first")
             }
-            Command::StartAgent if !controls.findings.demo => {
+            Command::StartAgent if !controls.findings.enabled() => {
                 Some("Managed assistance disabled / Check OpenCode readiness")
             }
             Command::StartAgent if controls.findings.running() => {
-                Some("A simulated review is running")
+                Some("An agent review is running")
             }
             Command::Setup
             | Command::Feedback
@@ -1410,6 +1406,7 @@ impl Controls {
                     self.configuration = Reader::default();
                     self.inspect = true;
                     self.readiness = Some("Checking local requirements…".into());
+                    let installed = self.findings.installed;
                     std::thread::spawn(move || {
                         let status = rednib_infra::config::resolve(
                             &path,
@@ -1418,7 +1415,14 @@ impl Controls {
                         )
                         .and_then(|cfg| cfg.criteria(&project, &setup))
                         .map(|criteria| {
-                            rednib_infra::managed::installed_status(&criteria.review, &probe)
+                            if installed {
+                                rednib_infra::managed::installed::readiness(
+                                    &criteria.review,
+                                    &probe,
+                                )
+                            } else {
+                                rednib_infra::managed::installed_status(&criteria.review, &probe)
+                            }
                         })
                         .unwrap_or_else(|_| {
                             "Cannot verify review configuration / check settings".into()

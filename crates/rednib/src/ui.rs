@@ -1858,7 +1858,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     } else {
         Command::StartAgent
     };
-    let show_agent = controls.findings.demo && controls.explorer.preview.is_none();
+    let show_agent = controls.findings.enabled() && controls.explorer.preview.is_none();
     if header.height > 1 {
         let notice = safe(controls.feedback());
         let status = if let Some(refresh) = &controls.refresh_status {
@@ -2334,11 +2334,19 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
     };
     clear_overlay(frame, area);
     let title = if p.wording.open {
-        " Review wording · Demo "
+        if p.demo {
+            " Review wording · Demo "
+        } else {
+            " Review wording · OpenCode "
+        }
     } else if p.batch {
         " Review selected changes "
     } else if p.launch.is_some() {
-        " Start demo review "
+        if p.demo {
+            " Start demo review "
+        } else {
+            " Start OpenCode review "
+        }
     } else if p.overview {
         " Review overview "
     } else {
@@ -2394,7 +2402,14 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                     Status::Incomplete => "Incomplete",
                     _ => "Finished",
                 };
-                lines.push(field("Demo review", state.into()));
+                lines.push(field(
+                    if p.demo {
+                        "Demo review"
+                    } else {
+                        "OpenCode review"
+                    },
+                    state.into(),
+                ));
                 lines.push(Line::default());
                 lines.push("Coverage".bold().into());
                 lines.push(field(
@@ -2482,7 +2497,7 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                             "[w] Review wording"
                         });
                     } else if a.wording_requested {
-                        labels.push("Wording requested (demo)");
+                        labels.push("Wording requested");
                     }
                     if a.blocking {
                         labels.push("Blocking");

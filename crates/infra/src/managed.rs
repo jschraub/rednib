@@ -3,6 +3,7 @@ use rednib_core::{
     managed::{Evidence, SignIn},
 };
 pub mod broker;
+pub mod installed;
 pub mod recovery;
 pub mod results;
 pub mod retry;
@@ -800,13 +801,16 @@ fn review_model_discovery_is_exact_and_never_grants_access() {
     assert!(check("echo openai/review").contains("unavailable"));
 }
 
-pub fn installed_status(review: &Review, stop: &Probe) -> String {
-    let binary = std::env::var_os("PATH").and_then(|paths| {
+fn installed_binary() -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
             .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join("opencode"))
             .find(|p| p.is_file())
-    });
+    })
+}
+pub fn installed_status(review: &Review, stop: &Probe) -> String {
+    let binary = installed_binary();
     // No supported proof yet binds the installed subscription to a restricted
     // standalone process. Never export auth or treat a CLI on PATH as proof.
     let evidence = Evidence {

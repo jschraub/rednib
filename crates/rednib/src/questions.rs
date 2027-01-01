@@ -43,6 +43,7 @@ struct Parked {
 }
 #[derive(Default)]
 pub struct Panel {
+    pub installed: bool,
     follow_up: Option<String>,
     references: Vec<rednib_core::annotation::Location>,
     pending: Vec<(Option<i64>, Answer)>,
@@ -57,6 +58,8 @@ pub struct Panel {
     pub scroll: Reader,
 }
 struct Question {
+    reply: Option<rednib_infra::managed::installed::Reply>,
+    error: Option<String>,
     index: usize,
     item: Item,
     marked: bool,
@@ -72,6 +75,8 @@ impl Question {
     fn new(index: usize, item: &Item) -> Self {
         Self {
             index,
+            reply: None,
+            error: None,
             item: item.clone(),
             marked: false,
             due: None,
@@ -124,6 +129,8 @@ impl crate::Controls {
                     {
                         self.notice = e;
                         p.open = false;
+                    } else {
+                        self.dispatch_questions();
                     }
                 }
                 KeyCode::Char('e' | 'R' | ' ' | 'f' | 'o') | KeyCode::Enter => (),
@@ -201,7 +208,55 @@ impl crate::Controls {
         ) {
             self.notice = e;
             self.questions.open = false;
+        } else {
+            self.dispatch_questions();
         }
+    }
+    fn dispatch_questions(&mut self) {
+        if !self.findings.installed
+            || !self
+                .questions
+                .rows
+                .iter()
+                .any(|q| q.request.is_some() && q.reply.is_none())
+        {
+            return;
+        }
+        let settings = self
+            .local
+            .active
+            .as_ref()
+            .ok_or("Reopen review".to_owned())
+            .and_then(|s| self.installed_settings(&s.source));
+        for q in self
+            .questions
+            .rows
+            .iter_mut()
+            .filter(|q| q.request.is_some() && q.reply.is_none() && q.version.is_some())
+        {
+            let request = q.request.as_ref().unwrap();
+            q.error = None;
+            match &settings {
+                Ok(review) => {
+                    q.reply = Some(rednib_infra::managed::installed::Reply::question(
+                        review.clone(),
+                        request,
+                        q.selected_answer
+                            .and_then(|i| q.answers.get(i))
+                            .map(|a| a.text.as_str()),
+                    ))
+                }
+                Err(e) => q.interrupt(e.clone()),
+            }
+        }
+    }
+}
+impl Question {
+    fn interrupt(&mut self, reason: String) {
+        self.error = Some(reason);
+        self.interrupted = self.version.take().zip(self.request.take());
+        self.reply = None;
+        self.due = None;
     }
 }
 impl Panel {
@@ -438,9 +493,30 @@ impl Panel {
         let mut changed = std::mem::take(&mut self.save_on_return);
         for q in &mut self.rows {
             if q.due.is_some_and(|due| now >= due) {
+                let live = if self.installed {
+                    let Some(result) = q
+                        .reply
+                        .as_ref()
+                        .map(|r| r.poll())
+                        .unwrap_or(Some(Err("OpenCode interrupted")))
+                    else {
+                        continue;
+                    };
+                    q.reply = None;
+                    match result {
+                        Ok(text) => Some(text),
+                        Err(e) => {
+                            q.interrupt(e.into());
+                            changed = true;
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
                 let loc = q.item.location();
                 let mut answer = q.request.take().unwrap();
-                answer.text = match (answer.follow_up.as_ref(), answer.references.len()) {
+                answer.text = live.unwrap_or_else(||match (answer.follow_up.as_ref(), answer.references.len()) {
                     (Some(_), _) => format!(
                         "Partial · Simulated follow-up to answer {}. The pinned selection spans lines {}–{}. Runtime behavior remains unverified.",
                         q.answers.len(),
@@ -454,7 +530,7 @@ impl Panel {
                     (_, n) => format!(
                         "Partial · Simulated comparison with {n} additional references. Cross-file behavior remains unverified."
                     ),
-                };
+                });
                 self.pending.push((q.version.take(), answer.clone()));
                 q.answers.push(answer);
                 q.selected_answer = Some(q.answers.len() - 1);
@@ -641,6 +717,13 @@ impl Panel {
             q.item.text,
             loc.source
         );
+        if self.installed {
+            text.insert_str(0,"OpenCode · active account can change · no OS sandbox\nSend selected questions, code and references. Follow-ups include the selected answer.\n");
+        }
+        if let Some(e) = &q.error {
+            text.push_str(e);
+            text.push('\n')
+        }
         if let Some((_, a)) = &q.interrupted {
             text.push_str(if q.earlier{
                 "Earlier question · the saved instruction changed. Restart is unavailable.\nDiscard ignores any outstanding reply and keeps saved answers.\n"

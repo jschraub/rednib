@@ -22,12 +22,55 @@ pub struct Feed {
     pub updates: Receiver<Report>,
 }
 impl Feed {
+    pub fn snapshot(&self, generation: i64) -> rednib_core::session::SavedReport {
+        rednib_core::session::SavedReport {
+            generation,
+            pins: self.report.pins.clone(),
+            patches: self.patches.clone(),
+            findings: self.report.findings.clone(),
+            covered: self.report.covered.clone(),
+            complete: matches!(self.report.status, Status::Complete | Status::Empty),
+            started: self.started,
+        }
+    }
+    pub fn restore(approval: &Approval, saved: &rednib_core::session::SavedReport) -> Option<Self> {
+        if &saved.pins != approval.pins()
+            || saved.patches.iter().any(|p| approval.patch(p).is_none())
+            || saved
+                .findings
+                .iter()
+                .any(|f| !saved.patches.contains(&f.path) || f.validate(approval).is_err())
+            || saved.covered.iter().any(|p| !saved.patches.contains(p))
+            || (saved.complete
+                && super::recovery::now().saturating_sub(saved.started) >= 90 * 86400)
+        {
+            return None;
+        }
+        let mut feed = Self::channel(approval).0;
+        feed.started = saved.started;
+        feed.patches.clone_from(&saved.patches);
+        feed.report.findings.clone_from(&saved.findings);
+        feed.report.covered.clone_from(&saved.covered);
+        feed.report.status = if !saved.complete {
+            feed.report.limitations.push(
+                "Interrupted / provider outcome unknown / restart explicitly or discard".into(),
+            );
+            Status::Incomplete
+        } else if saved.findings.is_empty() {
+            Status::Empty
+        } else {
+            Status::Complete
+        };
+        Some(feed)
+    }
     pub fn cancel(&mut self) {
         if self.report.status == Status::Running {
             let _ = self.stop.send(());
             self.updates = std::sync::mpsc::channel().1;
             self.report.status = Status::Incomplete;
-            self.report.limitations.push("Cancelled by reviewer".into());
+            self.report
+                .limitations
+                .push("Cancelled by reviewer / remote outcome unknown".into());
         }
     }
     pub(super) fn channel(approval: &Approval) -> (Self, SyncSender<Report>, Receiver<()>) {
@@ -182,7 +225,7 @@ impl<'a> Stream<'a> {
             update(&self.report);
         }
     }
-    fn response(&mut self, text: &str) {
+    pub(super) fn response(&mut self, text: &str) {
         let Ok(response) = serde_json::from_str::<Response>(text) else {
             self.invalid("Invalid response schema", text);
             return;
@@ -320,6 +363,21 @@ mod tests {
         Preview::new("work", &source, &Default::default(), &Default::default())
             .approve()
             .unwrap()
+    }
+    #[test]
+    fn stored_report_is_bound_to_approved_paths_and_revision() {
+        let a = approval();
+        let mut saved = Feed::channel(&a).0.snapshot(1);
+        saved.complete = true;
+        assert_eq!(
+            Feed::restore(&a, &saved).unwrap().report.status,
+            Status::Empty
+        );
+        saved.covered.push("excluded".into());
+        assert!(Feed::restore(&a, &saved).is_none());
+        saved.covered.clear();
+        saved.started = 0;
+        assert!(Feed::restore(&a, &saved).is_none());
     }
     fn finding() -> Value {
         json!({"path":"lib.rs","side":"After","first":1,"last":2,"message":"Missing bounds check","severity":"high","confidence":"medium","category":"correctness","evidence":"Index from request","remedy":"Validate index","limitations":[]})
