@@ -1707,7 +1707,7 @@ impl Live {
                     self.retry = now() + 60;
                 }
                 c.workspace = format!(
-                    "{}: {} [r] Retry",
+                    "{} / {label}: {} [r] Retry",
                     if self.updated.is_some() {
                         "Stale"
                     } else {
@@ -2082,7 +2082,7 @@ esac"#);
     assert_eq!(app.changes[0].id, 31);
     assert!(cached.refresh_status().unwrap().contains("cached"));
     wait(&mut cached, &mut app, &mut c);
-    assert!(c.workspace.contains("Stale") && !c.workspace.contains("private"));
+    assert!(c.workspace.contains("Stale / team/api") && !c.workspace.contains("private"));
     assert_eq!(app.changes[0].id, 31);
     assert!(cached.limited_until > now());
     let mut linked = cached.source.clone();
