@@ -80,6 +80,8 @@ Delegate AI authentication to installed agents through supported interfaces. Dis
 
 Use `skills` for all skill requirements, by installed name or path to `SKILL.md`. If a selected skill cannot be resolved, name it and block the affected run until the reviewer restores it or changes the selection. Manual review stays available.
 
+The Managed OpenCode check currently accepts instruction-only skills beneath `$XDG_CONFIG_HOME/opencode/skills` (default `~/.config/opencode/skills`). A name such as `review` selects `review/SKILL.md`. An explicit path may also select a nested skill. Below the skills root, directory symlinks, extra files, executable Markdown and linked `SKILL.md` files block the check. Each Markdown file must contain nonempty UTF-8 text without NUL bytes and fit in 64 KiB.
+
 Use existing coding standards as guidance for assessing the change. Instructions about committing or deployment grant no permissions. Avoid repeating instructions when the runtime confirms their inclusion. In the context preview distinguish inherited instructions, explicit additions, trusted repository guidance and inputs whose inclusion cannot be verified.
 
 Resolve installed skills by name and read selected `SKILL.md` directories and external Markdown criteria in place. Use the installed agent's configuration for capabilities and permissions. RedNib can narrow existing permissions. Never rewrite the agent's settings. Keep discovery results in memory only and revalidate at launch. Reuse compatible trust decisions. For version-specific approvals, remember only the source, approved content identifier and scope.
