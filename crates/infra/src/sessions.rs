@@ -3,6 +3,7 @@ use rednib_core::{
     session::{Session, Work},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+mod skills;
 use std::{
     io::{self, Error},
     os::unix::fs::DirBuilderExt,
@@ -163,6 +164,7 @@ impl Journal {
             tx.execute_batch("CREATE TABLE IF NOT EXISTS writers(id INTEGER PRIMARY KEY, owner TEXT, generation INTEGER NOT NULL, expires INTEGER, submitting INTEGER NOT NULL DEFAULT 0); PRAGMA user_version=1;").map_err(Error::other)?;
         }
         tx.execute_batch("CREATE TABLE IF NOT EXISTS review_visits(visit INTEGER PRIMARY KEY,review_id INTEGER UNIQUE NOT NULL REFERENCES reviews(id) ON DELETE CASCADE);").map_err(Error::other)?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS skill_recommendations(reviewer TEXT PRIMARY KEY, version INTEGER NOT NULL, items TEXT NOT NULL);").map_err(Error::other)?;
         tx.prepare(
             "SELECT id,reviewer,repo,proposal,source,work,version,state,updated FROM reviews",
         )

@@ -9,6 +9,7 @@ pub mod managed;
 pub mod presentation;
 pub mod reconcile;
 pub mod session;
+pub mod skills;
 pub mod source;
 pub mod tree;
 pub mod writing;
