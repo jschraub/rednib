@@ -88,6 +88,11 @@ and rendered message. The reader stops after 2 MiB of process output.
 An interrupted stream or failed exit keeps earlier evidence and marks the
 review incomplete. The normal `--demo` command still runs without OpenCode.
 
+On Linux, Bubblewrap follows the lifetime of the thread that spawned it.
+RedNib keeps that thread alive until the supervisor reaps the sandbox.
+The ignored `standalone_` tests also check that a helper in a separate
+session releases stdout after cancellation and after killing its launcher.
+
 Use disposable repositories and simulated publication endpoints. Evaluate the [platform isolation candidates](architecture.md#managed-agents) in [prototype #23](https://github.com/jschraub/rednib/issues/23) before production agent execution. Gate each runtime and platform independently. Until verified, keep manual review available and explain why assistance is disabled.
 
 - Verify credential isolation, refresh, expiry and cleanup without invalidating the installed sign-in. Verify provider-only network access and prevent unauthorized auxiliary inference.
