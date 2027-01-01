@@ -2,6 +2,8 @@
 use crate::github::{Failure, name};
 use rednib_core::inbox::{MergePermissions, Pull};
 use serde::Deserialize;
+mod monitor;
+pub use monitor::monitored;
 use std::{
     collections::HashSet,
     io::Write,
@@ -111,7 +113,7 @@ fn id(value: &str, kind: &str) -> Result<u64, Failure> {
 }
 
 fn page(
-    mut cli: Command,
+    cli: Command,
     path: &str,
     cursor: Option<&str>,
     target: Option<u64>,
@@ -125,6 +127,13 @@ fn page(
             "state": if target.is_some() { "all" } else { "opened" }
         }
     });
+    graphql(cli, body)
+}
+
+fn graphql<T: serde::de::DeserializeOwned>(
+    mut cli: Command,
+    body: serde_json::Value,
+) -> Result<T, Failure> {
     let mut child = cli
         .current_dir("/")
         .args(["api", "--hostname", "gitlab.com", "graphql", "--input", "-"])
@@ -177,6 +186,18 @@ fn read_inbox(
     stop: &AtomicBool,
     command: impl Fn() -> Command,
 ) -> Result<(u64, Vec<Pull>), Failure> {
+    let result = collect(login, uid, path, stop, |cursor| {
+        page(authenticated(command(), token_env)?, path, cursor, target)
+    })?;
+    match (target, result.1.as_slice()) {
+        (Some(_), []) => Err(Failure::Denied),
+        (Some(n), [mr]) if mr.number == n => Ok(result),
+        (None, rows) if rows.iter().all(|p| p.outcome.is_none()) => Ok(result),
+        _ => Err(Failure::Invalid),
+    }
+}
+
+fn authenticated(mut cli: Command, token_env: Option<&str>) -> Result<Command, Failure> {
     let token = token_env
         .map(|key| {
             std::env::var(key)
@@ -185,33 +206,33 @@ fn read_inbox(
                 .ok_or(Failure::Credentials)
         })
         .transpose()?;
-    let result = collect(login, uid, path, stop, |cursor| {
-        let mut cli = command();
-        cli.env_clear().envs(std::env::vars_os().filter(|(key, _)| {
-            matches!(
-                key.to_str(),
-                Some(
-                    "HOME"
-                        | "PATH"
-                        | "GLAB_CONFIG_DIR"
-                        | "XDG_CONFIG_HOME"
-                        | "XDG_DATA_HOME"
-                        | "XDG_RUNTIME_DIR"
-                        | "DBUS_SESSION_BUS_ADDRESS"
-                )
+    cli.env_clear().envs(std::env::vars_os().filter(|(key, _)| {
+        matches!(
+            key.to_str(),
+            Some(
+                "HOME"
+                    | "PATH"
+                    | "GLAB_CONFIG_DIR"
+                    | "XDG_CONFIG_HOME"
+                    | "XDG_DATA_HOME"
+                    | "XDG_RUNTIME_DIR"
+                    | "DBUS_SESSION_BUS_ADDRESS"
             )
-        }));
-        if let Some(value) = &token {
-            cli.env("GITLAB_TOKEN", value);
-        }
-        page(cli, path, cursor, target)
-    })?;
-    match (target, result.1.as_slice()) {
-        (Some(_), []) => Err(Failure::Denied),
-        (Some(n), [mr]) if mr.number == n => Ok(result),
-        (None, rows) if rows.iter().all(|p| p.outcome.is_none()) => Ok(result),
-        _ => Err(Failure::Invalid),
+        )
+    }));
+    if let Some(value) = &token {
+        cli.env("GITLAB_TOKEN", value);
     }
+    Ok(cli)
+}
+
+fn verified(viewer: Option<Viewer>, login: &str, uid: &mut Option<u64>) -> Result<u64, Failure> {
+    let viewer = viewer.ok_or(Failure::Rejected)?;
+    let user = id(&viewer.id, "User")?;
+    if !viewer.username.eq_ignore_ascii_case(login) || *uid.get_or_insert(user) != user {
+        return Err(Failure::Mismatch);
+    }
+    Ok(user)
 }
 
 fn collect(
@@ -239,11 +260,7 @@ fn collect(
             return Err(Failure::Invalid);
         }
         let data = response.data.ok_or(Failure::Invalid)?;
-        let viewer = data.current_user.ok_or(Failure::Rejected)?;
-        let user = id(&viewer.id, "User")?;
-        if !viewer.username.eq_ignore_ascii_case(login) || *uid.get_or_insert(user) != user {
-            return Err(Failure::Mismatch);
-        }
+        let user = verified(data.current_user, login, &mut uid)?;
         let project = data.project.ok_or(Failure::Denied)?;
         let repo_id = id(&project.id, "Project")?;
         if !project.full_path.eq_ignore_ascii_case(path) || *repo.get_or_insert(repo_id) != repo_id
