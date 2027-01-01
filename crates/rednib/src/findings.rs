@@ -78,10 +78,14 @@ impl Panel {
     pub fn queue_action_available(&self, action: QueueAction, workspace: &str, c: &Change) -> bool {
         use QueueAction::*;
         let waiting = self.queued(workspace, c);
+        let owns_queue = self
+            .queued
+            .front()
+            .is_some_and(|job| job.workspace == workspace);
         self.demo
             && match action {
-                Pause => !self.paused && !self.queued.is_empty(),
-                Resume => self.paused && !self.queued.is_empty(),
+                Pause => !self.paused && owns_queue,
+                Resume => self.paused && owns_queue,
                 First | Last => waiting && self.queued.len() > 1,
                 Cancel => {
                     waiting
@@ -89,7 +93,13 @@ impl Panel {
                             .current(workspace, c)
                             .is_some_and(|r| r.report.status == Status::Running)
                 }
-                CancelAll => self.running(),
+                CancelAll => {
+                    owns_queue
+                        || self
+                            .runs
+                            .iter()
+                            .any(|r| r.workspace == workspace && r.report.status == Status::Running)
+                }
             }
     }
     fn adjust(&mut self, action: QueueAction, workspace: &str, c: &Change) {
@@ -108,12 +118,13 @@ impl Panel {
                 }
             }
             Cancel | CancelAll => {
-                self.queued
-                    .retain(|j| action != CancelAll && !j.matches(workspace, c));
+                self.queued.retain(|j| {
+                    j.workspace != workspace || (action != CancelAll && !j.matches(workspace, c))
+                });
                 for r in &mut self.runs {
-                    if r.report.status == Status::Running
-                        && (action == CancelAll
-                            || (r.workspace == workspace && r.project == c.project && r.id == c.id))
+                    if r.workspace == workspace
+                        && r.report.status == Status::Running
+                        && (action == CancelAll || (r.project == c.project && r.id == c.id))
                     {
                         // Drop only the simulated producer's receiver. Retain every
                         // validated finding already delivered to this panel.
@@ -349,6 +360,11 @@ impl Controls {
             rednib_infra::config::resolve(file, self.selected.as_deref(), None).ok()
         });
         while self.findings.active_count() < config.as_ref().map_or(3, limit)
+            && self
+                .findings
+                .queued
+                .front()
+                .is_some_and(|job| job.workspace == workspace)
             && let Some(job) = self.findings.queued.pop_front()
         {
             if self.findings.demo
@@ -667,6 +683,28 @@ fn ten_jobs_recheck_guidance_identity_and_pins_without_stealing_focus() {
     use crate::controls::Command;
     use QueueAction::*;
     use std::fs;
+    // Isolate the installed skill directory without changing other test threads.
+    let home = tempfile::tempdir().unwrap();
+    let Some(root) = std::env::var_os("REDNIB_QUEUE_FIXTURE") else {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        let status = child
+            .env_clear()
+            .env("HOME", home.path())
+            .env("REDNIB_QUEUE_FIXTURE", home.path())
+            .envs(std::env::vars_os().filter(|(key, _)| key == "LLVM_PROFILE_FILE"))
+            .args([
+                "--exact",
+                "findings::ten_jobs_recheck_guidance_identity_and_pins_without_stealing_focus",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let skill = std::path::PathBuf::from(root).join(".config/opencode/skills/review");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::create_dir(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "Check error handling").unwrap();
     let mut app = App::load(&Demo);
     let original = Demo::pinned(&app.changes[0]).unwrap();
     app.changes = (1..=10)
@@ -677,9 +715,8 @@ fn ten_jobs_recheck_guidance_identity_and_pins_without_stealing_focus() {
         })
         .collect();
     app.state.selected = Some(10);
-    let home = tempfile::tempdir().unwrap();
     let file = home.path().join("config.toml");
-    let config = "max_reviews=4\n[agent_limits]\nopencode=3\n[workspace]\nmax_reviews=5\ngithub='sam'\n[workspace.overrides.'demo/repo1'.review]\ndepth='thorough'\n";
+    let config = "max_reviews=4\n[agent_limits]\nopencode=3\n[workspace]\nmax_reviews=5\ngithub='sam'\n[workspace.overrides.'demo/repo1'.review]\ndepth='thorough'\n[workspace.overrides.'demo/repo7'.review]\nskills=['review']\n";
     fs::write(&file, config).unwrap();
     let mut c = Controls::default();
     c.config = Some(file.clone());
@@ -734,18 +771,21 @@ fn ten_jobs_recheck_guidance_identity_and_pins_without_stealing_focus() {
     let _ = c.invoke(&mut app, Command::AgentQueue(Resume));
     assert_eq!(c.findings.runs.len(), 6);
     assert_eq!(c.findings.active_count(), 3);
-    fs::write(
-        &file,
-        format!(
-            "{config}\n[workspace.overrides.'demo/repo7'.review]\nskills=['unavailable/skill']\n"
-        ),
-    )
-    .unwrap();
+    c.storage = Some("other".into());
+    c.queue_action(&app, CancelAll);
+    assert_eq!(c.findings.active_count(), 3);
+    assert!(c.findings.visible("other", &app.changes[0]).is_none());
+    assert!(c.findings.waiting_label("other", &app.changes[9]).is_none());
+    fs::write(skill.join("new-tool.sh"), "exit 1").unwrap();
     c.findings.queued[1].account = Some("other".into());
     app.changes[8].comparison.as_mut().unwrap().pins.head = "a".repeat(40).try_into().unwrap();
     for run in &mut c.findings.runs {
         run.report.status = Status::Empty;
     }
+    c.launch_queued(&app);
+    assert_eq!(c.findings.queued.len(), 4);
+    assert!(c.findings.skipped.is_empty());
+    c.storage = None;
     c.launch_queued(&app);
     assert_eq!(c.findings.runs.len(), 7);
     for change in &app.changes[6..9] {
