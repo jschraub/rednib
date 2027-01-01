@@ -11,6 +11,7 @@ pub mod reconcile;
 pub mod session;
 pub mod source;
 pub mod tree;
+pub mod writing;
 #[derive(Debug, Default, PartialEq, Eq, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Change {
     #[serde(default)]
