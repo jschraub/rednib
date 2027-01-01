@@ -63,6 +63,24 @@ def step(master, keys):
     return receive(master, FRAME)
 
 
+def completed(fd, initial, ready):
+    """Allow unrelated repaints, but only match through a complete frame."""
+    data = bytearray(initial)
+    deadline = time.monotonic() + 5
+    while True:
+        end = data.rfind(FRAME)
+        if end >= 0 and ready(data[:end]):
+            return bytes(data)
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            raise AssertionError(("expected terminal state", data[-400:]))
+        chunk = os.read(fd, 65536)
+        assert chunk, "terminal closed early"
+        data.extend(chunk)
+        if fd in headers:
+            headers[fd].extend(chunk)
+
+
 @contextmanager
 def session(command, home, width=120, mono=False, failure=False, port=None, crash=False):
     master, slave = pty.openpty()
@@ -236,7 +254,7 @@ def cached_inbox(binary, home):
         # so a late shell cannot recreate the file during home cleanup.
         helper.write_text("#!/bin/sh\nexit 1\n")
         step(fd, DOWN)
-        details = step(fd, b"\r")
+        details = completed(fd, step(fd, b"\r"), lambda frame: b"Diff" in frame)
         assert b"Diff" in details and "│".encode() not in details
         step(fd, b"\x1b")
         assert "📌".encode() in step(fd, b"P")
@@ -257,7 +275,7 @@ def cached_inbox(binary, home):
                 step(fd, bytes([ch]))
             assert b"No proposed" in step(fd, b"\r")
             assert b"Fix2" in step(fd, b"\x1b")
-            opened = step(fd, b"\r")
+            opened = completed(fd, step(fd, b"\r"), lambda frame: b"Fix3" in frame and b"Diff" in frame)
             assert b"Fix3" in opened and b"Diff" in opened, opened[:350]
             assert b"Fix2" in step(fd, b"\x1b")
         os.write(fd, b"q")
@@ -287,6 +305,7 @@ def cached_inbox(binary, home):
         assert b"Fix2" in data
         os.write(fd,b"q")
     with session([binary,"--github","sam","org/other"],home) as (fd,_,data):
+        data = completed(fd, data, lambda frame: b"org/other" in frame)
         assert b"Fix2" not in data and b"org/other" in data
         os.write(fd,b"q")
     with session(args,home) as (fd,_,data):
@@ -1063,7 +1082,8 @@ def live_findings(binary, home):
             receive(fd, FRAME)
         assert "manual edit in progress" in screen()
         assert "Unfinished text saved" not in screen()
-        step(fd, b"\x13")
+        os.write(fd, b"\x13")
+        completed(fd, headers[fd], lambda frame: header(frame, target=2).strip()=="Note saved")
         assert header(headers[fd],target=2).strip()=="Note saved"
         while "Note saved" in header(headers[fd],target=2):
             receive(fd, FRAME)

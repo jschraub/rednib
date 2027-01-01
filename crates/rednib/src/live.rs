@@ -1642,6 +1642,8 @@ fn refresh_during_composition_keeps_the_pinned_view() {
     let _ = c.invoke(&mut app, crate::controls::Command::Palette);
     c.notice = "working".into();
     for revision in ["b", "c"] {
+        live.version = -1;
+        live.observe = std::time::Instant::now() - std::time::Duration::from_secs(1);
         let (tx, rx) = mpsc::channel();
         live.pending = Some(rx);
         let fresh = Pull {
@@ -1656,6 +1658,12 @@ fn refresh_during_composition_keeps_the_pinned_view() {
             },
         )))
         .unwrap();
+        assert!(live.poll(&mut app, &mut c));
+        assert!(live.pending.is_some());
+        assert_eq!(live.version, live.cache.version().unwrap());
+        assert_eq!(app.changes, before);
+        assert!(app.state.review.is_some() && c.dialog.is_some());
+        assert_eq!(c.notice, "working");
         assert!(live.poll(&mut app, &mut c));
         assert!(live.pending.is_none());
         assert_eq!(live.pulls, [fresh]);
