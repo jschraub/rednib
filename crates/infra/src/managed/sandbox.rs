@@ -12,10 +12,52 @@ impl Sent {
     /// already contain the first event. Never wait for the child on the UI thread.
     pub fn follow(
         self,
-        mut child: Child,
+        child: Child,
         output: impl BufRead + Send + 'static,
     ) -> super::results::Feed {
-        let (feed, tx) = super::results::Feed::channel(&self.0);
+        self.follow_until(
+            child,
+            output,
+            std::time::Instant::now() + std::time::Duration::from_secs(900),
+        )
+    }
+    pub fn follow_until(
+        self,
+        mut child: Child,
+        output: impl BufRead + Send + 'static,
+        deadline: std::time::Instant,
+    ) -> super::results::Feed {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc::RecvTimeoutError,
+        };
+        use std::time::{Duration, Instant};
+        let (feed, tx, cancelled) = super::results::Feed::channel(&self.0);
+        // The reader may be blocked on an incomplete line or a full channel.
+        // Only this supervisor owns and reaps the Bubblewrap process.
+        let abort = Arc::new(AtomicBool::new(false));
+        let interrupted = abort.clone();
+        let supervisor = std::thread::spawn(move || {
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero()
+                    || interrupted.load(Ordering::Acquire)
+                    || !matches!(
+                        cancelled.recv_timeout(left.min(Duration::from_millis(10))),
+                        Err(RecvTimeoutError::Timeout)
+                    )
+                    || Instant::now() >= deadline
+                {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return (false, Instant::now() >= deadline);
+                }
+                if let Some(status) = child.try_wait().transpose() {
+                    return (status.is_ok_and(|s| s.success()), false);
+                }
+            }
+        });
         std::thread::spawn(move || {
             let mut stream = super::results::Stream::new(&self.0);
             let mut bounded = output.take(2 * 1024 * 1024 + 1);
@@ -46,10 +88,14 @@ impl Sent {
                 }
             }
             drop(bounded);
-            if failed {
-                let _ = child.kill();
+            abort.store(failed, Ordering::Release);
+            let (success, expired) = supervisor.join().unwrap_or_default();
+            if expired {
+                stream
+                    .report
+                    .limitations
+                    .push("Execution deadline exceeded".into());
             }
-            let success = child.wait().is_ok_and(|status| status.success());
             let _ = tx.send(stream.finish(success && !failed));
         });
         feed
@@ -154,12 +200,101 @@ mod tests {
         assert_eq!(update.tools.reads, 1);
         assert_eq!(update.status, rednib_core::findings::Status::Running);
         drop(feed);
-        writeln!(input, r#"{{"type":"error"}}"#).unwrap();
         let until = std::time::Instant::now() + Duration::from_secs(3);
         while input.write_all(b"\n").is_ok() {
             assert!(std::time::Instant::now() < until);
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn silent_child_stops_during_backoff_and_keeps_partial_evidence() {
+        use std::{
+            io::Write,
+            time::{Duration, Instant},
+        };
+        let source = crate::Demo::pinned(&rednib_app::Inbox::changes(&crate::Demo)[0]).unwrap();
+        for cancel in [true, false] {
+            let approval = Preview::new("work", &source, &Work::default(), &Review::default())
+                .approve()
+                .unwrap();
+            let mut child = Command::new("/bin/cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = child.stdin.take().unwrap();
+            let output = BufReader::new(child.stdout.take().unwrap());
+            let deadline = Instant::now() + Duration::from_secs(if cancel { 30 } else { 1 });
+            let mut feed = Sent(approval).follow_until(child, output, deadline);
+            writeln!(input,"{}",serde_json::json!({"type":"text","part":{"text":r#"{"findings":[],"covered":["src/editor.rs"]}"#}})).unwrap();
+            feed.report = feed.updates.recv_timeout(Duration::from_secs(3)).unwrap();
+            input
+                .write_all(b"{\"type\":\"retry\"}\n{\"type\":")
+                .unwrap();
+            if cancel {
+                let start = Instant::now();
+                feed.cancel();
+                feed.cancel();
+                assert!(start.elapsed() < Duration::from_millis(100));
+                assert_eq!(feed.report.limitations, ["Cancelled by reviewer"]);
+            } else {
+                feed.report = feed.updates.recv_timeout(Duration::from_secs(3)).unwrap();
+                while feed.report.status == rednib_core::findings::Status::Running {
+                    feed.report = feed.updates.recv_timeout(Duration::from_secs(3)).unwrap();
+                }
+                assert!(
+                    feed.report
+                        .limitations
+                        .iter()
+                        .any(|s| s.contains("deadline"))
+                );
+            }
+            assert_eq!(
+                feed.report.status,
+                rednib_core::findings::Status::Incomplete
+            );
+            assert_eq!(feed.report.covered, ["src/editor.rs"]);
+            let until = Instant::now() + Duration::from_secs(2);
+            while input.write_all(b" ").is_ok() {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires Linux user namespaces and Bubblewrap"]
+    fn standalone_cancel_stops_silent_descendants() {
+        use std::io::Read;
+        use std::time::Duration;
+        let source = crate::Demo::pinned(&rednib_app::Inbox::changes(&crate::Demo)[0]).unwrap();
+        let approval = Preview::new("work", &source, &Work::default(), &Review::default())
+            .approve()
+            .unwrap();
+        let mut child = super::isolated_command()
+            .args(["/bin/sh", "-c", "sleep 30 & echo ready; wait"])
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "ready");
+        let mut observer = std::fs::File::from(
+            std::os::fd::AsFd::as_fd(output.get_ref())
+                .try_clone_to_owned()
+                .unwrap(),
+        );
+        let mut feed = Sent(approval).follow(child, output);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(observer.read(&mut [0])).unwrap());
+        let start = std::time::Instant::now();
+        feed.cancel();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap(), 0);
+        eprintln!(
+            "Sandbox and helper released stdout in {:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
@@ -277,12 +412,8 @@ mod tests {
             child.stdin.take().unwrap(),
         )
         .unwrap();
-        let report = approved
-            .follow(child, output)
-            .updates
-            .into_iter()
-            .last()
-            .unwrap();
+        let feed = approved.follow(child, output);
+        let report = feed.updates.iter().last().unwrap();
         assert_eq!(report.status, rednib_core::findings::Status::Empty);
         assert_eq!(report.tools.reads + report.tools.failed, 0);
         assert!(report.fragments.is_empty());

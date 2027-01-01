@@ -130,11 +130,7 @@ impl Panel {
                         && r.report.status == Status::Running
                         && (action == CancelAll || (r.project == c.project && r.id == c.id))
                     {
-                        // Drop only the simulated producer's receiver. Retain every
-                        // validated finding already delivered to this panel.
-                        r.updates = std::sync::mpsc::channel().1;
-                        r.report.status = Status::Incomplete;
-                        r.report.limitations.push("Cancelled by reviewer".into());
+                        r.cancel();
                     }
                 }
                 self.paused &= !self.queued.is_empty();
@@ -1066,6 +1062,7 @@ fn live_results_and_progress_are_scoped_to_the_review() {
     let mut panel = Panel {
         demo: true,
         runs: vec![Feed {
+            stop: std::sync::mpsc::channel().0,
             workspace: "one".into(),
             project: change.project.clone(),
             id: change.id,
