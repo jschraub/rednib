@@ -921,6 +921,31 @@ def batch_agent_review(binary, home):
     assert not (home / ".local/state/rednib/default/reviews.sqlite").exists()
 
 
+def retained_decision(binary, home):
+    for restart in (False, True):
+        with session([binary, "--demo"], home) as (fd, _, data):
+            headers[fd] = bytearray(data)
+            def row(y):
+                return header(headers[fd], target=y)
+            step(fd, b"\r")
+            if not restart:
+                step(fd, b"A")
+                step(fd, b"\r")
+                while "2 findings" not in row(1):
+                    receive(fd, FRAME)
+            step(fd, b"O")
+            if restart:
+                assert "Incomplete" in row(10) and "Investigating" in row(10), row(10)
+                step(fd, b"u")
+                assert "Needs review" in row(10)
+            else:
+                step(fd, b"i")
+                assert "Investigating" in row(10)
+            step(fd,b"\x1b")
+            del headers[fd]
+            os.write(fd,b"q")
+
+
 def ask_saved_question(binary, home):
     with session([binary,"--demo"], home) as (fd, _, data):
         headers[fd] = bytearray(data)
@@ -1312,6 +1337,8 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory() as home:
+        retained_decision(binary, Path(home))
     for test_case in [annotation_hints, paused_agent_review, batch_agent_review, inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))

@@ -34,6 +34,20 @@ impl Feed {
             tx,
         )
     }
+    /// Stored decisions establish neither full coverage nor a completed run.
+    pub fn retained(approval: &Approval, decisions: &rednib_core::assessment::Decisions) -> Self {
+        let mut feed = Self::channel(approval).0;
+        feed.report.findings = decisions
+            .originals()
+            .filter(|f| f.validate(approval).is_ok())
+            .cloned()
+            .collect();
+        feed.report.status = Status::Incomplete;
+        feed.report
+            .limitations
+            .push("Restored assessed findings only / previous coverage unavailable".into());
+        feed
+    }
 }
 
 #[derive(Deserialize)]
