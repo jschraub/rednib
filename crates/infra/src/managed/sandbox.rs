@@ -178,6 +178,78 @@ mod tests {
     };
     use std::io::{BufRead, BufReader};
 
+    fn writer_evidence() -> rednib_core::findings::Finding {
+        serde_json::from_value(serde_json::json!({
+            "path":"src/input.rs","side":"After","first":12,"last":12,
+            "severity":"medium","confidence":"low","category":"validation",
+            "message":"Check empty input","evidence":"missing guard",
+            "remedy":"Handle an empty list","limitations":["Fixture only"]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn writer_payload_has_only_style_and_selected_evidence() {
+        let finding = writer_evidence();
+        let request = rednib_core::writing::Request {
+            style: Default::default(),
+            evidence: &finding,
+        };
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::json!({"style":"Direct","evidence":finding})
+        );
+    }
+
+    #[test]
+    #[ignore = "Linux with Bubblewrap and installed OpenCode"]
+    fn standalone_writer_has_no_tools_on_shared_or_separate_models() {
+        let home = tempfile::tempdir().unwrap();
+        let sentinel = home.path().join("NEVER_RELEASE");
+        std::fs::write(&sentinel, "selected_source").unwrap();
+        for model in ["fixture", "prose"] {
+            let mut child = isolated_command()
+                .args([
+                    "--",
+                    "/usr/bin/python3",
+                    "-I",
+                    "-c",
+                    include_str!("../../../../checks/isolated_provider.py"),
+                ])
+                .arg(&sentinel)
+                .args(["writer", model])
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap();
+            let mut output = BufReader::new(child.stdout.take().unwrap());
+            let mut ready = String::new();
+            output.read_line(&mut ready).unwrap();
+            assert_eq!(ready.trim(), "isolated");
+            let payload = rednib_core::writing::Request {
+                style: Default::default(),
+                evidence: &writer_evidence(),
+            };
+            serde_json::to_writer(child.stdin.take().unwrap(), &payload).unwrap();
+            let events = output.lines().collect::<Result<Vec<_>, _>>().unwrap();
+            assert!(child.wait().unwrap().success());
+            let tools: Vec<_> = events
+                .iter()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .filter(|e| e["type"] == "tool_use")
+                .collect();
+            assert_eq!(tools.len(), 1);
+            let state = &tools[0]["part"]["state"];
+            assert_eq!(state["status"], "error");
+            assert_eq!(state["metadata"]["providerCall"]["executed"], false);
+            assert_eq!(state["metadata"]["providerResult"]["executed"], false);
+            assert!(
+                events
+                    .iter()
+                    .any(|line| line.contains("Please guard empty input."))
+            );
+        }
+    }
+
     #[test]
     fn lifecycle_events_do_not_repaint_and_disconnect_stops_the_child() {
         use std::io::Write;
