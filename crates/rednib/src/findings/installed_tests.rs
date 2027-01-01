@@ -286,6 +286,21 @@ fn check_blockers(c: &mut Controls, app: &mut App, file: &Path) {
     fs::write(file, "[").unwrap();
     c.findings_key(app, Char('w'));
     assert!(!c.findings.open);
+    c.gitlab = true;
+    fs::write(file, format!("{CONFIG}[workspace]\ngitlab='sam'\n")).unwrap();
+    c.reload();
+    assert!(c.installed_settings(&app.changes[0]).is_ok());
+    for setting in [
+        "gitlab='other'",
+        "gitlab='sam'\ngitlab_token_env='OTHER_TOKEN'",
+    ] {
+        fs::write(file, format!("{CONFIG}[workspace]\n{setting}\n")).unwrap();
+        assert_eq!(
+            c.installed_settings(&app.changes[0]).unwrap_err(),
+            "Workspace changed / reopen review"
+        );
+    }
+    c.gitlab = false;
     fs::write(file, "[workspace]\nid='another'").unwrap();
     assert!(c.installed_settings(&app.changes[0]).is_err());
     c.resolved = None;

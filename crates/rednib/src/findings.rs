@@ -920,7 +920,13 @@ impl Controls {
             self.repository.as_deref(),
         )?;
         if self.resolved.as_ref().is_none_or(|old| {
-            old.workspace.github != cfg.workspace.github || old.workspace.id != cfg.workspace.id
+            old.workspace.id != cfg.workspace.id
+                || if self.gitlab {
+                    old.workspace.gitlab != cfg.workspace.gitlab
+                        || old.workspace.gitlab_token_env != cfg.workspace.gitlab_token_env
+                } else {
+                    old.workspace.github != cfg.workspace.github
+                }
         }) {
             return Err("Workspace changed / reopen review".into());
         }
@@ -931,7 +937,7 @@ impl Controls {
         {
             return Err("Agent settings changed / reload configuration before continuing".into());
         }
-        rednib_infra::managed::installed::validate(&review)?;
+        rednib_infra::managed::agents::validate(&review)?;
         Ok(review)
     }
     pub fn writer_settings(&self, change: &Change) -> Result<Review, String> {
@@ -940,7 +946,7 @@ impl Controls {
         review.model = writing.model.or(review.model);
         review.skills = None;
         review.criteria = writing.style.map(|path| vec![path]);
-        rednib_infra::managed::installed::validate(&review)?;
+        rednib_infra::managed::agents::validate(&review)?;
         Ok(review)
     }
     pub fn prepare_agent(&mut self, app: &App) {
@@ -1233,7 +1239,7 @@ impl Controls {
                         self.notice = "Reopen matching review".into();
                         return;
                     }
-                    match rednib_infra::managed::installed::review(a, &change, review, |feed| {
+                    match rednib_infra::managed::agents::review(a, &change, review, |feed| {
                         db.update(s, |w, shown, generation| {
                             if w.agent_report != shown.agent_report {
                                 return Err("Agent review changed");

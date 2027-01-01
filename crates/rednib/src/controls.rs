@@ -1417,19 +1417,14 @@ impl Controls {
                             workspace.as_deref(),
                             Some(&project),
                         )
-                        .and_then(|cfg| cfg.criteria(&project, &setup).map(|criteria|(criteria.review,cfg.writing(&project))))
-                        .map(|(review,writing)| {
-                            match review.agent.as_deref().unwrap_or("opencode") {
-                            "claude"=>rednib_infra::managed::claude::readiness(&review,&writing,&probe),
-                            "opencode" if installed => {
-                                rednib_infra::managed::installed::readiness(
-                                    &review,
-                                    &probe,
-                                )
-                            },
-                            "opencode"=>rednib_infra::managed::installed_status(&review,&probe),
-                            _=>"Unknown agent / choose claude or opencode / manual review available".into()
-                            }
+                        .and_then(|cfg| {
+                            cfg.criteria(&project, &setup)
+                                .map(|criteria| (criteria.review, cfg.writing(&project)))
+                        })
+                        .map(|(review, writing)| {
+                            rednib_infra::managed::agents::readiness(
+                                &review, &writing, &probe, installed,
+                            )
                         })
                         .unwrap_or_else(|_| {
                             "Cannot verify review configuration / check settings".into()

@@ -2,6 +2,8 @@ use rednib_core::{Action, Change, Command, State};
 pub mod hosts;
 use std::ops::ControlFlow;
 
+pub mod agents;
+
 pub trait Inbox {
     fn changes(&self) -> Vec<Change>;
 }

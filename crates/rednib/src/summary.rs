@@ -4,7 +4,7 @@ use rednib_core::publication::{Verdict, summary::Draft};
 use std::time::{Duration, Instant};
 
 pub struct Panel {
-    reply: Option<rednib_infra::managed::installed::Reply>,
+    reply: Option<rednib_infra::managed::agents::Reply>,
     draft: Draft,
     text: String,
     candidate: Option<String>,
@@ -196,8 +196,12 @@ impl Controls {
             PageDown => p.scroll.move_by(5),
             PageUp => p.scroll.move_by(-5),
             Char('g') if p.candidate.is_none() && p.due.is_none() => {
-                p.reply = settings
-                    .map(|r| rednib_infra::managed::installed::Reply::summary(r, &p.draft.request));
+                p.reply = settings.map(|r| {
+                    rednib_infra::managed::agents::Reply::start(
+                        r,
+                        rednib_app::agents::Text::Summary(&p.draft.request),
+                    )
+                });
                 p.due = Some(Instant::now() + Duration::from_millis(350));
                 p.status = "Generating · editing cancels the request".into();
             }

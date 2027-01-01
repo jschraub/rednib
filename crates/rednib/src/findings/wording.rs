@@ -1,5 +1,6 @@
 use crate::local::Local;
 use crossterm::event::KeyCode;
+use rednib_app::agents::Text;
 use rednib_core::{
     annotation::Location,
     comparison::Pins,
@@ -7,7 +8,7 @@ use rednib_core::{
     session::Session,
     writing::{Proposal, Style, overlaps},
 };
-use rednib_infra::managed::installed::Reply;
+use rednib_infra::managed::agents::Reply;
 use std::time::{Duration, Instant};
 
 struct Entry {
@@ -47,12 +48,12 @@ impl Writer {
             finding: f.clone(),
             prose,
             reply: self.settings.clone().map(|r| {
-                Reply::wording(
+                Reply::start(
                     r,
-                    rednib_core::writing::Request {
+                    Text::Wording(rednib_core::writing::Request {
                         evidence: f,
                         style: Style::Direct,
-                    },
+                    }),
                 )
             }),
             failure: None,
@@ -184,12 +185,12 @@ impl Writer {
                 e.due = Instant::now() + Duration::from_millis(350);
                 e.failure = None;
                 e.reply = self.settings.clone().map(|r| {
-                    Reply::wording(
+                    Reply::start(
                         r,
-                        rednib_core::writing::Request {
+                        Text::Wording(rednib_core::writing::Request {
                             evidence: &e.finding,
                             style: e.prose.style(),
-                        },
+                        }),
                     )
                 });
             }

@@ -58,7 +58,7 @@ pub struct Panel {
     pub scroll: Reader,
 }
 struct Question {
-    reply: Option<rednib_infra::managed::installed::Reply>,
+    reply: Option<rednib_infra::managed::agents::Reply>,
     error: Option<String>,
     index: usize,
     item: Item,
@@ -238,12 +238,14 @@ impl crate::Controls {
             q.error = None;
             match &settings {
                 Ok(review) => {
-                    q.reply = Some(rednib_infra::managed::installed::Reply::question(
+                    q.reply = Some(rednib_infra::managed::agents::Reply::start(
                         review.clone(),
-                        request,
-                        q.selected_answer
-                            .and_then(|i| q.answers.get(i))
-                            .map(|a| a.text.as_str()),
+                        rednib_app::agents::Text::Question(
+                            request,
+                            q.selected_answer
+                                .and_then(|i| q.answers.get(i))
+                                .map(|a| a.text.as_str()),
+                        ),
                     ))
                 }
                 Err(e) => q.interrupt(e.clone()),
