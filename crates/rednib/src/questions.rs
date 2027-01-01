@@ -2,7 +2,7 @@ use crate::controls::Reader;
 use crossterm::event::KeyCode;
 use rednib_core::{
     annotation::{Destination, Item},
-    session::Session,
+    session::{Answer, Session},
 };
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,9 @@ pub fn available(s: &Session) -> bool {
 
 #[derive(Default)]
 pub struct Panel {
+    follow_up: Option<String>,
+    references: Vec<rednib_core::annotation::Location>,
+    pending: Vec<Answer>,
     pub origin: Option<rednib_core::Review>,
     invalid: bool,
     pub open: bool,
@@ -32,7 +35,8 @@ struct Question {
     item: Item,
     marked: bool,
     due: Option<Instant>,
-    answers: Vec<String>,
+    answers: Vec<Answer>,
+    request: Option<Answer>,
 }
 impl Question {
     fn state(&self) -> &'static str {
@@ -46,6 +50,36 @@ impl Question {
     }
 }
 impl Panel {
+    pub fn ask_saved(&mut self, workspace: &str, s: &Session, index: usize) {
+        self.show(workspace, s);
+        if let Some(position) = self.rows.iter().position(|q| q.index == index) {
+            self.cursor = position;
+            self.key(KeyCode::Enter);
+        }
+    }
+    pub fn save(&mut self, local: &mut crate::local::Local) -> Result<(), String> {
+        let (Some(db), Some(s)) = (&mut local.db, &mut local.active) else {
+            return Ok(());
+        };
+        if !self
+            .identity
+            .as_ref()
+            .is_some_and(|(_, id, project, number)| {
+                *id == s.id && *project == s.source.project && *number == s.source.id
+            })
+        {
+            return Err("Question belongs to another review".into());
+        }
+        db.update(s, |work, _, _| {
+            // Keep the original question even if another terminal edited it.
+            // Only exact matches appear under the current instruction.
+            work.answers.extend(self.pending.iter().cloned());
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+        self.pending.clear();
+        Ok(())
+    }
     pub fn show(&mut self, workspace: &str, s: &Session) {
         let identity = (
             workspace.to_owned(),
@@ -55,6 +89,8 @@ impl Panel {
         );
         if self.identity.as_ref() != Some(&identity) {
             self.rows.clear();
+            self.pending.clear();
+            self.references.clear();
             self.identity = Some(identity);
         }
         // An edit or relocation invalidates this simulated answer. Never apply
@@ -69,10 +105,25 @@ impl Panel {
                     marked: false,
                     due: None,
                     answers: vec![],
+                    request: None,
                 });
             }
         }
         self.open = !self.rows.is_empty();
+        for row in &mut self.rows {
+            if self.pending.is_empty() {
+                row.answers = s
+                    .work
+                    .answers
+                    .iter()
+                    .filter(|a| a.index == row.index && a.question == row.item)
+                    .cloned()
+                    .collect();
+            }
+            row.marked = false;
+        }
+        self.references.clear();
+        self.follow_up = None;
         self.invalid = false;
         self.cursor = 0;
         self.scroll = Reader::default();
@@ -82,7 +133,24 @@ impl Panel {
         for q in &mut self.rows {
             if q.due.is_some_and(|due| now >= due) {
                 let loc = q.item.location();
-                q.answers.push(format!("Inconclusive · Simulated answer. I can identify the selected range in {} ({:?}), but this demo cannot verify its behavior.",loc.path,loc.side));
+                let mut answer = q.request.take().unwrap();
+                answer.text = match (answer.follow_up.as_ref(), answer.references.len()) {
+                    (Some(_), _) => format!(
+                        "Partial · Simulated follow-up to answer {}. The pinned selection spans lines {}–{}. Runtime behavior remains unverified.",
+                        q.answers.len(),
+                        loc.first,
+                        loc.last
+                    ),
+                    (_, 0) => format!(
+                        "Inconclusive · Simulated answer. The selected range is in {} ({:?}). Behavior remains unverified.",
+                        loc.path, loc.side
+                    ),
+                    (_, n) => format!(
+                        "Partial · Simulated comparison with {n} additional references. Cross-file behavior remains unverified."
+                    ),
+                };
+                self.pending.push(answer.clone());
+                q.answers.push(answer);
                 q.due = None;
                 changed = true;
             }
@@ -96,7 +164,7 @@ impl Panel {
             }
             return;
         }
-        if key != KeyCode::Char('g') {
+        if self.follow_up.is_some() || key != KeyCode::Char('g') {
             self.key(key);
             return;
         }
@@ -140,9 +208,28 @@ impl Panel {
         use KeyCode::*;
         let n = self.rows.len();
         let current = self.cursor;
+        if let Some(input) = &mut self.follow_up {
+            match key {
+                Esc => {
+                    self.follow_up = None;
+                    return;
+                }
+                Backspace => {
+                    input.pop();
+                    return;
+                }
+                Char(ch) => {
+                    input.push(ch);
+                    return;
+                }
+                Enter if !input.trim().is_empty() => (),
+                _ => return,
+            }
+        }
         match key {
             Esc => {
                 self.open = false;
+                self.references.clear();
                 for q in &mut self.rows {
                     q.marked = false;
                 }
@@ -163,14 +250,46 @@ impl Panel {
                 }
             }
             Char(' ') if self.rows[current].due.is_none() => self.rows[current].marked ^= true,
-            Enter => {
-                let marked = self.rows.iter().any(|q| q.marked);
+            Char('l') => {
+                let loc = self.rows[current].item.location();
+                if let Some(i) = self.references.iter().position(|r| r == loc) {
+                    self.references.remove(i);
+                } else {
+                    self.references.push(loc.clone());
+                }
+            }
+            Char('f')
+                if self.rows[current].due.is_none() && !self.rows[current].answers.is_empty() =>
+            {
+                self.follow_up = Some(String::new());
+                self.scroll = Reader::default();
+            }
+            Enter if self.invalid => return,
+            Enter | Char('o') => {
+                let follow_up = self.follow_up.take();
+                let independent = key == Char('o');
+                let marked =
+                    !independent && follow_up.is_none() && self.rows.iter().any(|q| q.marked);
                 for (i, q) in self.rows.iter_mut().enumerate() {
-                    if q.due.is_none() && (q.marked || (!marked && i == current)) {
+                    if q.due.is_none() && ((marked && q.marked) || (!marked && i == current)) {
+                        q.request = Some(Answer {
+                            independent,
+                            index: q.index,
+                            question: q.item.clone(),
+                            references: self
+                                .references
+                                .iter()
+                                .filter(|r| *r != q.item.location())
+                                .cloned()
+                                .collect(),
+                            follow_up: follow_up.clone(),
+                            text: String::new(),
+                        });
                         q.due = Some(Instant::now() + Duration::from_millis(500));
                         q.marked = false;
                     }
                 }
+                self.references.clear();
             }
             _ => return,
         }
@@ -199,18 +318,135 @@ impl Panel {
         if self.invalid {
             text.insert_str(
                 0,
-                "Cannot verify this reference against the current comparison.\n",
+                "Blocked · Cannot verify this reference against the current comparison.\n",
             );
         }
         for (i, other) in self.rows.iter().enumerate().filter(|(_, row)| row.marked) {
             text.push_str(&format!("  {} · {}\n", i + 1, other.item.location().path));
         }
         for (i, answer) in q.answers.iter().enumerate() {
-            text.push_str(&format!("Answer {} · {answer}\n\n", i + 1));
+            if answer.independent {
+                text.push_str("Independent opinion · no previous answers included\n");
+            }
+            if let Some(prompt) = &answer.follow_up {
+                text.push_str(&format!("Follow-up: {prompt}\n"));
+            }
+            text.push_str(&format!("Answer {} · {}\n\n", i + 1, answer.text));
         }
-        text.push_str("Enter asks the selected questions, or just this one if none are selected.\nShift+J/K reorders questions. Answers last until you change reviews or exit.");
+        for loc in &self.references {
+            text.push_str(&format!(
+                "Reference: {} {:?} {}–{}\n",
+                loc.path, loc.side, loc.first, loc.last
+            ));
+        }
+        if let Some(input) = &self.follow_up {
+            text.insert_str(0, &format!("Follow-up: {input}▏\n\n"));
+        }
+        text.push_str("Enter asks selected questions independently, or just this one.\n[l] Toggle reference   [f] Follow up   [o] Second opinion   [Shift+J/K] Reorder");
         text
     }
+}
+
+#[test]
+fn ask_now_saves_only_the_selected_instruction_and_retains_followups() {
+    use KeyCode::*;
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    use rednib_app::App;
+    use rednib_infra::{Demo, sessions::Journal};
+    let mut app = App::load(&Demo);
+    let _ = app.dispatch(rednib_core::Action::Open);
+    let mut change = app.changes[0].clone();
+    let mut view = app.state.review.clone().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Journal::shared(dir.path()).unwrap();
+    let s = db.start("demo", &change, &view).unwrap();
+    let id = s.id;
+    let mut c = crate::Controls::default();
+    c.findings.demo = true;
+    c.local.active = Some(s);
+    c.local.db = Some(db);
+    for (index, text) in ["First question", "Second question"]
+        .into_iter()
+        .enumerate()
+    {
+        view.open = index;
+        view.line = change.files[index]
+            .lines
+            .iter()
+            .position(|l| l.after.is_some())
+            .unwrap();
+        c.local_action(&mut change, &mut view, "instruction")
+            .unwrap();
+        c.local.editor.as_mut().unwrap().paste(text);
+        assert!(
+            c.modal_actions()
+                .iter()
+                .any(|a| a.label == "Ask now" && a.description().contains("answer"))
+        );
+        c.edit_key(if index == 0 {
+            KeyEvent::new(Char('s'), KeyModifiers::CONTROL)
+        } else {
+            F(4).into()
+        });
+    }
+    let later = || Instant::now() + Duration::from_secs(3);
+    let p = &mut c.questions;
+    assert!(p.text().contains("Second question") && p.text().contains("Investigating"));
+    assert!(p.poll(later()));
+    p.save(&mut c.local).unwrap();
+    for key in [
+        Char('f'),
+        Enter,
+        Char('x'),
+        Backspace,
+        Esc,
+        Char('f'),
+        Char('g'),
+        Char('?'),
+    ] {
+        p.navigate(&mut app, key);
+    }
+    assert!(p.text().contains("Follow-up: g?"));
+    p.key(Enter);
+    assert!(p.poll(later()));
+    assert!(p.text().contains("Partial") && p.text().contains("Answer 2"));
+    for key in [Char('l'), Char('l'), Char('l'), Up] {
+        p.key(key);
+    }
+    assert!(p.text().contains("Reference:"));
+    p.key(Enter);
+    assert!(p.poll(later()));
+    assert!(p.text().contains("1 additional references"));
+    p.save(&mut c.local).unwrap();
+    let saved = c.local.db.as_ref().unwrap().load(id).unwrap();
+    assert_eq!(saved.work.answers.len(), 3);
+    assert_eq!(saved.work.answers[1].follow_up.as_deref(), Some("g?"));
+    assert_ne!(
+        saved.work.answers[2].references[0].path,
+        saved.work.items[0].location().path
+    );
+    *p = Panel::default();
+    p.show("default", &saved);
+    p.key(Down);
+    assert!(p.text().contains("Answer 2") && !p.poll(later()));
+    p.key(Char('o'));
+    assert!(p.poll(later()) && p.text().contains("Independent opinion"));
+    p.save(&mut c.local).unwrap();
+    p.invalid = true;
+    p.key(Enter);
+    assert!(!p.poll(later()));
+    p.ask_saved("default", &saved, 99);
+    assert!(!p.poll(later()));
+    p.key(Enter);
+    p.rows[0].due = Some(Instant::now());
+    c.local.active.as_mut().unwrap().id += 1;
+    assert!(c.poll_findings(&app));
+    assert!(c.notice.contains("another review"));
+    c.local.active.as_mut().unwrap().id = id;
+    c.local.db.as_mut().unwrap().detach();
+    assert!(c.questions.save(&mut c.local).is_err());
+    assert_eq!(c.questions.pending.len(), 1);
+    assert!(c.questions.save(&mut Default::default()).is_ok());
 }
 
 #[test]

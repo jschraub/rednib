@@ -347,7 +347,14 @@ impl Controls {
                 e.item.destination = e.item.destination.next();
                 e.dirty = Some(std::time::Instant::now())
             }
-            Key::Char('s') if ctrl => {
+            Key::Char('s') | Key::F(4)
+                if (ctrl && code == Key::Char('s'))
+                    || (code == Key::F(4)
+                        && self.findings.demo
+                        && e.item.destination
+                            == rednib_core::annotation::Destination::Instruction
+                        && e.item.can_replace()) =>
+            {
                 if e.item.text.trim().is_empty() && e.item.replacement.is_none() {
                     self.notice = "Enter text first".into();
                     return;
@@ -366,7 +373,14 @@ impl Controls {
                         self.notice = format!("Unsaved: {err} / Ctrl+S retry / Ctrl+X rescue");
                         return;
                     }
-                    Ok(Edited::Saved(_)) => {
+                    Ok(Edited::Saved(index)) => {
+                        if code == Key::F(4) {
+                            self.questions.ask_saved(
+                                self.storage.as_deref().unwrap_or("default"),
+                                s,
+                                index,
+                            );
+                        }
                         use rednib_core::annotation::Destination::*;
                         let message = match e.item.destination {
                             Note => "Note saved",

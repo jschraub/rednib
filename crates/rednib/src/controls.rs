@@ -227,6 +227,7 @@ impl Binding {
             Explore(_) => "Inspect the current review and its pinned source.",
             Modal(_) => match self.label {
                 "Save" | "Retry" => "Save the draft locally.",
+                "Ask now" => "Save this question and request a simulated answer.",
                 "External editor" => "Continue editing in the configured editor.",
                 "Preview" => "Render Markdown without changing the draft.",
                 "Destination" => "Switch between a comment, private note and instruction.",
@@ -1118,6 +1119,12 @@ impl Controls {
                     if self.local.failed { "Retry" } else { "Save" },
                 );
                 add(Esc, "Esc", if self.map.vim { "Normal" } else { "Keep" });
+                if self.findings.demo
+                    && e.item.destination == rednib_core::annotation::Destination::Instruction
+                    && e.item.can_replace()
+                {
+                    add(F(4), "F4", "Ask now");
+                }
                 if e.item.replacement.is_none() {
                     add(Tab, "Tab", "Destination")
                 }

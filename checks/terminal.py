@@ -985,8 +985,26 @@ def ask_saved_question(binary, home):
         assert "Back to question" in header(headers[fd],target=36)
         step(fd,b"\x1b")
         assert "Answered" in screen()
+        for key in (b"f",b"g",b"?",b"\r"):
+            step(fd,key)
+        while "Answer 2" not in screen():
+            receive(fd,FRAME)
+        assert "Follow-up: g?" in screen()
         step(fd,b"\x1b")
         assert "Review questions" not in screen()
+        del headers[fd]
+        os.write(fd,b"q")
+    with session([binary,"--demo"],home) as (fd,_,data):
+        headers[fd]=bytearray(data)
+        step(fd,b"\r")
+        palette_action(fd,b"review questions")
+        assert "Answer 2" in screen() and "Investigating" not in screen()
+        step(fd,b"\x1b")
+        step(fd,b"I")
+        paste(fd,b"Ask immediately")
+        step(fd,b"\x1bOS")
+        assert "Ask immediately" in screen() and "Investigating" in screen()
+        step(fd,b"\x1b")
         del headers[fd]
         os.write(fd,b"q")
 
