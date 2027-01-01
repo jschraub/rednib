@@ -2295,6 +2295,36 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
     crate::explore::reopen(&args, &mut offline, &mut saved).unwrap();
     assert_eq!(offline.changes[0].comparison.as_ref(), Some(&pinned));
     assert!(saved.gitlab && saved.explorer.gitlab);
+    let mut db = crate::local::journal("default").unwrap();
+    let id = db
+        .start(
+            &access.reviewer(),
+            &offline.changes[0],
+            app.state.review.as_ref().unwrap(),
+        )
+        .unwrap()
+        .id;
+    drop(db);
+    let mut resumed = Controls::default();
+    resumed.storage = Some("default".into());
+    resumed.resume(&mut offline, id).unwrap();
+    crate::leave_review(&mut resumed, true, true);
+    let view = offline.state.review.as_mut().unwrap();
+    resumed
+        .local_action(&mut offline.changes[0], view, "takeover")
+        .unwrap();
+    assert!(resumed.gitlab && resumed.explorer.access.is_none());
+    assert!(
+        resumed
+            .explorer
+            .action(
+                &mut offline.changes[0],
+                offline.state.review.as_mut().unwrap(),
+                "link"
+            )
+            .unwrap()
+            .starts_with("https://gitlab.com/team/api/-/blob/")
+    );
     assert_eq!(
         saved
             .explorer
@@ -2305,6 +2335,20 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
             .unwrap(),
         b"abc"
     );
+    drop(resumed);
+    let mut newer = offline.changes[0].clone();
+    newer.comparison.as_mut().unwrap().pins.head = "d".repeat(40).try_into().unwrap();
+    assert!(
+        saved
+            .local_action(&mut newer, offline.state.review.as_mut().unwrap(), "start")
+            .unwrap_err()
+            .contains("Restored earlier")
+    );
+    assert_eq!(newer.comparison.as_ref(), Some(&pinned));
+    crate::leave_review(&mut saved, true, false);
+    assert!(saved.explorer.gitlab && saved.explorer.access.is_some());
+    crate::leave_review(&mut saved, false, false);
+    assert!(!saved.explorer.gitlab && saved.explorer.access.is_none());
     let mut wrong = args.clone();
     wrong[1] = "sam".into();
     assert!(crate::explore::reopen(&wrong, &mut offline, &mut saved).is_err());

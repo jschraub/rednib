@@ -108,12 +108,21 @@ impl Journal {
     pub fn unfinished(&self, reviewer: &str, c: &Change) -> io::Result<Option<i64>> {
         self.db.query_row("SELECT id FROM reviews WHERE reviewer=? AND repo=? AND proposal=? AND state IN ('open','paused')",params![reviewer,c.project,c.id.to_string()],|r|r.get(0)).optional().map_err(Error::other)
     }
+    pub fn gitlab_review(&self, id: i64) -> io::Result<bool> {
+        self.db
+            .query_row(
+                "SELECT reviewer GLOB 'gitlab:*' FROM reviews WHERE id=?",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(Error::other)
+    }
     pub fn tabs(
         &self,
         active: Option<i64>,
         reviewer: Option<&str>,
     ) -> io::Result<Vec<(i64, String)>> {
-        let mut q=self.db.prepare("SELECT id, repo || ' #' || json_extract(source,'$.number')
+        let mut q=self.db.prepare("SELECT id, repo || CASE WHEN reviewer GLOB 'gitlab:*' THEN ' !' ELSE ' #' END || json_extract(source,'$.number')
             || CASE WHEN json_array_length(work,'$.items')+json_array_length(work,'$.unfinished')>0 THEN '*' ELSE '' END
             || CASE WHEN state='paused' THEN '  (paused)' ELSE '' END
             || '  ' || coalesce(json_extract(source,'$.title'),'')
@@ -287,7 +296,7 @@ impl Journal {
         Ok(())
     }
     pub fn list(&self) -> io::Result<Vec<(i64, String)>> {
-        let mut query=self.db.prepare("SELECT id, reviewer || ' ' || repo || ' #' || json_extract(source,'$.number') || ' ' || state FROM reviews ORDER BY updated DESC,id DESC").map_err(Error::other)?;
+        let mut query=self.db.prepare("SELECT id, reviewer || ' ' || repo || CASE WHEN reviewer GLOB 'gitlab:*' THEN ' !' ELSE ' #' END || json_extract(source,'$.number') || ' ' || state FROM reviews ORDER BY updated DESC,id DESC").map_err(Error::other)?;
         query
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(Error::other)?
@@ -449,6 +458,22 @@ mod tests {
         let b = db
             .start("github:8", &fixture(), &Review::default())
             .unwrap();
+        let gl = db
+            .start("gitlab:7", &fixture(), &Review::default())
+            .unwrap();
+        assert!(db.gitlab_review(gl.id).unwrap());
+        assert!(!db.gitlab_review(a.id).unwrap());
+        assert!(
+            db.tabs(Some(gl.id), None).unwrap()[0]
+                .1
+                .contains("org/ui !42")
+        );
+        assert!(
+            db.list()
+                .unwrap()
+                .iter()
+                .any(|(_, label)| label.contains("gitlab:7 org/ui !42"))
+        );
         let ids = |active, reviewer| {
             db.tabs(active, reviewer)
                 .unwrap()
