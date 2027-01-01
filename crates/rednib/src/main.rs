@@ -80,6 +80,90 @@ fn main() -> io::Result<()> {
 }
 
 type ScreenTerminal = Terminal<CrosstermBackend<io::Stdout>>;
+fn repository_arg(args: &[String]) -> Option<String> {
+    match args.first().map(String::as_str) {
+        Some("--github" | "--gitlab") => args.get(2).cloned(),
+        Some("open" | "follow") => args
+            .get(1)
+            .and_then(|url| rednib_infra::github::parse_url(url))
+            .map(|(repo, _)| repo),
+        _ => None,
+    }
+}
+
+fn interface_path(
+    root: std::path::PathBuf,
+    controls: &Controls,
+    options: &cli::Options,
+) -> std::path::PathBuf {
+    if let Some(id) = &controls.storage
+        && (controls
+            .resolved
+            .as_ref()
+            .is_some_and(|s| s.workspace.github.is_some() || s.workspace.gitlab.is_some())
+            || options.workspace.is_some()
+            || !options.args.is_empty())
+    {
+        root.join(id).join("interface.toml")
+    } else {
+        root.join("interface.toml")
+    }
+}
+
+fn allow_resume(controls: &Controls, args: &[String], login: Option<&str>) -> bool {
+    login.is_some()
+        || (args.is_empty()
+            && !controls
+                .resolved
+                .as_ref()
+                .is_some_and(|s| s.workspace.gitlab.is_some()))
+}
+
+#[test]
+fn gitlab_startup_uses_workspace_preferences_and_skips_github_resume() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("config.toml");
+    std::fs::write(
+        &file,
+        "[workspace]\ngitlab='sam'\ngitlab_project='team/api'",
+    )
+    .unwrap();
+    let mut options = cli::Options {
+        file: file.clone(),
+        workspace: None,
+        args: vec![],
+    };
+    let mut c = Controls::default();
+    c.config = Some(file);
+    c.storage = Some("personal".into());
+    c.reload();
+    assert_eq!(
+        interface_path(home.path().into(), &c, &options),
+        home.path().join("personal/interface.toml")
+    );
+    assert!(!allow_resume(&c, &[], None));
+    assert!(allow_resume(&c, &[], Some("sam")));
+    c.resolved = None;
+    assert_eq!(
+        interface_path(home.path().into(), &c, &options),
+        home.path().join("interface.toml")
+    );
+    options.args = vec!["--gitlab".into(), "sam".into(), "team/api".into()];
+    assert_eq!(
+        interface_path(home.path().into(), &c, &options),
+        home.path().join("personal/interface.toml")
+    );
+    assert_eq!(repository_arg(&[]), None);
+    for flag in ["--github", "--gitlab"] {
+        let args = [flag.into(), "sam".into(), "team/api".into()];
+        assert_eq!(repository_arg(&args).as_deref(), Some("team/api"));
+        assert!(!allow_resume(&c, &args, None));
+    }
+    assert_eq!(
+        repository_arg(&["open".into(), "https://github.com/team/api/pull/1".into()]).as_deref(),
+        Some("team/api")
+    );
+}
 fn run(
     mut draw: impl FnMut(&mut ScreenTerminal, &App, &mut Controls, &mut mouse::Hits) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -104,15 +188,7 @@ fn run(
         controls.findings.demo = options.args == ["--demo"];
         controls.config = Some(options.file.clone());
         controls.selected = options.workspace.clone();
-        controls.repository = match options.args.first().map(String::as_str) {
-            Some("--github") => options.args.get(2).cloned(),
-            Some("open" | "follow") => options
-                .args
-                .get(1)
-                .and_then(|url| rednib_infra::github::parse_url(url))
-                .map(|(repo, _)| repo),
-            _ => None,
-        };
+        controls.repository = repository_arg(&options.args);
         controls.reload();
         if options.args != ["--demo"]
             && let Some(s) = &controls.resolved
@@ -144,20 +220,8 @@ fn run(
         } else {
             None
         };
-        let mut path = settings::location("XDG_STATE_HOME", ".local/state").map(|p| {
-            if let Some(id) = &controls.storage
-                && (controls
-                    .resolved
-                    .as_ref()
-                    .is_some_and(|s| s.workspace.github.is_some())
-                    || options.workspace.is_some()
-                    || !options.args.is_empty())
-            {
-                p.join(id).join("interface.toml")
-            } else {
-                p.join("interface.toml")
-            }
-        });
+        let mut path = settings::location("XDG_STATE_HOME", ".local/state")
+            .map(|p| interface_path(p, &controls, &options));
         let loaded = path.as_ref().map(|p| settings::restore(p)).transpose();
         if let Ok(Some(prefs)) = loaded {
             controls.prefs = prefs;
@@ -176,7 +240,7 @@ fn run(
         };
         let mut automatic = None;
         if !std::mem::take(&mut back_to_picker)
-            && (options.args.is_empty() || login.is_some())
+            && allow_resume(&controls, &options.args, login.as_deref())
             && controls.startup() == settings::Startup::LastReview
             && let Some(id) = controls.storage.as_deref()
             && let Some(root) = settings::location("XDG_STATE_HOME", ".local/state")

@@ -190,7 +190,7 @@ fn pull_list(
     ])
     .areas(Rect { height: 1, ..list });
     for (area, label) in [
-        (number, "PR"),
+        (number, if controls.gitlab { "MR" } else { "PR" }),
         (repo, "Repository"),
         (title, "Title"),
         (author, "Author"),
@@ -227,7 +227,11 @@ fn pull_list(
                 .set_style(Rect::new(rows.x, y, w, 1), Style::new().reversed());
             draw_pointer(frame, cell(pointer));
         }
-        let id = format!("#{}", c.number.unwrap_or_default());
+        let id = format!(
+            "{}{}",
+            if controls.gitlab { '!' } else { '#' },
+            c.number.unwrap_or_default()
+        );
         clipped(
             frame,
             Rect {
@@ -552,7 +556,12 @@ fn inbox(
             Line::from(if c.number.is_none() {
                 safe(&c.project)
             } else {
-                format!("{}  #{}", safe(&c.project), c.number.unwrap_or_default())
+                format!(
+                    "{}  {}{}",
+                    safe(&c.project),
+                    if controls.gitlab { '!' } else { '#' },
+                    c.number.unwrap_or_default()
+                )
             })
             .bold(),
         ];

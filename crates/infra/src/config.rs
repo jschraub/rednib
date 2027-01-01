@@ -93,6 +93,9 @@ pub struct Workspace {
     pub id: Option<String>,
     pub credentials: BTreeMap<String, Credential>,
     pub github: Option<String>,
+    pub gitlab: Option<String>,
+    pub gitlab_project: Option<String>,
+    pub gitlab_token_env: Option<String>,
     pub repositories: Vec<String>,
     pub appearance: Appearance,
     pub review: Review,
@@ -387,6 +390,15 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
     })
 }
 fn validate(w: &Workspace) -> Result<(), String> {
+    if w.gitlab.as_deref().is_some_and(|v| !name(v))
+        || w.gitlab_project
+            .as_deref()
+            .is_some_and(|v| !crate::gitlab::project(v))
+        || w.gitlab_token_env.as_deref().is_some_and(|v| !name(v))
+        || (w.gitlab.is_none() && (w.gitlab_project.is_some() || w.gitlab_token_env.is_some()))
+    {
+        return Err("Check GitLab login, project path and credential variable".into());
+    }
     let mut accounts = std::collections::HashSet::new();
     if w.credentials
         .keys()
@@ -481,6 +493,33 @@ mod tests {
         assert_ne!(
             resolve(&f, Some("work"), None).unwrap().workspace.id,
             original
+        );
+    }
+    #[test]
+    fn gitlab_project_settings_are_bound_to_the_login() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("config.toml");
+        for text in [
+            "gitlab='-bad'",
+            "gitlab='sam'\ngitlab_project='team/../api'",
+            "gitlab_token_env='TOKEN'",
+            "gitlab='sam'\ngitlab_token_env='bad key'",
+        ] {
+            fs::write(&file, format!("[workspace]\n{text}")).unwrap();
+            assert!(resolve(&file, None, None).is_err());
+        }
+        fs::write(
+            &file,
+            "[workspace]\ngitlab='sam'\ngitlab_project='team/group/api'\ngitlab_token_env='TOKEN'",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve(&file, None, None)
+                .unwrap()
+                .workspace
+                .gitlab_project
+                .as_deref(),
+            Some("team/group/api")
         );
     }
     #[test]

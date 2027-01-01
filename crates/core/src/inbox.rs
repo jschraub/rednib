@@ -250,7 +250,16 @@ impl Pull {
             } else {
                 self.body.clone()
             },
-            excerpt: format!("{} -> {} / {}", self.source, self.target, self.revision),
+            excerpt: format!(
+                "{} -> {} / {}",
+                self.source,
+                self.target,
+                if self.revision.is_empty() {
+                    "head unknown"
+                } else {
+                    &self.revision
+                }
+            ),
             ..Default::default()
         }
     }
