@@ -277,6 +277,9 @@ impl Groups {
 impl Controls {
     pub fn poll_findings(&mut self, app: &rednib_app::App) -> bool {
         let answered = self.questions.poll(std::time::Instant::now());
+        if answered && let Err(error) = self.questions.save(&mut self.local) {
+            self.notice = error;
+        }
         if !self.findings.poll() {
             return answered;
         }
