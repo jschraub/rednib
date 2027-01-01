@@ -303,6 +303,35 @@ fn pull_list(
             );
         }
         let mut spans = vec![];
+        if let Some(m) = &data.stack {
+            let leader = offset == 0
+                || visible[offset - 1].project != c.project
+                || visible[offset - 1]
+                    .inbox_row
+                    .as_ref()
+                    .and_then(|row| row.stack.as_ref())
+                    .is_none_or(|prev| prev.id != m.id);
+            if leader {
+                let symbol = if data.folded { "+" } else { "-" };
+                spans.push(Span::styled(
+                    format!("{symbol} Stack #{}  ", m.number),
+                    secondary,
+                ));
+                hits.add(
+                    Rect {
+                        width: spaced(title).width.min(9),
+                        ..cell(title)
+                    },
+                    Target::Stack(c.id),
+                );
+            } else {
+                spans.push(Span::styled("  ", secondary));
+            }
+            spans.push(Span::styled(
+                format!("{}/{}  ", m.position, m.size),
+                secondary,
+            ));
+        }
         if let Some(label) = &labels[offset] {
             if agent_width > 0 {
                 clipped(
@@ -317,12 +346,6 @@ fn pull_list(
         }
         if data.show_repo && !show_repo {
             spans.push(Span::styled(format!("{project} "), secondary));
-        }
-        if let Some(m) = &data.stack {
-            spans.push(Span::styled(
-                format!("Stack #{}  {}/{}  ", m.number, m.position, m.size),
-                secondary,
-            ));
         }
         if !data.badges.is_empty() {
             spans.push(Span::raw(safe(&data.badges)).bold());

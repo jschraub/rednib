@@ -263,6 +263,18 @@ fn check_inbox(root: &Path) {
     prepare(&mut c, &mut app, &mut live);
     assert!(draw(&mut c, &app).contains("Open this local review"));
     assert_eq!(c.findings.eligible(), 0);
+    c.findings_key(&app, Esc);
+    drop(db);
+    let i = app.state.index(&app.changes).unwrap();
+    let metadata = app.changes[i].inbox_row.clone().unwrap();
+    let _ = app.dispatch(rednib_core::Action::Open);
+    live.after_input(&mut app, &mut c);
+    until(|| {
+        live.poll(&mut app, &mut c);
+        app.state.review.is_some()
+    });
+    assert_eq!(c.local.active.as_ref().unwrap().id, id);
+    assert_eq!(app.changes[i].inbox_row.as_ref(), Some(&metadata));
 }
 
 fn check_blockers(c: &mut Controls, app: &mut App, file: &Path) {

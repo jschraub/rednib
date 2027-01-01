@@ -1,4 +1,4 @@
-"""python3 checks/stacks.py BASE_TEST_BINARY HEAD_TEST_BINARY OUT"""
+"""python3 checks/stacks.py BASE_TEST_BINARY HEAD_TEST_BINARY OUT [--fold]"""
 import os
 from pathlib import Path
 import sys
@@ -29,8 +29,20 @@ def capture(binary):
                 view.update(data)
                 return view
             inbox = screen()
-            enabled = binary == Path(sys.argv[2])
+            folding = "--fold" in sys.argv
+            enabled = folding or binary == Path(sys.argv[2])
             assert ("Stack #42" in inbox.text()) == enabled, inbox.text()
+            if folding:
+                after = binary == Path(sys.argv[2])
+                if after:
+                    for ch in b"\x10toggle stack navigator\r":
+                        data += step(fd, bytes([ch]))
+                folded = screen()
+                assert ("+ Stack #42" in folded.text()) == after, folded.text()
+                assert ("#10" in folded.text()) != after, folded.text()
+                os.write(fd, b"q")
+                assert not host.writes
+                return {"expanded": inbox.image(), "collapsed": folded.image()}
             data += step(fd, b"\x1b[B")
             data += step(fd, b"\r")
             data = completed(fd, data, lambda d: b"example.rs" in d)
