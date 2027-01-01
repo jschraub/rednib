@@ -2214,29 +2214,39 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         let [_, bar] = Layout::vertical([Fill(1), Length(1)]).areas(frame.area());
         frame.render_widget(ratatui::widgets::Clear, bar);
         frame.render_widget(hotkeys("[Esc] Back to question"), bar);
-    } else if controls.questions.open {
+    } else if controls.questions.open || controls.feedback.is_some() {
         hits.clear();
+        let (title, text, keys, scroll) = if let Some(panel) = &mut controls.feedback {
+            (
+                " Reassess earlier feedback ",
+                panel.text(),
+                "[Up/Down] Item [i] Independent [f] Informed [a] Addressed [u] Clear [Esc] Back",
+                &mut panel.scroll,
+            )
+        } else {
+            (
+                " Review questions · Demo ",
+                controls.questions.text(),
+                "[Enter] Ask now  [Space] Select  [g] Source  [Up/Down] Question  [Esc] Back",
+                &mut controls.questions.scroll,
+            )
+        };
         let area = frame.area().centered(Max(86), Max(21));
         clear_overlay(frame, area);
         let block = rule(Borders::ALL, controls.prefs.theme)
             .padding(Padding::horizontal(1))
-            .title(" Review questions · Demo ");
+            .title(title);
         let [body, hints] = Layout::vertical([Fill(1), Length(1)]).areas(block.inner(area));
         frame.render_widget(block, area);
-        let text = controls.questions.text();
         let content =
             Paragraph::new(description_lines(&text).collect::<Vec<_>>()).wrap(Wrap { trim: false });
-        let scroll = &mut controls.questions.scroll;
         scroll.last = content
             .line_count(body.width)
             .saturating_sub(body.height.into())
             .min(u16::MAX as usize) as u16;
         scroll.row = scroll.row.min(scroll.last);
         frame.render_widget(content.scroll((scroll.row, 0)), body);
-        frame.render_widget(
-            hotkeys("[Enter] Ask now  [Space] Select  [g] Source  [Up/Down] Question  [Esc] Back"),
-            hints,
-        );
+        frame.render_widget(hotkeys(keys), hints);
     } else if controls.findings.open {
         findings_panel(frame, app, controls, hits);
     } else if controls.context.is_some() {

@@ -136,6 +136,11 @@ impl Decisions {
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History(Vec<(Pins, Decisions)>);
 impl History {
+    pub(crate) fn originals(&self) -> impl Iterator<Item = (&Pins, &Finding)> {
+        self.0
+            .iter()
+            .flat_map(|(pins, d)| d.originals().map(move |f| (pins, f)))
+    }
     /// Carry only the explicit suppression into the next local review of
     /// this proposal. Retain the original pins and drop all blocking flags.
     pub fn for_next_session(&self) -> Self {

@@ -9,6 +9,7 @@ mod board;
 mod cli;
 mod editor;
 mod explore;
+mod feedback;
 mod groups;
 mod live;
 mod local;

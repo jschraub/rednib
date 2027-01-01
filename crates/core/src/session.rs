@@ -19,6 +19,7 @@ pub struct Work {
     // Creation versions survive removal of earlier drafts. Legacy slots use negative IDs.
     pub draft_ids: Vec<i64>,
     pub answers: Vec<Answer>,
+    pub followups: crate::reconcile::Followups,
     pub items: Vec<crate::annotation::Item>,
     pub progress: Progress,
     pub view: Review,
