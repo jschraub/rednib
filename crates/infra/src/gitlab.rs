@@ -2,7 +2,9 @@
 use crate::github::{Failure, name};
 use rednib_core::inbox::{MergePermissions, Pull};
 use serde::Deserialize;
+mod diff;
 mod monitor;
+pub use diff::comparison;
 pub use monitor::monitored;
 use std::{
     collections::HashSet,
@@ -65,6 +67,7 @@ struct Merge {
     source_branch: String,
     target_branch: String,
     diff_head_sha: Option<String>,
+    diff_refs: Option<diff::Refs>,
     author: Option<User>,
     reviewers: People,
     assignees: People,
@@ -313,6 +316,11 @@ fn collect(
                 created: mr.created_at,
                 updated: mr.updated_at,
                 revision: mr.diff_head_sha.unwrap_or_default(),
+                target_revision: mr
+                    .diff_refs
+                    .as_ref()
+                    .map_or(String::new(), |r| r.start_sha.clone()),
+                base_revision: mr.diff_refs.map_or(String::new(), |r| r.base_sha),
                 source: mr.source_branch,
                 target: mr.target_branch,
                 direct: includes(mr.reviewers),
@@ -423,6 +431,8 @@ mod tests {
         mr["labels"] = json!({"nodes":[{"title":"backend"}]});
         mr["conflicts"] = json!(true);
         mr["userDiscussionsCount"] = json!(3);
+        mr["diffRefs"] =
+            json!({"baseSha":"a".repeat(40),"startSha":"b".repeat(40),"headSha":"c".repeat(40)});
         mr["assignees"] = json!({"nodes":[{"username":"Sam"}]});
         let (_, rows) = collect("sam", None, PATH, &AtomicBool::new(false), |_| {
             parse(page.clone())
@@ -431,6 +441,8 @@ mod tests {
         let new = &rows[0];
         assert_eq!((new.discussions, new.conflicts), (Some(3), Some(true)));
         assert_eq!(new.labels, ["backend"]);
+        assert_eq!(new.target_revision, "b".repeat(40));
+        assert_eq!(new.base_revision, "a".repeat(40));
         let mut old = new.clone();
         old.direct = false;
         old.attention = None;

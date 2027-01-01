@@ -34,6 +34,8 @@ pub struct Pull {
     pub draft: bool,
     pub revision: String,
     pub target_revision: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub base_revision: String,
     pub created: String,
     pub updated: String,
     pub source: String,

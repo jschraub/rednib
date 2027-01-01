@@ -7,6 +7,7 @@ query RedNibInbox($project: ID!, $after: String, $iids: [String!], $state: Merge
       nodes {
         id iid state title description draft createdAt updatedAt
         sourceBranch targetBranch diffHeadSha
+        diffRefs { baseSha startSha headSha }
         author { username }
         reviewers(first: 100) { nodes { username } }
         assignees(first: 100) { nodes { username } }

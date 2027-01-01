@@ -1,0 +1,14 @@
+query RedNibDiff($project: ID!, $iid: String!, $after: String) {
+  currentUser { id username }
+  project(fullPath: $project) {
+    id fullPath
+    mergeRequest(iid: $iid) {
+      id iid targetBranch diffRefs { baseSha startSha headSha }
+      diffsOverflow
+      diffs(first: 25, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { newPath oldPath renamedFile deletedFile newFile tooLarge collapsed diff }
+      }
+    }
+  }
+}

@@ -109,6 +109,7 @@ impl Drop for Job {
 }
 #[derive(Default)]
 pub struct Explorer {
+    pub gitlab: bool,
     pub prior_progress: Option<rednib_core::session::Progress>,
     pub pending: Option<(Change, rednib_core::inbox::Pull)>,
     pub preview: Option<(Change, Review)>,
@@ -569,10 +570,12 @@ impl Explorer {
                     }
                 })
                 .collect();
-            return Ok(format!(
-                "https://github.com/{}/blob/{rev}/{path}#L{}",
-                c.project, a.first
-            ));
+            let prefix = if self.gitlab {
+                format!("https://gitlab.com/{}/-", c.project)
+            } else {
+                format!("https://github.com/{}", c.project)
+            };
+            return Ok(format!("{prefix}/blob/{rev}/{path}#L{}", a.first));
         }
         if let Some(side) = match action {
             "tree before" => Some(Side::Before),

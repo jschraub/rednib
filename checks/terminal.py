@@ -399,11 +399,16 @@ def gitlab_fixture(home):
     cli = home / "glab"
     cli.write_text("""#!/bin/sh
 [ "$*" = "api --hostname gitlab.com graphql --input -" ] || exit 1
-if /usr/bin/grep -Fq '"iids":["41"]' ; then
+body=$(/bin/cat)
+case "$body" in
+*RedNibDiff*) /bin/cat "$HOME/diff.json";;
+*'"iids":["41"]'*)
     /bin/cat "$HOME/link.json"
-else
+    ;;
+*)
     /bin/cat "$HOME/page.json"
-fi
+    ;;
+esac
 """)
     cli.chmod(0o700)
     rows = []
@@ -418,12 +423,20 @@ fi
                          conflicts=False, userDiscussionsCount=2,
                          currentUserTodos={"nodes":[{"action":"mentioned"}]},
                          headPipeline={"status": "SUCCESS"}, userPermissions={"createNote": True}))
+    refs = dict(baseSha="a"*40, startSha="b"*40, headSha="c"*40)
+    rows[0].update(diffHeadSha=refs["headSha"], diffRefs=refs)
     data = dict(currentUser=dict(id="gid://gitlab/User/7", username="sam"),
                 project=dict(id="gid://gitlab/Project/9", fullPath="studio/tools/editor",
                              mergeRequests=dict(pageInfo={"hasNextPage": False}, nodes=rows)))
     (home / "page.json").write_text(json.dumps({"data": data}))
     data["project"]["mergeRequests"]["nodes"] = [dict(rows[1], state="merged")]
     (home / "link.json").write_text(json.dumps({"data": data}))
+    patch = dict(newPath="src/editor.rs", oldPath="src/editor.rs", renamedFile="false",
+                 newFile="false", deletedFile="false", collapsed="false", tooLarge="false",
+                 diff="@@ -12,3 +12,4 @@\n fn open(path: &Path) {\n-    jump(0);\n+    let line = saved.get(path).copied().unwrap_or(0);\n+    jump(line);\n }")
+    data["project"]["mergeRequest"] = dict(rows[0], diffsOverflow=False,
+        diffs=dict(pageInfo={"hasNextPage":False}, nodes=[patch]))
+    (home / "diff.json").write_text(json.dumps({"data": data}))
 
 
 def gitlab_inbox(binary, home):
@@ -450,6 +463,11 @@ def gitlab_inbox(binary, home):
     with session([binary, "--gitlab", "sam", "studio/tools/editor"], home) as (fd, _, data):
         data = completed(fd, data, lambda d: "Stale" in header(d, target=2))
         assert "!42" in header(data, target=3)
+        data += step(fd, b"\r")
+        data = completed(fd, data, lambda d: b"jump(line)" in d)
+        assert "!42" in header(data)
+        data += step(fd, b"\x1b")
+        completed(fd, data, lambda d: "Merge requests" in header(d))
         os.write(fd, b"q")
 
 

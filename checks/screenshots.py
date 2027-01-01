@@ -145,13 +145,16 @@ def capture(binary):
     return images
 
 
-def gitlab(binary):
+def gitlab(binary, open_diff=False):
     screen = Screen()
     with tempfile.TemporaryDirectory() as home:
         gitlab_fixture(Path(home))
         with session([binary.resolve(), "--config", ".config/rednib/config.toml"], Path(home)) as (fd, _, data):
             if "unknown field" not in header(data, target=2):
                 data = completed(fd, data, lambda d: "editor  !42" in header(d, target=3))
+                if open_diff:
+                    data += step(fd, b"\r")
+                    data = completed(fd, data, lambda d: b"jump(line)" in d or "pinned diff unavailable" in header(d, target=2))
             screen.update(data)
             os.write(fd, b"q")
     return {"gitlab": screen.image()}
@@ -183,8 +186,11 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, default=Path("target/screenshots"))
     parser.add_argument("--verify", action="store_true", help="require two pixel-identical runs")
     parser.add_argument("--gitlab", action="store_true", help="show a simulated GitLab project inbox")
+    parser.add_argument("--gitlab-diff", action="store_true", help="open the simulated GitLab diff")
     args = parser.parse_args()
     scene = gitlab if args.gitlab else capture
+    if args.gitlab_diff:
+        scene = lambda binary: gitlab(binary, True)
     images = screenshots(args.binary, args.verify, scene)
     if args.before:
         before = screenshots(args.before, args.verify, scene)
