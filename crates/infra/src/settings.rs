@@ -28,6 +28,9 @@ pub enum Preset {
 #[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    /// Maximum simultaneous reviews in this process. Defaults to three.
+    pub max_reviews: Option<std::num::NonZeroUsize>,
+    pub agent_limits: BTreeMap<String, std::num::NonZeroUsize>,
     pub include: Vec<String>,
     pub workspace: Option<crate::config::Workspace>,
     pub workspaces: BTreeMap<String, crate::config::Workspace>,
