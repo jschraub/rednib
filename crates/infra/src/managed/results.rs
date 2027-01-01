@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 /// The destination and pins come from the approval, never from the agent
 /// or the row that happens to have focus when a response arrives.
 pub struct Feed {
+    pub stop: std::sync::mpsc::Sender<()>,
     pub workspace: String,
     pub project: String,
     pub id: u64,
@@ -19,11 +20,21 @@ pub struct Feed {
     pub updates: Receiver<Report>,
 }
 impl Feed {
-    pub(super) fn channel(approval: &Approval) -> (Self, SyncSender<Report>) {
+    pub fn cancel(&mut self) {
+        if self.report.status == Status::Running {
+            let _ = self.stop.send(());
+            self.updates = std::sync::mpsc::channel().1;
+            self.report.status = Status::Incomplete;
+            self.report.limitations.push("Cancelled by reviewer".into());
+        }
+    }
+    pub(super) fn channel(approval: &Approval) -> (Self, SyncSender<Report>, Receiver<()>) {
         let (tx, updates) = sync_channel(2);
+        let (stop, cancelled) = std::sync::mpsc::channel();
         let (workspace, project, id) = approval.target();
         (
             Self {
+                stop,
                 workspace: workspace.into(),
                 project: project.into(),
                 id,
@@ -32,6 +43,7 @@ impl Feed {
                 updates,
             },
             tx,
+            cancelled,
         )
     }
 }
@@ -200,7 +212,7 @@ impl<'a> Stream<'a> {
 /// No process, network, or access to the user's checkout.
 pub fn simulate(approval: Approval) -> Feed {
     use serde_json::json;
-    let (feed, tx) = Feed::channel(&approval);
+    let (feed, tx, cancelled) = Feed::channel(&approval);
     std::thread::spawn(move || {
         let mut stream = Stream::new(&approval);
         let mut count = 0;
@@ -214,7 +226,12 @@ pub fn simulate(approval: Approval) -> Feed {
             else {
                 continue;
             };
-            std::thread::sleep(std::time::Duration::from_millis(650));
+            if !matches!(
+                cancelled.recv_timeout(std::time::Duration::from_millis(650)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                return;
+            }
             let (message, evidence, remedy) = if path == "CHANGELOG.md" {
                 (
                     "Release note repeats the PR title",
