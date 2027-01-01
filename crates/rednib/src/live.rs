@@ -1812,7 +1812,7 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
     std::fs::write(c.config.as_ref().unwrap(),"[workspace]\ngitlab='sam'\ngitlab_groups=['team']\ngitlab_projects=['Team/API']\ngitlab_exclude=['team/skip']").unwrap();
     c.reload();
     let script=std::fs::read_to_string(&fake).unwrap().replace("/bin/cat >/dev/null",r#"body=$(/bin/cat)
-echo "$body" >> "$HOME/queries"
+printf '%s\n' "$body" >> "$HOME/queries"
 case "$body" in
 *RedNibGroup*)
 echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"group":{"id":"gid://gitlab/Group/9","fullPath":"team","projects":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"gid://gitlab/Project/8","fullPath":"team/api","archived":false},{"id":"gid://gitlab/Project/10","fullPath":"team/skip","archived":false}]}}}}'
