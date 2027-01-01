@@ -905,19 +905,22 @@ def exit_test_process(binary, home):
         step(fd,b"A")
         step(fd,b"\r")
         assert "Could not persist intent" in header(headers[fd],target=2)
-        for key in (b" ",DOWN,b" ",b"A",b"\r"):
+        for key in (b" ",DOWN,b" ",b"A",b"p",b"\r"):
             step(fd,key)
         assert "Reviewing" not in header(headers[fd],target=3)
         fail_writes(False)
         step(fd,b"\r")
+        assert "Paused" in header(headers[fd],target=3)
         fail_writes(True)
+        # Resume while writes fail. The queue checkpoint fails before the
+        # first response. No palette typing races a second streamed finding.
+        palette_action(fd,b"resume agent queue")
+        assert "Could not save queue" in header(headers[fd],target=2)
         while "Could not save partial" not in header(headers[fd],target=2):
             receive(fd,FRAME)
-        palette_action(fd,b"cancel all agent reviews")
-        assert "Could not save queue" in header(headers[fd],target=2)
         fail_writes(False)
         del headers[fd]
-        os.write(fd,b"q")
+        os.write(fd,b"qc")
 
 
 def interrupted_queue(binary, home):
