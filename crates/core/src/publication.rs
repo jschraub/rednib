@@ -181,7 +181,7 @@ impl Selection {
     pub fn outdated(&self) -> bool {
         self.generated_for.is_some() && self.generated_for != self.verdict
     }
-    fn includes(&self, work: &crate::session::Work, n: usize, item: &Item) -> bool {
+    pub fn includes(&self, work: &crate::session::Work, n: usize, item: &Item) -> bool {
         !work.published(n)
             && item.destination == Destination::Comment
             && item.replacement != Some(false)

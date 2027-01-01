@@ -16,6 +16,7 @@ tokio={version="1",features=["rt","time"]}
 schemars="1"
 rusqlite={version="0.44",features=["bundled"]}
 rustix={version="1",features=["fs","process"]}
+sha1_smol = "1"
 
 [dev-dependencies]
 tempfile="3"

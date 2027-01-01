@@ -26,6 +26,22 @@ pub struct Task {
     action: &'static str,
     input: Input,
 }
+#[test]
+fn positions_need_a_gitlab_review() {
+    let task = Task {
+        scope: Scope::Feedback,
+        label: "Preview GitLab positions",
+        action: "positions",
+        input: Input::Run,
+    };
+    let mut app = App::load(&rednib_infra::Demo);
+    let _ = app.dispatch(rednib_core::Action::Open);
+    let mut c = Controls::default();
+    assert_eq!(task.disabled(&app, &c), Some("Open a GitLab merge request"));
+    c.gitlab = true;
+    assert_eq!(task.disabled(&app, &c), None);
+    assert!(task.description().contains("paths"));
+}
 
 impl Task {
     pub fn description(self) -> &'static str {
@@ -64,6 +80,9 @@ impl Task {
             }
             "summary" => "Change the public text at the top of the review.",
             "exclude" => "Leave this draft out of the submission.",
+            "positions" => {
+                "Inspect GitLab paths, version, line ranges and rendered suggestions locally."
+            }
             "include" => "Add an eligible draft back to the submission.",
             "reply" => "Write a local reply to a numbered thread.",
             "thread" => "Jump to a numbered discussion in the pinned diff.",
@@ -93,6 +112,7 @@ impl Task {
     pub fn disabled(self, app: &App, c: &Controls) -> Option<&'static str> {
         let board = c.board.visible;
         match self.scope {
+            _ if self.action == "positions" && !c.gitlab => Some("Open a GitLab merge request"),
             Scope::Inbox if app.state.review.is_some() => Some("Return to the inbox"),
             Scope::Inbox if self.action != "connect" && !c.connected_inbox => {
                 Some("Connect a GitHub account")
@@ -489,6 +509,7 @@ pub fn register(entries: &mut Vec<Binding>) {
     );
 
     add(Feedback, "Edit item", "edit", item);
+    add(Feedback, "Preview GitLab positions", "positions", Run);
     add(Feedback, "Discard item", "discard-item", item);
     add(Feedback, "Mark item addressed", "addressed", item);
     add(Feedback, "Convert to general comment", "general", item);

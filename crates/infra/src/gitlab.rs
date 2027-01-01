@@ -6,6 +6,7 @@ mod diff;
 mod discussions;
 pub use discussions::discussion;
 mod monitor;
+pub mod positions;
 mod source;
 pub use diff::comparison;
 pub use monitor::{monitored, project_inbox};
