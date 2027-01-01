@@ -135,6 +135,7 @@ fn probe(
     pair: std::io::Result<(UnixStream, UnixStream)>,
 ) -> SignIn {
     use std::os::fd::OwnedFd;
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
     // Drain while the process runs. A helper can inherit stdout and keep it
@@ -147,6 +148,7 @@ fn probe(
     };
     let mut cmd = Command::new(binary);
     cmd.args(["auth", "list", "--format", "json", "--standalone"])
+        .process_group(0)
         .current_dir("/")
         .env_clear()
         .stdin(Stdio::null())
@@ -174,11 +176,17 @@ fn probe(
     let mut chunk = [0; 8192];
     while Instant::now() < deadline {
         match reader.read(&mut chunk) {
-            Ok(0) => match child.try_wait() {
-                Ok(Some(status)) if status.success() => return account(&bytes),
-                Ok(None) => (),
-                _ => break,
-            },
+            Ok(0) => {
+                // Only a still-running child needs another poll. On a wait
+                // error we can no longer assume ownership of the process ID.
+                if let Some(result) = child.try_wait().transpose() {
+                    return if result.is_ok_and(|status| status.success()) {
+                        account(&bytes)
+                    } else {
+                        SignIn::Unknown
+                    };
+                }
+            }
             Ok(n) if bytes.len() + n <= 65536 => {
                 bytes.extend_from_slice(&chunk[..n]);
                 continue;
@@ -188,6 +196,14 @@ fn probe(
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    // Signal the private group before reaping its leader. A helper can still
+    // hold stdout after the CLI has exited, and wait releases the PID for reuse.
+    let _ = Command::new("/bin/kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .env_clear()
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
     let _ = child.kill();
     let _ = child.wait();
     SignIn::Unknown
@@ -195,10 +211,7 @@ fn probe(
 
 #[test]
 fn readiness_bounds_output_and_waits_for_both_eof_and_success() {
-    use std::{
-        os::unix::fs::PermissionsExt,
-        time::{Duration, Instant},
-    };
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
     let home = tempfile::tempdir().unwrap();
     let binary = home.path().join("opencode");
     let check = |body: &str, timeout| {
@@ -232,15 +245,44 @@ fn readiness_bounds_output_and_waits_for_both_eof_and_success() {
         check(&format!("{oauth}\nprintf '%65536s' ''"), normal),
         SignIn::Unknown
     );
-    let start = Instant::now();
-    assert_eq!(
-        check(
-            &format!("{oauth}\n/bin/sleep 2 &"),
-            Duration::from_millis(100)
-        ),
-        SignIn::Unknown
-    );
-    assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn abandoned_probe_closes_the_helpers_inherited_stdout() {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+    for response in [
+        r#"echo '[{"id":"openai","connections":[{"type":"credential","method":"oauth"}]}]'"#,
+        "printf '%65537s' ''",
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let binary = home.path().join("opencode");
+        fs::write(
+            &binary,
+            format!("#!/bin/sh\n/bin/sleep 5 &\necho $! > \"$0.pid\"\n{response}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let pair = UnixStream::pair().unwrap();
+        let mut observer = pair.0.try_clone().unwrap();
+        let start = Instant::now();
+        assert_eq!(
+            probe(&binary, Duration::from_millis(300), Ok(pair)),
+            SignIn::Unknown
+        );
+        assert!(home.path().join("opencode.pid").exists());
+        // EOF requires every inherited writer to close, including the helper
+        // whose parent has already exited. Drain any excess response bytes.
+        observer.set_nonblocking(false).unwrap();
+        observer
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        std::io::copy(&mut observer, &mut std::io::sink())
+            .expect("probe helper still holds stdout");
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
 }
 
 #[test]
