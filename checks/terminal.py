@@ -921,6 +921,32 @@ def batch_agent_review(binary, home):
     assert not (home / ".local/state/rednib/default/reviews.sqlite").exists()
 
 
+def ask_saved_question(binary, home):
+    with session([binary,"--demo"], home) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        def screen():
+            return "\n".join(header(headers[fd], target=y) for y in range(7,30))
+        for key in (b"\r", DOWN, b"I"):
+            step(fd,key)
+        paste(fd,b"Is the new branch tested?")
+        step(fd,b"\x13")
+        palette_action(fd,b"review questions")
+        assert "Pending" in screen() and "Is the new branch tested?" in screen(), screen()
+        step(fd,b"\r")
+        assert "Investigating" in screen()
+        while "Answered" not in screen():
+            receive(fd,FRAME)
+        assert "Inconclusive" in screen()
+        step(fd,b"g")
+        assert "Back to question" in header(headers[fd],target=36)
+        step(fd,b"\x1b")
+        assert "Answered" in screen()
+        step(fd,b"\x1b")
+        assert "Review questions" not in screen()
+        del headers[fd]
+        os.write(fd,b"q")
+
+
 def inbox_agent_review(binary, home):
     def row(y):
         return header(headers[fd], target=y)
@@ -1292,6 +1318,8 @@ if __name__ == "__main__":
     for vim in [False, True]:
         with tempfile.TemporaryDirectory() as home:
             round_trip(binary, Path(home), vim)
+    with tempfile.TemporaryDirectory() as home:
+        ask_saved_question(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:
         mouse(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:

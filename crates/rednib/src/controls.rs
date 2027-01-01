@@ -14,6 +14,7 @@ pub enum Command {
     Details,
     Setup,
     Context,
+    Questions,
     Readiness,
     StartAgent,
     AgentQueue(QueueAction),
@@ -95,6 +96,7 @@ impl Binding {
             | TogglePin
             | Refresh
             | Review(Action::TogglePreview) => "Inbox",
+            Questions => "Review",
             Find | FindChange | FindRepo | Next | Previous => "Search",
             Fold | Split | DiffSigns | AnnotationHints => "Diff",
             Explore("threads") => "Discussions",
@@ -137,6 +139,7 @@ impl Binding {
             LeftPane => "Move focus to the pane on the left.",
             Details => "Inspect the change description, revisions and diff coverage.",
             Context => "Inspect and select material for one Managed investigation.",
+            Questions => "Review saved instructions and ask selected questions in the demo.",
             Readiness => "Check OpenCode and required instructions without sending code.",
             StartAgent => {
                 "Confirm a simulated run in demo mode. Live assistance requires verified isolation and billing."
@@ -301,6 +304,17 @@ impl Binding {
             Command::Explore(_) if pane.is_none() || app.showing_details() => {
                 Some("Open a diff first")
             }
+            Command::Questions
+                if !controls.findings.demo
+                    || pane.is_none()
+                    || !controls
+                        .local
+                        .active
+                        .as_ref()
+                        .is_some_and(crate::questions::available) =>
+            {
+                Some("Save an instruction with I in a demo diff first")
+            }
             Command::Details | Command::Setup | Command::Context | Command::Readiness
                 if pane.is_none() =>
             {
@@ -319,6 +333,7 @@ impl Binding {
                 Some("A simulated review is running")
             }
             Command::Setup
+            | Command::Questions
             | Command::Context
             | Command::StartAgent
             | Command::Findings
@@ -658,6 +673,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         (LeftPane, "Previous pane", "before files", "Left"),
         (Review(Left), "Files", "focus left", "e Tab"),
         (Review(Right), "Code", "focus right diff", "Right"),
+        (Questions,"Review questions","ask now saved instructions pending investigating answered",""),
         (
             Review(TogglePreview),
             "Toggle preview",
@@ -814,6 +830,7 @@ impl Preference {
     }
 }
 pub struct Controls {
+    pub questions: crate::questions::Panel,
     pub findings: crate::findings::Panel,
     pub preference: Option<(Preference, usize)>,
     pub monitored: bool,
@@ -864,6 +881,7 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             board: Default::default(),
+            questions: Default::default(),
             explorer: Default::default(),
             local: Default::default(),
             review_info: false,
@@ -979,6 +997,7 @@ impl Controls {
     }
     pub fn blocks_review_refresh(&self) -> bool {
         self.board.visible
+            || self.questions.open
             || self.findings.open
             || self.preference.is_some()
             || self.local.tabs.is_some()
@@ -1300,6 +1319,10 @@ impl Controls {
             Command::StartAgent => self.prepare_agent(app),
             Command::AgentQueue(action) => self.queue_action(app, action),
             Command::Findings => self.show_findings(app),
+            Command::Questions => self.questions.show(
+                self.storage.as_deref().unwrap_or("default"),
+                self.local.active.as_ref().unwrap(),
+            ),
             Command::Overview => {
                 self.findings.overview = true;
                 self.findings.show();
@@ -1493,6 +1516,10 @@ impl Controls {
     }
 
     pub fn key(&mut self, app: &mut App, key: KeyEvent) -> ControlFlow<()> {
+        if self.questions.open {
+            self.questions.navigate(app, key.code);
+            return ControlFlow::Continue(());
+        }
         if let Some((current, i)) = self.preference {
             let n = current.choices().len();
             match key.code {

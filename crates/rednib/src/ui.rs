@@ -2209,7 +2209,35 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         };
         frame.render_widget(Paragraph::new(tips).wrap(Wrap { trim: false }), help);
     }
-    if controls.findings.open {
+    if controls.questions.origin.is_some() {
+        hits.clear();
+        let [_, bar] = Layout::vertical([Fill(1), Length(1)]).areas(frame.area());
+        frame.render_widget(ratatui::widgets::Clear, bar);
+        frame.render_widget(hotkeys("[Esc] Back to question"), bar);
+    } else if controls.questions.open {
+        hits.clear();
+        let area = frame.area().centered(Max(86), Max(21));
+        clear_overlay(frame, area);
+        let block = rule(Borders::ALL, controls.prefs.theme)
+            .padding(Padding::horizontal(1))
+            .title(" Review questions · Demo ");
+        let [body, hints] = Layout::vertical([Fill(1), Length(1)]).areas(block.inner(area));
+        frame.render_widget(block, area);
+        let text = controls.questions.text();
+        let content =
+            Paragraph::new(description_lines(&text).collect::<Vec<_>>()).wrap(Wrap { trim: false });
+        let scroll = &mut controls.questions.scroll;
+        scroll.last = content
+            .line_count(body.width)
+            .saturating_sub(body.height.into())
+            .min(u16::MAX as usize) as u16;
+        scroll.row = scroll.row.min(scroll.last);
+        frame.render_widget(content.scroll((scroll.row, 0)), body);
+        frame.render_widget(
+            hotkeys("[Enter] Ask now  [Space] Select  [g] Source  [Up/Down] Question  [Esc] Back"),
+            hints,
+        );
+    } else if controls.findings.open {
         findings_panel(frame, app, controls, hits);
     } else if controls.context.is_some() {
         context_panel(frame, controls, hits);

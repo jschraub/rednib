@@ -276,8 +276,9 @@ impl Groups {
 }
 impl Controls {
     pub fn poll_findings(&mut self, app: &rednib_app::App) -> bool {
+        let answered = self.questions.poll(std::time::Instant::now());
         if !self.findings.poll() {
-            return false;
+            return answered;
         }
         self.launch_queued(app);
         if self.local.groups.as_ref().is_some_and(|g| !g.all)
