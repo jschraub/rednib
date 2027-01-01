@@ -1,6 +1,13 @@
 //! The child sees the system runtime, private scratch space and pipes only.
 //! Approval and readiness are evaluated in the parent before sending input.
+use super::results::Feed;
 use rednib_core::{Change, context::Approval, criteria::Review, managed::Evidence};
+use rednib_core::{
+    findings::{Report, Status},
+    managed::Interruption,
+};
+use std::sync::mpsc::{Receiver, SyncSender};
+use std::time::Instant;
 use std::{
     io::{BufRead, Read, Write},
     process::{Child, Command, Stdio},
@@ -14,23 +21,94 @@ pub struct Launch {
     pub review: Review,
     pub skills: std::path::PathBuf,
 }
+type Channels = (SyncSender<Report>, Receiver<()>);
+
+// A deadline can expire between spawn and the retry worker returning.
+// Until the supervisor takes ownership, even a discarded success must reap.
+struct Pending(Option<Child>);
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
 impl Launch {
+    /// Only the trusted launcher can classify a failed start as transient.
+    /// A child exit or untrusted output never authorizes another execution.
+    pub fn execute(
+        self,
+        approved: Approval,
+        deadline: Instant,
+        mut inspect: impl FnMut() -> Evidence + Send + 'static,
+        mut spawn: impl FnMut(Instant) -> Result<Child, Interruption> + Send + 'static,
+    ) -> Feed {
+        let (feed, tx, cancel) = Feed::channel(&approved);
+        let mut report = feed.report.clone();
+        std::thread::spawn(move || {
+            let result = super::retry::execute(
+                &self.review,
+                &self.skills,
+                deadline,
+                &cancel,
+                &mut inspect,
+                |_, until, _| {
+                    approved
+                        .material(&self.workspace, &self.source)
+                        .map_err(|_| Interruption::Blocked)?;
+                    spawn(until).map(|c| Pending(Some(c)))
+                },
+            );
+            let reason = match result {
+                Err(reason) => format!("Launch stopped: {reason:?}"),
+                Ok(mut child) => {
+                    let child = child.0.take().unwrap();
+                    if self
+                        .connect(approved, child, deadline, inspect, (tx.clone(), cancel))
+                        .is_ok()
+                    {
+                        return;
+                    }
+                    "Missing agent pipe".into()
+                }
+            };
+            report.status = Status::Incomplete;
+            report.limitations.push(reason);
+            let _ = tx.send(report);
+        });
+        feed
+    }
+    #[cfg(test)]
     pub fn start(
         self,
         approved: Approval,
-        mut child: Child,
+        child: Child,
         deadline: std::time::Instant,
         inspect: impl FnOnce() -> Evidence + Send + 'static,
     ) -> std::io::Result<super::results::Feed> {
+        let (feed, tx, cancel) = Feed::channel(&approved);
+        self.connect(approved, child, deadline, inspect, (tx, cancel))?;
+        Ok(feed)
+    }
+    fn connect(
+        self,
+        approved: Approval,
+        mut child: Child,
+        deadline: Instant,
+        inspect: impl FnOnce() -> Evidence + Send + 'static,
+        channels: Channels,
+    ) -> std::io::Result<()> {
         let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
             let _ = child.wait();
             return Err(std::io::Error::other("Missing agent pipe"));
         };
-        Ok(Sent(approved).supervise(
+        Sent(approved).supervise(
             child,
             std::io::BufReader::new(output),
             deadline,
+            channels,
             move |approval, reader, stopped| {
                 let mut line = Vec::new();
                 if reader.take(10).read_until(b'\n', &mut line).is_err()
@@ -57,7 +135,8 @@ impl Launch {
                     .map_err(|_| "Context transfer interrupted")?;
                 writer.flush().map_err(|_| "Context transfer interrupted")
             },
-        ))
+        );
+        Ok(())
     }
 }
 pub struct Sent(Approval);
@@ -81,24 +160,26 @@ impl Sent {
         output: impl BufRead + Send + 'static,
         deadline: std::time::Instant,
     ) -> super::results::Feed {
-        self.supervise(child, output, deadline, |_, _, _| Ok(()))
+        let (feed, tx, cancel) = Feed::channel(&self.0);
+        self.supervise(child, output, deadline, (tx, cancel), |_, _, _| Ok(()));
+        feed
     }
     fn supervise<R: BufRead + Send + 'static>(
         self,
         mut child: Child,
         mut output: R,
         deadline: std::time::Instant,
+        (tx, cancelled): Channels,
         start: impl FnOnce(&Approval, &mut R, &dyn Fn() -> bool) -> Result<(), &'static str>
         + Send
         + 'static,
-    ) -> super::results::Feed {
+    ) {
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
             mpsc::RecvTimeoutError,
         };
         use std::time::{Duration, Instant};
-        let (feed, tx, cancelled) = super::results::Feed::channel(&self.0);
         // The reader may be blocked on an incomplete line or a full channel.
         // Only this supervisor owns and reaps the Bubblewrap process.
         let abort = Arc::new(AtomicBool::new(false));
@@ -169,7 +250,6 @@ impl Sent {
             }
             let _ = tx.send(stream.finish(success && !failed));
         });
-        feed
     }
 }
 
@@ -259,6 +339,131 @@ mod tests {
         session::Work,
     };
     use std::io::{BufRead, BufReader};
+
+    #[test]
+    fn only_trusted_start_failures_can_restart_the_sandbox() {
+        use Interruption::*;
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            time::Duration,
+        };
+        let home = tempfile::tempdir().unwrap();
+        let source = crate::Demo::pinned(&rednib_app::Inbox::changes(&crate::Demo)[0]).unwrap();
+        let approval = || {
+            Preview::new("work", &source, &Work::default(), &Review::default())
+                .approve()
+                .unwrap()
+        };
+        let launch = || Launch {
+            workspace: "work".into(),
+            source: source.clone(),
+            review: Review {
+                max_retries: Some(1),
+                ..Default::default()
+            },
+            skills: home.path().into(),
+        };
+        let ready = || Evidence {
+            installed: true,
+            sign_in: SignIn::Subscription,
+            model_verified: true,
+            policy_verified: true,
+            isolation_verified: true,
+            renewal_verified: true,
+            provider_only: true,
+            platform_enabled: true,
+        };
+        let busy = Transient {
+            retry_after: Duration::ZERO,
+        };
+        let until = || Instant::now() + Duration::from_secs(6);
+        let last = |feed: Feed| {
+            loop {
+                let report = feed.updates.recv_timeout(Duration::from_secs(5)).unwrap();
+                if report.status != Status::Running {
+                    return report;
+                }
+            }
+        };
+        let spawn = |script: &str| {
+            Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .map_err(|_| Unknown)
+        };
+        let mut wrong = launch();
+        wrong.workspace = "foreign".into();
+        assert!(
+            last(wrong.execute(approval(), until(), ready, |_| panic!())).limitations[0]
+                .contains("Blocked")
+        );
+        let feed = launch().execute(approval(), until(), ready, |_| {
+            Ok(Command::new("/bin/true").spawn().unwrap())
+        });
+        assert!(last(feed).limitations[0].contains("pipe"));
+        let mut default = launch();
+        default.review.max_retries = None;
+        assert!(
+            last(default.execute(approval(), until(), ready, move |_| Err(busy))).limitations[0]
+                .contains("Transient")
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let feed = launch().execute(approval(), until(), ready, move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            spawn("echo isolated; cat >/dev/null; echo retry; exit 1")
+        });
+        assert_eq!(last(feed).status, Status::Incomplete);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let mut attempt = 0;
+        let feed=launch().execute(approval(),until(),ready,move|_|{
+            attempt+=1;
+            if attempt==1{return Err(busy)}
+            spawn(r#"echo isolated; cat >/dev/null; echo '{"type":"text","part":{"text":"{\"findings\":[]}"}}'"#)
+        });
+        assert_eq!(last(feed).status, Status::Empty);
+        let mut check = 0;
+        let feed = launch().execute(
+            approval(),
+            until(),
+            move || {
+                check += 1;
+                Evidence {
+                    sign_in: if check == 1 {
+                        SignIn::Subscription
+                    } else {
+                        SignIn::Expired
+                    },
+                    ..ready()
+                }
+            },
+            move |_| Err(busy),
+        );
+        assert!(last(feed).limitations[0].contains("Authentication"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        let feed = launch().execute(approval(), until(), ready, move |_| {
+            let child = spawn("exec sleep 20")?;
+            let observer = std::fs::File::from(
+                std::os::fd::AsFd::as_fd(child.stdout.as_ref().unwrap())
+                    .try_clone_to_owned()
+                    .unwrap(),
+            );
+            tx.send(observer).unwrap();
+            paused.recv_timeout(Duration::from_secs(3)).unwrap();
+            Ok(child)
+        });
+        let mut observer = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        feed.stop.send(()).unwrap();
+        resume.send(()).unwrap();
+        assert!(last(feed).limitations[0].contains("Cancelled"));
+        assert_eq!(observer.read(&mut [0]).unwrap(), 0);
+    }
 
     #[test]
     fn launch_deadline_covers_handshake_recheck_and_transfer() {

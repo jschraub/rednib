@@ -1070,19 +1070,22 @@ fn standalone_findings_reach_the_panel_during_manual_review() {
         .approve()
         .unwrap();
     let home = tempfile::tempdir().unwrap();
-    let child = sandbox::isolated_command()
-        .args([
-            "--",
-            "/usr/bin/python3",
-            "-I",
-            "-c",
-            include_str!("../../../checks/isolated_provider.py"),
-        ])
-        .arg(home.path())
-        .arg("panel")
-        .spawn()
-        .unwrap();
-    let fixture = Evidence {
+    let root = home.path().to_owned();
+    let spawn = move |_| {
+        sandbox::isolated_command()
+            .args([
+                "--",
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                include_str!("../../../checks/isolated_provider.py"),
+            ])
+            .arg(&root)
+            .arg("panel")
+            .spawn()
+            .map_err(|_| rednib_core::managed::Interruption::Unknown)
+    };
+    let fixture = || Evidence {
         installed: true,
         sign_in: SignIn::Subscription,
         model_verified: true,
@@ -1099,11 +1102,9 @@ fn standalone_findings_reach_the_panel_during_manual_review() {
         review,
         skills: home.path().into(),
     };
-    controls.findings.follow(
-        launch
-            .start(approval, child, until, move || fixture)
-            .unwrap(),
-    );
+    controls
+        .findings
+        .follow(launch.execute(approval, until, fixture, spawn));
     app.state.selected = Some(app.changes[1].id);
     let mut streamed = false;
     while controls.findings.running() {
