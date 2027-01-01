@@ -900,6 +900,28 @@ def batch_agent_review(binary, home):
     assert not (home / ".local/state/rednib/default/reviews.sqlite").exists()
 
 
+def ask_saved_question(binary, home):
+    with session([binary,"--demo"], home) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        def screen():
+            return "\n".join(header(headers[fd], target=y) for y in range(7,30))
+        for key in (b"\r", DOWN, b"I"):
+            step(fd,key)
+        paste(fd,b"Is the new branch tested?")
+        step(fd,b"\x13")
+        palette_action(fd,b"review questions")
+        assert "Pending" in screen() and "Is the new branch tested?" in screen(), screen()
+        step(fd,b"\r")
+        assert "Investigating" in screen()
+        while "Answered" not in screen():
+            receive(fd,FRAME)
+        assert "Inconclusive" in screen()
+        step(fd,b"\x1b")
+        assert "Review questions" not in screen()
+        del headers[fd]
+        os.write(fd,b"q")
+
+
 def inbox_agent_review(binary, home):
     def row(y):
         return header(headers[fd], target=y)
@@ -1256,6 +1278,8 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory() as home:
+        ask_saved_question(binary, Path(home))
     for test_case in [annotation_hints, batch_agent_review, inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))

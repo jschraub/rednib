@@ -14,6 +14,7 @@ mod live;
 mod local;
 mod mouse;
 mod picker;
+mod questions;
 mod setup;
 mod ui;
 use ratatui::{Terminal, backend::CrosstermBackend};
