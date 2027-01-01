@@ -228,6 +228,15 @@ impl Source {
                     previous,
                     &self.cancelled,
                 )?
+            } else if self.target.is_none() {
+                rednib_infra::gitlab::project_inbox(
+                    &self.login,
+                    self.uid,
+                    self.repo.as_deref().ok_or(Failure::Invalid)?,
+                    previous,
+                    token,
+                    &self.cancelled,
+                )?
             } else {
                 rednib_infra::gitlab::inbox(
                     &self.login,
@@ -2055,13 +2064,47 @@ esac"#);
         ));
     }
     drop(monitor);
-    std::fs::write(fake, "#!/bin/sh\necho private >&2\nexit 1\n").unwrap();
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\n/bin/cat >/dev/null\necho private-429 >&2\nexit 1\n",
+    )
+    .unwrap();
     let mut cached = Live::start(&mut app, &mut c, args).unwrap().unwrap();
     assert_eq!(app.changes[0].id, 31);
     assert!(cached.refresh_status().unwrap().contains("cached"));
     wait(&mut cached, &mut app, &mut c);
     assert!(c.workspace.contains("Stale") && !c.workspace.contains("private"));
     assert_eq!(app.changes[0].id, 31);
+    assert!(cached.limited_until > now());
+    let mut linked = cached.source.clone();
+    linked.target = Some(12);
+    assert!(matches!(linked.read(vec![]), Err(Failure::Limited)));
+    cached.retry(&mut c);
+    assert!(cached.pending.is_none() && c.notice.contains("Backoff"));
+    let closed=script.replace("\"state\":\"opened\"","\"state\":\"merged\"").replace("esac",r#"*'"iids":null'*) echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"project":{"id":"gid://gitlab/Project/8","fullPath":"team/api","mergeRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}'; exit 0;;
+esac"#);
+    std::fs::write(&fake, closed.replace("MergeRequest/31", "MergeRequest/39")).unwrap();
+    assert!(matches!(
+        cached.source.read(cached.pulls.clone()),
+        Err(Failure::Mismatch)
+    ));
+    std::fs::write(&fake, closed).unwrap();
+    cached.limited_until = 0;
+    cached.retry = 0;
+    cached.retry(&mut c);
+    wait(&mut cached, &mut app, &mut c);
+    assert!(app.changes.is_empty());
+    cached.source.section = Section::History;
+    cached.render(&mut app);
+    assert_eq!(app.changes[0].number, Some(12));
+    assert!(
+        app.changes[0]
+            .inbox_row
+            .as_ref()
+            .unwrap()
+            .badges
+            .contains("merged")
+    );
     drop(cached);
     let mut github = Live::start(
         &mut app,

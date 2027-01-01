@@ -123,6 +123,49 @@ pub fn monitored(
             .any(|p| p.eq_ignore_ascii_case(path))
     };
     sources.retain(|p, _| !excluded(p));
+    refresh(
+        login,
+        uid,
+        sources,
+        follows
+            .iter()
+            .filter(|(path, _)| !excluded(path))
+            .cloned()
+            .collect(),
+        previous,
+        token,
+        stop,
+    )
+}
+
+pub fn project_inbox(
+    login: &str,
+    uid: Option<u64>,
+    path: &str,
+    previous: Vec<Pull>,
+    token: Option<&str>,
+    stop: &AtomicBool,
+) -> Result<(u64, Vec<Pull>), Failure> {
+    refresh(
+        login,
+        uid,
+        BTreeMap::from([(path.to_ascii_lowercase(), None)]),
+        vec![],
+        previous,
+        token,
+        stop,
+    )
+}
+
+fn refresh(
+    login: &str,
+    mut uid: Option<u64>,
+    sources: BTreeMap<String, Option<u64>>,
+    follows: Vec<(String, u64)>,
+    previous: Vec<Pull>,
+    token: Option<&str>,
+    stop: &AtomicBool,
+) -> Result<(u64, Vec<Pull>), Failure> {
     let mut rows = BTreeMap::new();
     for (path, expected) in &sources {
         let (user, pulls) = inbox(login, uid, path, None, token, stop)?;
@@ -134,11 +177,9 @@ pub fn monitored(
             rows.insert((path.clone(), p.number), p);
         }
     }
-    let mut exact = std::collections::BTreeSet::new();
+    let mut exact = BTreeMap::new();
     for (path, number) in follows {
-        if !excluded(path) {
-            exact.insert((path.to_ascii_lowercase(), *number));
-        }
+        exact.insert((path.to_ascii_lowercase(), number), None);
     }
     for old in previous {
         let key = (old.repo.to_ascii_lowercase(), old.number);
@@ -150,11 +191,11 @@ pub fn monitored(
             if old.outcome.is_some() {
                 rows.insert(key, old);
             } else {
-                exact.insert(key);
+                exact.insert(key, Some((old.repo_id, old.id)));
             }
         }
     }
-    for key in exact {
+    for (key, expected) in exact {
         if let std::collections::btree_map::Entry::Vacant(slot) = rows.entry(key) {
             let key = slot.key();
             let (user, mut result) = inbox(login, uid, &key.0, Some(key.1), token, stop)?;
@@ -165,6 +206,7 @@ pub fn monitored(
                 .copied()
                 .flatten()
                 .is_some_and(|id| id != p.repo_id)
+                || expected.is_some_and(|ids| ids != (p.repo_id, p.id))
             {
                 return Err(Failure::Mismatch);
             }

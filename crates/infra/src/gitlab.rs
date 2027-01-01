@@ -5,7 +5,7 @@ use serde::Deserialize;
 mod diff;
 mod monitor;
 pub use diff::comparison;
-pub use monitor::monitored;
+pub use monitor::{monitored, project_inbox};
 use std::{
     collections::HashSet,
     io::Write,
