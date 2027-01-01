@@ -1,4 +1,5 @@
 pub mod annotation;
+pub mod assessment;
 pub mod comparison;
 pub mod context;
 pub mod criteria;

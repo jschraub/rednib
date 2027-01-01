@@ -28,7 +28,7 @@ python3 checks/screenshots.py --verify
 
 Inspect the PNGs in `target/screenshots/`. `--verify` requires two independent
 runs to produce identical pixels. The views are `inbox`, `commands`,
-`selection`, `batch`, `results`, `diff`, `finding` and `split`.
+`selection`, `batch`, `results`, `diff`, `finding`, `split` and `assessment`.
 
 ## Compare a PR
 

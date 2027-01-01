@@ -2340,7 +2340,7 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                 lines.push(field("Omitted", o.omitted.to_string()));
                 lines.push(Line::default());
                 lines.push("Findings".bold().into());
-                lines.push(field("Unassessed", o.findings.to_string()));
+                lines.push(field("Outstanding", o.findings.to_string()));
             } else {
                 lines.push("No run for this comparison".into());
             }
@@ -2385,6 +2385,24 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                         lines.extend(description_lines(&fragment.text));
                     }
                 } else if let Some(f) = report.findings.get(p.selected) {
+                    use rednib_core::assessment::Decision;
+                    let a = p.assessment(workspace, change, p.selected);
+                    let state = match a.decision {
+                        Decision::NeedsReview => "Needs review",
+                        Decision::Investigating => "Investigating",
+                        Decision::Dismissed => "Handled · Dismissed",
+                        Decision::Accepted => "Handled · Accepted",
+                    };
+                    let mut labels = vec![state];
+                    if a.wording_requested {
+                        labels.push("Wording requested (demo)");
+                    }
+                    if a.blocking {
+                        labels.push("Blocking");
+                    }
+                    lines[0]
+                        .spans
+                        .push(format!("   {}", labels.join(" · ")).into());
                     lines.push(
                         format!(
                             "Finding {}/{}   {}",
@@ -2394,10 +2412,37 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                         )
                         .into(),
                     );
-                    lines.extend(annotations::finding_lines(f, body.width));
+                    if p.more {
+                        lines.push(safe(&f.message).bold().into());
+                        lines.push(Line::default());
+                        for action in [
+                            "[s] Accept without requesting wording",
+                            "[b] Toggle blocking",
+                            "[r] Reopen",
+                            "[u] Undo last decision",
+                            "[Tab] Coverage",
+                            "[F3] Change panel size",
+                        ] {
+                            lines.push(hotkeys(action));
+                        }
+                        lines.push(hotkeys(if p.advance {
+                            "[n] Advance: on"
+                        } else {
+                            "[n] Advance: off"
+                        }));
+                    } else {
+                        lines.extend(annotations::finding_lines(f, body.width));
+                    }
                 }
             }
-            "[Up/Down] Finding  [Tab] Coverage  [F3] Size  [Esc] Back"
+            if !p.details
+                && p.visible(workspace, change)
+                    .is_some_and(|r| !r.findings.is_empty())
+            {
+                "[a] Accept  [d] Dismiss  [i] Investigate  [m] More  [Up/Down] Skip  [Esc] Back"
+            } else {
+                "[Up/Down] Finding  [Tab] Coverage  [F3] Size  [Esc] Back"
+            }
         }
     };
     let content = Paragraph::new(lines).wrap(Wrap { trim: false });

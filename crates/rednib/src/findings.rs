@@ -3,6 +3,7 @@ use crossterm::event::KeyCode;
 use rednib_app::App;
 use rednib_core::{
     Change,
+    assessment::{Action, Assessment, Decisions},
     context::Approval,
     criteria::{Depth, Review},
     findings::{Report, Status},
@@ -73,6 +74,9 @@ pub struct Panel {
     queued: VecDeque<Job>,
     skipped: BTreeSet<(String, String, u64)>,
     runs: Vec<Feed>,
+    decisions: std::collections::BTreeMap<(String, String, u64), Decisions>,
+    pub advance: bool,
+    pub more: bool,
 }
 impl Panel {
     pub fn queue_action_available(&self, action: QueueAction, workspace: &str, c: &Change) -> bool {
@@ -178,6 +182,8 @@ impl Panel {
         !self.queued.is_empty() || self.active_count() > 0
     }
     fn follow(&mut self, feed: Feed) {
+        self.decisions
+            .remove(&(feed.workspace.clone(), feed.project.clone(), feed.id));
         self.runs.retain(|r| {
             r.workspace != feed.workspace || r.project != feed.project || r.id != feed.id
         });
@@ -217,11 +223,66 @@ impl Panel {
     pub fn visible(&self, workspace: &str, c: &Change) -> Option<&Report> {
         Some(&self.current(workspace, c)?.report)
     }
+    pub fn assessment(&self, workspace: &str, c: &Change, index: usize) -> Assessment {
+        self.visible(workspace, c)
+            .and_then(|report| report.findings.get(index))
+            .and_then(|finding| {
+                self.decisions
+                    .get(&(workspace.into(), c.project.clone(), c.id))
+                    .map(|d| d.get(finding))
+            })
+            .unwrap_or_default()
+    }
+    fn assess(&mut self, workspace: &str, c: &Change, key: KeyCode) {
+        use KeyCode::Char;
+        let action = match key {
+            Char('m') => {
+                self.more = !self.more;
+                self.scroll = Reader::default();
+                return;
+            }
+            Char('a') | Char('s') => Action::Accept {
+                request_wording: key == Char('a'),
+            },
+            Char('d') => Action::Dismiss,
+            Char('i') => Action::Investigate,
+            Char('r') => Action::Reopen,
+            Char('b') => Action::ToggleBlocking,
+            Char('u') => Action::Undo,
+            Char('n') => {
+                self.advance = !self.advance;
+                return;
+            }
+            _ => return,
+        };
+        let Some(report) = self.visible(workspace, c) else {
+            return;
+        };
+        let Some(f) = report.findings.get(self.selected).cloned() else {
+            return;
+        };
+        let count = report.findings.len();
+        self.decisions
+            .entry((workspace.into(), c.project.clone(), c.id))
+            .or_default()
+            .record(&f, action);
+        if self.advance
+            && matches!(
+                action,
+                Action::Accept { .. } | Action::Dismiss | Action::Investigate
+            )
+        {
+            self.selected = (self.selected + 1) % count;
+        }
+        self.scroll = Reader::default();
+    }
     pub fn overview(&self, workspace: &str, c: &Change) -> Option<Overview> {
         let r = self.current(workspace, c)?;
         Some(Overview {
             status: r.report.status,
-            findings: r.report.findings.len(),
+            findings: (0..r.report.findings.len())
+                .filter(|&i| self.assessment(workspace, c, i).outstanding())
+                .count(),
             covered: r.report.covered.len(),
             omitted: c.files.len().saturating_sub(r.approved),
             approved: r.approved,
@@ -479,6 +540,10 @@ impl Controls {
         use KeyCode::*;
         let p = &mut self.findings;
         if key == Esc {
+            if std::mem::take(&mut p.more) {
+                p.scroll = Reader::default();
+                return;
+            }
             if std::mem::take(&mut p.from_overview) {
                 p.overview = true;
                 p.show();
@@ -559,6 +624,7 @@ impl Controls {
             }
             _ if p.launch.is_some() => (),
             Tab => {
+                p.more = false;
                 p.details = !p.details;
                 p.scroll = Reader::default()
             }
@@ -569,6 +635,7 @@ impl Controls {
                     p.scroll = Reader::default();
                 }
             }
+            _ if !p.details => p.assess(workspace, c, key),
             _ => (),
         }
     }
@@ -922,6 +989,72 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
                 .contains(&format!("src/{}.rs", source.project))
         );
     }
+    check_decisions(&mut controls, &app);
+}
+
+#[cfg(test)]
+fn check_decisions(c: &mut Controls, app: &App) {
+    let first = &app.changes[0];
+    let second = &app.changes[1];
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+    let mut screen = |c: &mut Controls| {
+        terminal
+            .draw(|frame| crate::ui::draw(frame, app, c, &mut crate::mouse::Hits::default()))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    c.show_findings(app);
+    c.findings.selected = 0;
+    let press = |c: &mut Controls, ch| c.findings_key(app, KeyCode::Char(ch));
+    assert!(screen(c).contains("Needs review"));
+    for (key, label) in [
+        ('i', "Investigating"),
+        ('a', "Wording requested"),
+        ('a', "Wording requested"),
+        ('b', "Blocking"),
+        ('u', "Accepted"),
+        ('r', "Needs review"),
+        ('d', "Dismissed"),
+        ('s', "Accepted"),
+    ] {
+        press(c, key);
+        assert!(screen(c).contains(label));
+        assert_eq!(c.findings.selected, 0);
+    }
+    assert!(!c.findings.assessment("default", first, 0).wording_requested);
+    assert_eq!(c.findings.overview("default", first).unwrap().findings, 1);
+    assert_eq!(c.findings.overview("default", second).unwrap().findings, 2);
+    assert!(c.findings.assessment("other", first, 0).outstanding());
+    press(c, 'n');
+    press(c, 'd');
+    assert_eq!(c.findings.selected, 1);
+    press(c, 'm');
+    assert!(screen(c).contains("Advance: on"));
+    press(c, 'n');
+    assert!(screen(c).contains("Advance: off"));
+    c.findings_key(app, KeyCode::Esc);
+    assert!(!c.findings.more && c.findings.open);
+    press(c, 'a');
+    assert_eq!(c.findings.overview("default", first).unwrap().findings, 0);
+    assert!(c.local.active.is_none() && c.submitted.is_none());
+    c.findings.assess("other", first, KeyCode::Char('d'));
+    c.findings.selected = 42;
+    press(c, 'd');
+    press(c, 'x');
+    c.findings.overview = true;
+    assert!(screen(c).contains("Outstanding"));
+    c.findings.overview = false;
+    c.findings_key(app, KeyCode::Tab);
+    press(c, 'd');
+    assert!(screen(c).contains("Reported coverage"));
+    c.findings_key(app, KeyCode::Esc);
+    assert!(!c.findings.open);
 }
 
 #[test]
