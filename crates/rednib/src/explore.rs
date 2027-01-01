@@ -175,6 +175,13 @@ fn full(path: String, side: Side, bytes: Vec<u8>) -> Result<Diff, String> {
     })
 }
 impl Explorer {
+    pub fn reset_view(&mut self) {
+        *self = Self {
+            access: self.access.take(),
+            gitlab: self.gitlab,
+            ..Default::default()
+        };
+    }
     pub fn preview_revision(
         &mut self,
         c: &mut Change,

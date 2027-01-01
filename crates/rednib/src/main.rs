@@ -176,6 +176,18 @@ fn installed_enabled(demo: bool) -> bool {
     )) && !demo
         && std::env::var("REDNIB_OPENCODE").as_deref() == Ok("1")
 }
+fn leave_review(controls: &mut Controls, offline: bool, resume: bool) {
+    controls.board = Default::default();
+    if !resume {
+        controls.local = Default::default();
+    }
+    if offline {
+        controls.explorer.reset_view();
+    } else {
+        controls.explorer = Default::default();
+    }
+}
+
 fn run(
     mut draw: impl FnMut(&mut ScreenTerminal, &App, &mut Controls, &mut mouse::Hits) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -391,17 +403,7 @@ fn run(
                     back_to_picker = true;
                     continue 'workspace;
                 }
-                controls.board = Default::default();
-                if !resume {
-                    controls.local = Default::default();
-                }
-                if offline {
-                    let access = controls.explorer.access.take();
-                    controls.explorer = Default::default();
-                    controls.explorer.access = access;
-                } else {
-                    controls.explorer = Default::default();
-                }
+                leave_review(&mut controls, offline, resume);
             } else if !controls.overlay()
                 && let Some(note) = controls.explorer.poll(&mut app)
             {

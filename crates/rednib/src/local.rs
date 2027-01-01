@@ -311,6 +311,8 @@ impl Controls {
                 .ok_or(Error::other("Select a workspace"))?,
         )?;
         let mut s = db.claim(id, false)?;
+        self.gitlab = db.gitlab_review(id)?;
+        self.explorer.gitlab = self.gitlab;
         if s.work.paused && db.writable(id) {
             s.work.paused = false;
             db.save(&mut s)?
@@ -491,12 +493,10 @@ impl Controls {
             *c = next.source.clone();
             *v = next.work.view.clone();
             self.local.active = Some(next);
-            let mut access = self.explorer.access.take();
-            if let Some(a) = &mut access {
+            if let Some(a) = &mut self.explorer.access {
                 a.pull = pull.clone()
             }
-            self.explorer = Default::default();
-            self.explorer.access = access;
+            self.explorer.reset_view();
             return Ok(format!("Updated / {label}"));
         }
         if matches!(name, "relocate" | "general" | "addressed" | "discard-item")
@@ -564,9 +564,7 @@ impl Controls {
             *v = s.work.view.clone();
             self.local.active = Some(s);
             self.local.seen_version = None;
-            let access = self.explorer.access.take();
-            self.explorer = Default::default();
-            self.explorer.access = access;
+            self.explorer.reset_view();
             return Ok("Ownership transferred / latest saved state loaded".into());
         }
         if let Some(s) = &self.local.active
@@ -774,9 +772,7 @@ impl Controls {
                 self.diff = s.work.view.options;
                 *c = s.source.clone();
                 *v = s.work.view.clone();
-                let access = self.explorer.access.take();
-                self.explorer = Default::default();
-                self.explorer.access = access;
+                self.explorer.reset_view();
             } else if c.tree_revision.is_none() {
                 s.work.view = v.clone()
             } else {
