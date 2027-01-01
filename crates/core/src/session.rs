@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Work {
-    pub followups: crate::reconcile::Followups,
     pub assessments: crate::assessment::History,
     pub setup: crate::criteria::Setup,
     pub final_batch: Option<usize>,
@@ -19,6 +18,7 @@ pub struct Work {
     // Creation versions survive removal of earlier drafts. Legacy slots use negative IDs.
     pub draft_ids: Vec<i64>,
     pub answers: Vec<Answer>,
+    pub followups: crate::reconcile::Followups,
     pub items: Vec<crate::annotation::Item>,
     pub progress: Progress,
     pub view: Review,
