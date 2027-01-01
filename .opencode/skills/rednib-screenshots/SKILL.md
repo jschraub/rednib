@@ -51,11 +51,36 @@ Wait for visible state using complete frames. For a new view, capture the
 old entry point and new destination separately. Never reuse stale output
 after a failed capture.
 
-## Include evidence
+## Attach screenshots to a PR comment
 
-Check titles, snippets, clipping, focus and alignment. Include only relevant
-images. Embed labeled before/after pairs from approved storage in the PR or
-refresh its existing visual comparison comment. Verify that reviewers can
-see them. Local paths and Actions artifact downloads are not inline image
-URLs. If hosting is unavailable, link the artifact, give the command and
-state the limitation. Keep generated images under `target/` and out of Git.
+Inspect titles, snippets, clipping, focus and alignment. Check that all data
+is synthetic. Keep PNGs under `target/`, out of Git and out of the PR body.
+Attach only the affected views. For example, from the PR head branch:
+
+```sh
+pr=$(gh pr view --json number --jq .number)
+gh pr comment "$pr" \
+  --attach ./target/screenshots/pr/before/diff.png \
+  --attach ./target/screenshots/pr/after/diff.png \
+  --body '<!-- rednib-screenshots -->
+### Unified diff
+
+**Before**
+
+![Unified diff before](./target/screenshots/pr/before/diff.png)
+
+**After**
+
+![Unified diff after](./target/screenshots/pr/after/diff.png)'
+```
+
+Use the same paths in Markdown and `--attach`. GitHub CLI replaces each path
+with an uploaded asset URL. For several views, use one `<details>` section
+per pair with blank lines around the Markdown. To refresh, use `--edit-last`
+only after verifying the last comment by the signed-in user contains the
+`<!-- rednib-screenshots -->` marker. Preserve unrelated comments.
+
+Open the returned comment URL. Verify each image renders and the labels
+match its revision. If upload fails, check for a partial comment before
+retrying. Report attachment problems and give the reproduction command.
+Never publish to an external image host or commit PNGs as a fallback.
