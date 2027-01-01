@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Pull {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gitlab: Option<MergePermissions>,
     pub outcome: Option<String>,
     pub discussions: Option<u64>,
     pub findings: Option<u64>,
@@ -38,6 +40,12 @@ pub struct Pull {
     pub direct: bool,
     pub assigned: bool,
     pub bot: bool,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePermissions {
+    pub can_approve: Option<bool>,
+    pub create_note: Option<bool>,
 }
 use schemars::JsonSchema;
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema, Ord, PartialOrd, Eq, PartialEq)]
