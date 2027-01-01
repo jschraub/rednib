@@ -1005,10 +1005,20 @@ def interrupted_queue(binary, home):
             receive(fd,FRAME)
         process.kill()
         del headers[fd]
+    # A replacement queued while paused must not erase the partial report.
+    with session([binary,"--demo"],home,crash=True) as (fd,process,data):
+        headers[fd]=bytearray(data)
+        for key in (b" ",b"A",b"p",b"\r"):
+            step(fd,key)
+        assert "Paused" in header(headers[fd],target=3)
+        process.kill()
+        del headers[fd]
     with session([binary,"--demo"],home) as (fd,_,data):
         headers[fd]=bytearray(data)
         for y in (3,4):
             assert "Incomplete" in header(headers[fd],target=y),screen()
+        palette_action(fd,b"discard interrupted review")
+        assert "Incomplete" in header(headers[fd],target=3),screen()
         step(fd,b"O")
         assert "Release note repeats" in screen() and "Reviewing" not in screen()
         step(fd,b"\x1b")

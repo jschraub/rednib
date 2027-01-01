@@ -81,9 +81,12 @@ impl Recovery {
             })
             .collect();
         for feed in runs {
-            if !entries
-                .iter()
-                .any(|e| e.project == feed.project && e.id == feed.id)
+            // A waiting replacement supersedes only another waiting intent.
+            // Keep the last launched report behind it until launch or expiry.
+            if !feed.interrupted_before_launch
+                || !entries
+                    .iter()
+                    .any(|e| e.queued && e.project == feed.project && e.id == feed.id)
             {
                 entries.push(Entry {
                     completed_run: matches!(feed.report.status, Status::Complete | Status::Empty)
@@ -92,7 +95,7 @@ impl Recovery {
                     project: feed.project.clone(),
                     id: feed.id,
                     pins: feed.report.pins.clone(),
-                    queued: false,
+                    queued: feed.interrupted_before_launch,
                     // Reviewer-promoted answers belong only in reviews.sqlite.
                     findings: feed
                         .report
@@ -187,6 +190,7 @@ impl Recovery {
                     return Ok(feed);
                 }
                 feed.report.status = Status::Incomplete;
+                feed.interrupted_before_launch = entry.queued;
                 let reason = if entry.queued {
                     "Interrupted before launch"
                 } else {
@@ -223,8 +227,16 @@ fn queued_intent_and_untrusted_evidence_are_never_replayed() {
     db.save(std::slice::from_ref(&feed), std::iter::once(&approval))
         .unwrap();
     let queued = db.restore(&changes).unwrap();
-    assert_eq!(queued.len(), 1);
+    assert_eq!(queued.len(), 2);
     assert!(queued[0].report.limitations[0].contains("before launch"));
+    assert!(queued[0].report.findings.is_empty());
+    assert_eq!(queued[1].report.findings, feed.report.findings);
+    db.save(&queued, std::iter::once(&approval)).unwrap();
+    let again = db.restore(&changes).unwrap();
+    assert_eq!(again.len(), 2);
+    assert!(again[0].interrupted_before_launch);
+    assert!(!again[1].interrupted_before_launch);
+    assert_eq!(again[1].report.covered, feed.report.covered);
     assert!(
         Recovery::open(root.path(), "two")
             .unwrap()
@@ -260,6 +272,16 @@ fn queued_intent_and_untrusted_evidence_are_never_replayed() {
     assert_eq!(saved.patches, feed.report.covered);
     assert_eq!(saved.started, feed.started);
     assert!(saved.updates.recv().is_err());
+    db.save(std::slice::from_ref(&feed), std::iter::once(&approval))
+        .unwrap();
+    let both = db.restore(&changes).unwrap();
+    db.save(&both, std::iter::empty()).unwrap();
+    let both = db.restore(&changes).unwrap();
+    assert_eq!(both.len(), 2);
+    assert!(both[0].interrupted_before_launch);
+    assert_eq!(both[1].report.status, Status::Complete);
+    assert_eq!(both[1].started, feed.started);
+    assert_eq!(both[1].patches, feed.patches);
     let mut answer = feed.report.findings[0].clone();
     answer.category = "Saved answer".into();
     answer.evidence = "Private answer".into();
@@ -286,6 +308,11 @@ fn queued_intent_and_untrusted_evidence_are_never_replayed() {
         Status::Empty
     );
     feed.started = now() - RETENTION;
+    db.save(std::slice::from_ref(&feed), std::iter::once(&approval))
+        .unwrap();
+    let expired = db.restore(&changes).unwrap();
+    assert_eq!(expired.len(), 1);
+    assert!(expired[0].interrupted_before_launch);
     save(&feed);
     assert!(db.restore(&changes).unwrap().is_empty());
     let json: String = db
