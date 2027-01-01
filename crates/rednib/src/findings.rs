@@ -897,7 +897,13 @@ impl Controls {
             self.repository.as_deref(),
         )?;
         if self.resolved.as_ref().is_none_or(|old| {
-            old.workspace.github != cfg.workspace.github || old.workspace.id != cfg.workspace.id
+            old.workspace.id != cfg.workspace.id
+                || if self.gitlab {
+                    old.workspace.gitlab != cfg.workspace.gitlab
+                        || old.workspace.gitlab_token_env != cfg.workspace.gitlab_token_env
+                } else {
+                    old.workspace.github != cfg.workspace.github
+                }
         }) {
             return Err("Workspace changed / reopen review".into());
         }
