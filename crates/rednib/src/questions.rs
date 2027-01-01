@@ -14,7 +14,7 @@ fn saved(s: &Session) -> impl Iterator<Item = (usize, &Item)> {
         .filter(|(_, i)| i.destination == Destination::Instruction && i.can_replace())
 }
 pub fn available(s: &Session) -> bool {
-    saved(s).next().is_some()
+    saved(s).next().is_some() || !s.work.investigations.is_empty()
 }
 
 #[derive(PartialEq, Eq)]
@@ -66,8 +66,23 @@ struct Question {
     request: Option<Answer>,
     version: Option<i64>,
     interrupted: Option<(i64, Answer)>,
+    earlier: bool,
 }
 impl Question {
+    fn new(index: usize, item: &Item) -> Self {
+        Self {
+            index,
+            item: item.clone(),
+            marked: false,
+            due: None,
+            answers: vec![],
+            selected_answer: None,
+            request: None,
+            version: None,
+            interrupted: None,
+            earlier: false,
+        }
+    }
     fn group(&self) -> usize {
         if self.interrupted.is_some() {
             3
@@ -89,6 +104,14 @@ impl Question {
 impl crate::Controls {
     pub fn question_key(&mut self, app: &mut rednib_app::App, key: KeyCode) {
         let p = &mut self.questions;
+        if p.origin.is_none() && p.rows[p.cursor].earlier {
+            use KeyCode::*;
+            match key {
+                Char('x') => (),
+                Esc | PageUp | PageDown | Up | Down | Left | Right | Tab => return p.key(key),
+                _ => return,
+            }
+        }
         if p.origin.is_none()
             && p.follow_up.is_none()
             && p.rows[p.cursor].interrupted.is_some()
@@ -183,7 +206,9 @@ impl crate::Controls {
 }
 impl Panel {
     pub fn footer(&self) -> &'static str {
-        if self.rows[self.cursor].interrupted.is_some() {
+        if self.rows[self.cursor].earlier {
+            "[x] Discard request  [Up/Down] Question  [Esc] Back"
+        } else if self.rows[self.cursor].interrupted.is_some() {
             "[r] Restart  [x] Discard request  [g] Source  [Up/Down] Question  [Esc] Back"
         } else {
             "[Enter] Ask now  [Space] Select  [g] Source  [Up/Down] Question  [Esc] Back"
@@ -274,6 +299,13 @@ impl Panel {
             &[]
         };
         let version = self.record(workspace, local, requests, Some(previous))?;
+        if self.rows[self.cursor].earlier {
+            self.rows.remove(self.cursor);
+            self.open = !self.rows.is_empty();
+            self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+            self.scroll = Reader::default();
+            return Ok(());
+        }
         let q = &mut self.rows[self.cursor];
         let (_, request) = q.interrupted.take().unwrap();
         if restart {
@@ -285,7 +317,11 @@ impl Panel {
     }
     pub fn ask_saved(&mut self, workspace: &str, s: &Session, index: usize) {
         self.show(workspace, s);
-        if let Some(position) = self.rows.iter().position(|q| q.index == index) {
+        if let Some(position) = self
+            .rows
+            .iter()
+            .position(|q| !q.earlier && q.index == index)
+        {
             self.cursor = position;
             self.key(KeyCode::Enter);
         }
@@ -351,25 +387,28 @@ impl Panel {
         // An edit or relocation invalidates this simulated answer. Never apply
         // a delayed response to a different instruction occupying the same slot.
         self.rows
-            .retain(|q| s.work.items.get(q.index) == Some(&q.item));
+            .retain(|q| !q.earlier && s.work.items.get(q.index) == Some(&q.item));
         for (index, item) in saved(s) {
             if !self.rows.iter().any(|q| q.index == index) {
-                self.rows.push(Question {
-                    index,
-                    item: item.clone(),
-                    marked: false,
-                    due: None,
-                    answers: vec![],
-                    selected_answer: None,
-                    request: None,
-                    version: None,
-                    interrupted: None,
-                });
+                self.rows.push(Question::new(index, item));
+            }
+        }
+        // A peer can edit or retire the question while a follow-up is in
+        // flight. Keep the original request separate from its replacement.
+        for (_, a) in &s.work.investigations {
+            if !self
+                .rows
+                .iter()
+                .any(|q| q.index == a.index && q.item == a.question)
+            {
+                let mut row = Question::new(a.index, &a.question);
+                row.earlier = true;
+                self.rows.push(row);
             }
         }
         self.open = !self.rows.is_empty();
         for row in &mut self.rows {
-            if self.pending.is_empty() {
+            if row.earlier || self.pending.is_empty() {
                 row.interrupted = s
                     .work
                     .investigations
@@ -504,9 +543,15 @@ impl Panel {
             }
             PageDown => return self.scroll.move_by(5),
             Tab => {
-                let index = self.rows[current].index;
+                let selected = &self.rows[current];
+                let index = selected.index;
+                let item = selected.item.clone();
                 self.rows.sort_by_key(Question::group);
-                self.cursor = self.rows.iter().position(|q| q.index == index).unwrap();
+                self.cursor = self
+                    .rows
+                    .iter()
+                    .position(|q| q.index == index && q.item == item)
+                    .unwrap();
             }
             PageUp => return self.scroll.move_by(-5),
             Left | Right => {
@@ -597,9 +642,11 @@ impl Panel {
             loc.source
         );
         if let Some((_, a)) = &q.interrupted {
-            text.push_str(
-                "Another terminal may still be working. Restart or discard ignores its reply.\n",
-            );
+            text.push_str(if q.earlier{
+                "Earlier question · the saved instruction changed. Restart is unavailable.\nDiscard ignores any outstanding reply and keeps saved answers.\n"
+            }else{
+                "Another terminal may still be working. Restart or discard ignores its reply.\n"
+            });
             if let Some(prompt) = &a.follow_up {
                 text.push_str(&format!("Follow-up: {prompt}\n"))
             }
@@ -657,7 +704,7 @@ impl Panel {
             };
             text.push_str(&format!("{marker}Answer {} · {}\n\n", i + 1, answer.text));
         }
-        if q.selected_answer.is_some() && q.due.is_none() && !self.invalid {
+        if q.selected_answer.is_some() && q.due.is_none() && !self.invalid && !q.earlier {
             text.push_str(
                 "[Left/Right] Answer   [n] Private note   [c] Review draft   [v] Finding\n",
             );
@@ -714,10 +761,11 @@ fn restart_and_discard_fence_late_answers_across_terminals() {
         Ok(())
     })
     .unwrap();
+    let id = s.id;
     let open = || {
         let mut c = crate::Controls::default();
         let mut db = Journal::shared(home.path()).unwrap();
-        let current = db.claim(s.id, false).unwrap();
+        let current = db.claim(id, false).unwrap();
         c.questions.show("default", &current);
         c.local.active = Some(current);
         c.local.db = Some(db);
@@ -774,10 +822,62 @@ fn restart_and_discard_fence_late_answers_across_terminals() {
     assert_eq!(current.work.answers.len(), 1);
     assert!(current.work.investigations.is_empty());
     assert_eq!(current.work.answers[0].references.len(), 1);
+    let mut edited = open();
+    for k in [Down, Char('f'), Char('!'), Enter] {
+        edited.question_key(&mut app, k)
+    }
+    db.update(&mut s, |work, _, _| {
+        work.items[1].text = "Revised question".into();
+        Ok(())
+    })
+    .unwrap();
+    let mut recovered = open();
+    assert_eq!(recovered.questions.rows.len(), 3);
+    for k in [
+        Up,
+        Tab,
+        Enter,
+        Char('r'),
+        Char('n'),
+        Char('c'),
+        Char('v'),
+        Char('l'),
+        Char('g'),
+    ] {
+        recovered.question_key(&mut app, k);
+        let text = recovered.questions.text();
+        assert!(
+            text.contains("Earlier question")
+                && text.contains("Follow-up: !")
+                && text.contains("Answer 1")
+        );
+        assert!(!recovered.questions.footer().contains("Restart"));
+    }
+    assert!(recovered.local.editor.is_none() && !recovered.questions.poll(later()));
+    recovered.question_key(&mut app, Char('x'));
+    assert!(recovered.questions.open && recovered.questions.text().contains("Revised question"));
+    assert!(edited.questions.poll(later()));
+    edited.questions.save("default", &mut edited.local).unwrap();
+    assert_eq!(open().local.active.unwrap().work.answers.len(), 1);
     let mut mismatch = open();
     mismatch.storage = Some("other".into());
     mismatch.question_key(&mut app, Enter);
     assert!(mismatch.notice.contains("another review"));
+    let mut retired = open();
+    retired.question_key(&mut app, Enter);
+    db.update(&mut s, |work, _, _| {
+        for item in &mut work.items {
+            item.destination = Destination::Note
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(available(&s));
+    let mut last = open();
+    assert!(last.questions.text().contains("Earlier question"));
+    last.question_key(&mut app, Char('x'));
+    assert!(!last.questions.open);
+    assert!(!available(last.local.active.as_ref().unwrap()));
 }
 
 #[test]

@@ -10,6 +10,8 @@ Opening an unfinished review restores the file, selection, scroll position, layo
 
 In `--demo`, Ctrl+P → Review questions shows unfinished requests after a crash, including the follow-up and selected references. Opening the panel never repeats a request. Press `r` to restart it or `x` to discard the request and keep prior answers. Both actions invalidate any response still pending in another terminal.
 
+If the original instruction changes or becomes a private note, Review questions keeps the unfinished request under **Earlier question**. Read the original wording and saved answers there. Only discard is available. Ask the current question separately to use its new wording.
+
 From an in-progress session, enter **Ready to submit** to preview feedback. **Mark all reviewed and submit** marks all files and hunks in the pinned review and enters this preview at any time. Preserve annotations and show outstanding work separately from the public payload. Only explicit confirmation starts submission.
 
 - A fully confirmed [review submission](submission.md) ends the session. Posting an individual comment or reply immediately leaves the session open. A later review links back to this one.
