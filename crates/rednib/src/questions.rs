@@ -84,7 +84,7 @@ impl crate::Controls {
         let p = &mut self.questions;
         if p.origin.is_none()
             && p.follow_up.is_none()
-            && matches!(key, KeyCode::Char('e' | 'R' | 'n' | 'c'))
+            && matches!(key, KeyCode::Char('e' | 'R' | 'n' | 'c' | 'v'))
         {
             let q = &p.rows[p.cursor];
             if q.due.is_some() {
@@ -102,7 +102,7 @@ impl crate::Controls {
                 self.notice = "Question changed / reopen Review questions".into();
                 return;
             };
-            if matches!(key, KeyCode::Char('n' | 'c')) {
+            if matches!(key, KeyCode::Char('n' | 'c' | 'v')) {
                 let Some(answer) = q
                     .selected_answer
                     .and_then(|i| q.answers.get(i))
@@ -111,6 +111,11 @@ impl crate::Controls {
                     p.open = true;
                     return;
                 };
+                if key == KeyCode::Char('v') {
+                    let answer = answer.clone();
+                    self.notice = self.investigate_answer(&answer).unwrap_or_else(|e| e);
+                    return;
+                }
                 let mut item = q.item.clone();
                 item.destination = if key == KeyCode::Char('n') {
                     Destination::Note
@@ -460,7 +465,7 @@ impl Panel {
         }
         if q.selected_answer.is_some() && q.due.is_none() && !self.invalid {
             text.push_str(
-                "[Left/Right] Answer   [n] Copy to private note   [c] Copy to review draft\n",
+                "[Left/Right] Answer   [n] Private note   [c] Review draft   [v] Finding\n",
             );
         }
         for loc in &self.references {
@@ -634,6 +639,30 @@ fn ask_now_saves_only_the_selected_instruction_and_retains_followups() {
     c.question_key(&mut app, Char('R'));
     assert!(c.notice.contains("existing draft"));
     c.local.active.as_mut().unwrap().work.unfinished.clear();
+    for _ in 0..2 {
+        c.questions.show("default", &saved);
+        c.question_key(&mut app, Char('v'));
+        assert!(c.notice.contains("Findings"), "{}", c.notice);
+        let report = c.findings.visible("default", &change).unwrap();
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.findings[0].evidence, saved.work.answers[1].text);
+        assert!(c.local.active.as_ref().unwrap().work.records.is_empty());
+    }
+    c.investigate_answer(&saved.work.answers[2]).unwrap();
+    assert_eq!(
+        c.findings
+            .visible("default", &change)
+            .unwrap()
+            .findings
+            .len(),
+        2
+    );
+    let mut stale = saved.work.answers[2].clone();
+    stale.text = "Not a saved answer".into();
+    assert!(c.investigate_answer(&stale).is_err());
+    c.findings.demo = false;
+    assert!(c.investigate_answer(&stale).is_err());
+    c.findings.demo = true;
     c.questions.show("default", &saved);
     c.question_key(&mut app, Char('R'));
     assert_eq!(
