@@ -942,7 +942,7 @@ def exit_test_process(binary, home):
         os.write(fd,b"qc")
 
 
-def interrupted_question(binary, home):
+def interrupted_question(binary, home, edited=False):
     with session([binary,"--demo"],home,crash=True) as (fd,process,data):
         headers[fd]=bytearray(data)
         def screen():
@@ -958,10 +958,28 @@ def interrupted_question(binary, home):
         assert "Investigating" in screen(),screen()
         process.kill()
         del headers[fd]
+    if edited:
+        # Simulate a saved edit from a peer while this terminal is down.
+        with sqlite3.connect(next(home.rglob("reviews.sqlite"))) as db:
+            work=json.loads(db.execute("select work from reviews").fetchone()[0])
+            work["items"][0]["text"]="What happens on timeout?"
+            db.execute("update reviews set work=?,version=version+1",(json.dumps(work),))
     with session([binary,"--demo"],home) as (fd,_,data):
         headers[fd]=bytearray(data)
         step(fd,b"\r")
         palette_action(fd,b"review questions")
+        if edited:
+            assert "What happens on timeout?" in screen()
+            step(fd,DOWN)
+            assert "Earlier question" in screen() and "Follow-up: Why?" in screen(),screen()
+            step(fd,b"r")
+            assert "Investigating" not in screen()
+            step(fd,b"x")
+            assert "What happens on timeout?" in screen() and "Why?" not in screen()
+            step(fd,b"\x1b")
+            del headers[fd]
+            os.write(fd,b"q")
+            return
         assert "Unfinished" in screen() and "Follow-up: Why?" in screen(),screen()
         assert "Answer 1" in screen() and "Answer 2" not in screen()
         step(fd,b"r")
@@ -1022,6 +1040,8 @@ def exit_during_review(binary, home):
 
 
 def batch_agent_review(binary, home):
+    with tempfile.TemporaryDirectory() as scratch:
+        interrupted_question(binary,Path(scratch),edited=True)
     with tempfile.TemporaryDirectory() as scratch:
         interrupted_question(binary,Path(scratch))
     with tempfile.TemporaryDirectory() as scratch:
