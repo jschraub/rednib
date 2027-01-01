@@ -17,6 +17,7 @@ mod mouse;
 mod picker;
 mod questions;
 mod setup;
+mod skills;
 mod summary;
 mod ui;
 use ratatui::{Terminal, backend::CrosstermBackend};
@@ -178,7 +179,7 @@ fn installed_enabled(demo: bool) -> bool {
 }
 fn leave_review(controls: &mut Controls, offline: bool, resume: bool) {
     controls.board = Default::default();
-    if !resume {
+    if !resume && controls.skills.is_none() {
         controls.local = Default::default();
     }
     if offline {
@@ -514,6 +515,14 @@ fn run(
                         controls.exit_key(&app, key.code)
                     }
                     _ if controls.exit.is_some() => (),
+                    Event::Key(key)
+                        if controls.skills.is_some() && key.kind != KeyEventKind::Release =>
+                    {
+                        controls.skill_key(key)
+                    }
+                    Event::Paste(text) if let Some(panel) = &mut controls.skills => {
+                        panel.paste(&text)
+                    }
                     Event::Key(key)
                         if controls.local.tabs.is_some() && key.kind != KeyEventKind::Release =>
                     {

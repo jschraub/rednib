@@ -43,6 +43,7 @@ pub enum Command {
     ClearReviews,
     RemoveRecent,
     Startup,
+    Skills,
     AnnotationHints,
     Monitored,
     Refresh,
@@ -98,7 +99,7 @@ impl Binding {
             | TogglePin
             | Refresh
             | Review(Action::TogglePreview) => "Inbox",
-            Questions | Feedback | Summary => "Review",
+            Questions | Feedback | Summary | Skills => "Review",
             Find | FindChange | FindRepo | Next | Previous => "Search",
             Fold | Split | DiffSigns | AnnotationHints => "Diff",
             Explore("threads") => "Discussions",
@@ -129,6 +130,7 @@ impl Binding {
         match self.command {
             Task(task) => task.description(),
             Startup => "Choose what opens when you launch RedNib in this workspace.",
+            Skills => "Search, edit and decide which personal review guidance to keep.",
             AnnotationHints => "Choose how many preview lines appear below annotated code.",
             Monitored => "Open the combined inbox for monitored repositories and followed changes.",
             Find => "Search the current file.",
@@ -449,6 +451,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
     use Action::*;
     use Command::*;
     let mut entries = vec![
+        (Skills,"Review skill recommendations","preferences personal guidance suggestions approve disapprove modify",""),
         (AnnotationHints,"Annotation hints","display markers summaries comments notes asks instructions findings density preview lines",""),
         (
             Startup,
@@ -861,6 +864,7 @@ pub enum Exit {
     Confirmed,
 }
 pub struct Controls {
+    pub skills: Option<crate::skills::Panel>,
     pub exit: Option<Exit>,
     pub questions: crate::questions::Panel,
     pub feedback: Option<crate::feedback::Panel>,
@@ -924,6 +928,7 @@ impl Drop for Checking {
 impl Default for Controls {
     fn default() -> Self {
         Self {
+            skills: None,
             feedback: None,
             summary: None,
             board: Default::default(),
@@ -1045,6 +1050,7 @@ impl Controls {
     }
     pub fn blocks_review_refresh(&self) -> bool {
         self.exit.is_some()
+            || self.skills.is_some()
             || self.board.visible
             || self.questions.open
             || self.feedback.is_some()
@@ -1334,6 +1340,7 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
+            Command::Skills => self.open_skills(),
             Command::Startup | Command::AnnotationHints => {
                 let current = if command == Command::Startup {
                     Preference::Startup(self.startup())

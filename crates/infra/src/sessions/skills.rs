@@ -19,6 +19,12 @@ fn load(db: &Connection, reviewer: &str) -> io::Result<(i64, List)> {
     }
 }
 impl Journal {
+    pub fn recommendation_owners(&self) -> io::Result<Vec<String>> {
+        self.db
+            .prepare("SELECT reviewer FROM skill_recommendations ORDER BY reviewer")
+            .and_then(|mut query| query.query_map([], |r| r.get(0))?.collect())
+            .map_err(Error::other)
+    }
     pub fn recommendations(&self, reviewer: &str) -> io::Result<(i64, List)> {
         load(&self.db, reviewer)
     }

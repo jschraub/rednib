@@ -12,6 +12,7 @@ use std::{
 pub enum Target {
     Preference(usize),
     ReviewTab(usize),
+    Skill(usize),
     Owner(usize),
     Reveal(usize),
     Divider(Rect, bool),
@@ -143,6 +144,13 @@ impl Pointer {
         };
         let invoke = |app: &mut App, c: &mut Controls, a| c.invoke(app, Command::Review(a));
         match target {
+            Target::Skill(i) => {
+                let Some(p) = &mut c.skills else {
+                    return ControlFlow::Continue(());
+                };
+                p.selected = i;
+                p.scroll = 0;
+            }
             Target::ReviewTab(i) => {
                 if let Some(direction) = wheel {
                     use crossterm::event::KeyCode;
