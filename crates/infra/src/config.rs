@@ -95,6 +95,9 @@ pub struct Workspace {
     pub github: Option<String>,
     pub gitlab: Option<String>,
     pub gitlab_project: Option<String>,
+    pub gitlab_projects: Vec<String>,
+    pub gitlab_groups: Vec<String>,
+    pub gitlab_exclude: Vec<String>,
     pub gitlab_token_env: Option<String>,
     pub repositories: Vec<String>,
     pub appearance: Appearance,
@@ -395,7 +398,19 @@ fn validate(w: &Workspace) -> Result<(), String> {
             .as_deref()
             .is_some_and(|v| !crate::gitlab::project(v))
         || w.gitlab_token_env.as_deref().is_some_and(|v| !name(v))
-        || (w.gitlab.is_none() && (w.gitlab_project.is_some() || w.gitlab_token_env.is_some()))
+        || w.gitlab_projects
+            .iter()
+            .chain(&w.gitlab_exclude)
+            .any(|p| !crate::gitlab::project(p))
+        || w.gitlab_groups
+            .iter()
+            .any(|g| !name(g) && !crate::gitlab::project(g))
+        || (w.gitlab.is_none()
+            && (w.gitlab_project.is_some()
+                || w.gitlab_token_env.is_some()
+                || !w.gitlab_projects.is_empty()
+                || !w.gitlab_groups.is_empty()
+                || !w.gitlab_exclude.is_empty()))
     {
         return Err("Check GitLab login, project path and credential variable".into());
     }
@@ -501,6 +516,9 @@ mod tests {
         let file = root.path().join("config.toml");
         for text in [
             "gitlab='-bad'",
+            "gitlab_groups=['team']",
+            "gitlab='sam'\ngitlab_groups=['team/../other']",
+            "gitlab='sam'\ngitlab_exclude=['team']",
             "gitlab='sam'\ngitlab_project='team/../api'",
             "gitlab_token_env='TOKEN'",
             "gitlab='sam'\ngitlab_token_env='bad key'",

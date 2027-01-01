@@ -1,0 +1,10 @@
+query RedNibGroup($group: ID!, $after: String) {
+  currentUser { id username }
+  group(fullPath: $group) {
+    id fullPath
+    projects(first: 100, after: $after, includeSubgroups: true) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id fullPath archived }
+    }
+  }
+}

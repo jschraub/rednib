@@ -27,6 +27,26 @@ project on each page and keeps the last complete snapshot during an outage.
 GitLab and GitHub use separate caches for the same login and project.
 When both are configured, GitHub opens by default. Use `--gitlab` to switch.
 
+For a combined inbox, run `rednib --gitlab sam monitored`. Omit
+`gitlab_project` to start there in a GitLab-only workspace:
+
+```toml
+[workspace]
+gitlab = "sam"
+gitlab_groups = ["studio/tools"]
+gitlab_projects = ["studio/shared/api"]
+gitlab_exclude = ["studio/tools/legacy"]
+
+[workspace.discovery.modes]
+direct = "both"
+assigned = "ready"
+```
+
+Each refresh includes nested groups, skips archived and externally shared
+projects during group discovery, and reads each project once per page.
+Exclusions also apply to local follows. A failed page keeps the previous
+snapshot. History tracks previously observed changes as they close or merge.
+
 `rednib open https://gitlab.com/studio/tools/editor/-/merge_requests/41`
 previews one merge request, including a closed or merged one. Append
 `--gitlab LOGIN` to select the account explicitly. Esc returns to the

@@ -99,12 +99,12 @@ impl Source {
         let mut rows: Vec<_> = pulls
             .iter()
             .filter_map(|p| {
-                if self
-                    .config
-                    .exclude
-                    .iter()
-                    .any(|r| p.repo.eq_ignore_ascii_case(r))
-                {
+                let excluded = if self.gitlab {
+                    &self.config.gitlab_exclude
+                } else {
+                    &self.config.exclude
+                };
+                if excluded.iter().any(|r| p.repo.eq_ignore_ascii_case(r)) {
                     return None;
                 }
                 if self.target.is_none() && !view.matches(p, time).unwrap_or(false) {
@@ -212,14 +212,25 @@ impl Source {
             {
                 return Err(Failure::Mismatch);
             }
-            let (uid, pulls) = rednib_infra::gitlab::inbox(
-                &self.login,
-                self.uid,
-                self.repo.as_deref().ok_or(Failure::Invalid)?,
-                self.target,
-                token,
-                &self.cancelled,
-            )?;
+            let (uid, pulls) = if self.repo.as_deref() == Some("monitored") {
+                rednib_infra::gitlab::monitored(
+                    &self.login,
+                    self.uid,
+                    &self.config,
+                    &self.follows,
+                    previous,
+                    &self.cancelled,
+                )?
+            } else {
+                rednib_infra::gitlab::inbox(
+                    &self.login,
+                    self.uid,
+                    self.repo.as_deref().ok_or(Failure::Invalid)?,
+                    self.target,
+                    token,
+                    &self.cancelled,
+                )?
+            };
             return Ok(Page::Pulls(
                 uid,
                 Discovery {
@@ -494,9 +505,15 @@ impl Live {
             args = vec![
                 "--gitlab".into(),
                 login.clone(),
-                w.gitlab_project.clone().ok_or(io::Error::other(
-                    "Set gitlab_project or use --gitlab LOGIN GROUP/PROJECT",
-                ))?,
+                w.gitlab_project
+                    .clone()
+                    .or_else(|| {
+                        (!w.gitlab_groups.is_empty() || !w.gitlab_projects.is_empty())
+                            .then(|| "monitored".into())
+                    })
+                    .ok_or(io::Error::other(
+                        "Set gitlab_project or use --gitlab LOGIN GROUP/PROJECT",
+                    ))?,
             ];
         }
         let gitlab = args.first().is_some_and(|v| v == "--gitlab");
@@ -512,7 +529,10 @@ impl Live {
             ));
         }
         if gitlab {
-            if args.len() != 3 || !name(&args[1]) || !rednib_infra::gitlab::project(&args[2]) {
+            if args.len() != 3
+                || !name(&args[1])
+                || (args[2] != "monitored" && !rednib_infra::gitlab::project(&args[2]))
+            {
                 return Err(io::Error::other("Expected --gitlab LOGIN GROUP/PROJECT"));
             }
         } else if !(2..=3).contains(&args.len())
@@ -1789,6 +1809,56 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
         assert_eq!(c.inbox_label, "Merge requests");
         wait(&mut linked, &mut app, &mut c);
     }
+    std::fs::write(c.config.as_ref().unwrap(),"[workspace]\ngitlab='sam'\ngitlab_groups=['team']\ngitlab_projects=['Team/API']\ngitlab_exclude=['team/skip']").unwrap();
+    c.reload();
+    let script=std::fs::read_to_string(&fake).unwrap().replace("/bin/cat >/dev/null",r#"body=$(/bin/cat)
+printf '%s\n' "$body" >> "$HOME/queries"
+case "$body" in
+*RedNibGroup*)
+echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"group":{"id":"gid://gitlab/Group/9","fullPath":"team","projects":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"gid://gitlab/Project/8","fullPath":"team/api","archived":false},{"id":"gid://gitlab/Project/10","fullPath":"team/skip","archived":false}]}}}}'
+exit 0;;
+esac"#);
+    std::fs::write(&fake, &script).unwrap();
+    let mut monitor = Live::start(&mut app, &mut c, vec![]).unwrap().unwrap();
+    wait(&mut monitor, &mut app, &mut c);
+    assert_eq!(app.changes.len(), 1);
+    assert_eq!(monitor.source.repo.as_deref(), Some("monitored"));
+    let queries = std::fs::read_to_string(root.join("queries")).unwrap();
+    assert_eq!(queries.lines().count(), 2);
+    assert!(queries.contains("includeSubgroups: true") && !queries.contains("team/skip"));
+    let mut source = monitor.source.clone();
+    source.config.gitlab_groups.clear();
+    source.follows = vec![("team/api".into(), 12), ("team/skip".into(), 13)];
+    let mut old = monitor.pulls[0].clone();
+    old.number = 13;
+    old.id = 32;
+    old.outcome = Some("merged".into());
+    source.section = Section::History;
+    assert!(
+        matches!(source.read(vec![old.clone(),monitor.pulls[0].clone()]),Ok(Page::Pulls(_,history)) if source.rows(&history.pulls,&monitor.decisions)[0].number==Some(13))
+    );
+    old.outcome = None;
+    assert!(matches!(source.read(vec![old]), Err(Failure::Invalid)));
+    source.config.gitlab_projects.clear();
+    assert!(source.read(vec![]).is_ok());
+    let empty=script.replace("Project/8","Project/11").replacen("Project/11","Project/8",1).replace("esac",r#"*'"iids":null'*) echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"project":{"id":"gid://gitlab/Project/8","fullPath":"team/api","mergeRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}'; exit 0;;
+esac"#);
+    std::fs::write(&fake, empty).unwrap();
+    source.config.gitlab_groups.push("team".into());
+    assert!(matches!(source.read(vec![]), Err(Failure::Mismatch)));
+    for bad in [
+        script
+            .replace("Project/8", "Project/11")
+            .replacen("Project/11", "Project/8", 1),
+        script.replace("team/skip", "Team/API"),
+    ] {
+        std::fs::write(&fake, bad).unwrap();
+        assert!(matches!(
+            monitor.source.read(vec![]),
+            Err(Failure::Mismatch)
+        ));
+    }
+    drop(monitor);
     std::fs::write(fake, "#!/bin/sh\necho private >&2\nexit 1\n").unwrap();
     let mut cached = Live::start(&mut app, &mut c, args).unwrap().unwrap();
     assert_eq!(app.changes[0].id, 31);
