@@ -346,7 +346,7 @@ fn cancelling_readiness_reaps_the_probe_before_returning() {
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
     let stop = Probe::default();
     let pair = UnixStream::pair().unwrap();
-    let mut observer = pair.0.try_clone().unwrap();
+    let observer = pair.0.try_clone().unwrap();
     std::thread::scope(|scope| {
         let job = scope.spawn(|| probe(&binary, Duration::from_secs(5), Ok(pair), &stop));
         let start = Instant::now();
@@ -360,11 +360,7 @@ fn cancelling_readiness_reaps_the_probe_before_returning() {
         assert!(start.elapsed() < Duration::from_secs(1));
         eprintln!("Probe cancellation: {:?}", start.elapsed());
     });
-    observer.set_nonblocking(false).unwrap();
-    observer
-        .set_read_timeout(Some(Duration::from_secs(1)))
-        .unwrap();
-    assert_eq!(observer.read(&mut [0]).unwrap(), 0);
+    assert_eq!(drain_probe(observer), 0);
     fs::remove_file(binary.with_extension("ready")).unwrap();
     assert_eq!(sign_in(&binary, &stop), SignIn::Unknown);
     assert!(!binary.with_extension("ready").exists());
@@ -392,7 +388,7 @@ fn abandoned_probe_closes_the_helpers_inherited_stdout() {
         .unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
         let pair = UnixStream::pair().unwrap();
-        let mut observer = pair.0.try_clone().unwrap();
+        let observer = pair.0.try_clone().unwrap();
         let start = Instant::now();
         assert_eq!(
             probe(
@@ -406,16 +402,21 @@ fn abandoned_probe_closes_the_helpers_inherited_stdout() {
         assert!(home.path().join("opencode.pid").exists());
         // EOF requires every inherited writer to close, including the helper
         // whose parent has already exited. Drain any excess response bytes.
-        observer.set_nonblocking(false).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(std::io::copy(&mut observer, &mut std::io::sink()));
-        });
-        rx.recv_timeout(Duration::from_secs(1))
-            .expect("probe helper still holds stdout")
-            .unwrap();
+        drain_probe(observer);
         assert!(start.elapsed() < Duration::from_secs(2));
     }
+}
+
+#[cfg(test)]
+fn drain_probe(mut observer: UnixStream) -> u64 {
+    observer.set_nonblocking(false).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(std::io::copy(&mut observer, &mut std::io::sink()));
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(1))
+        .expect("probe helper still holds stdout")
+        .unwrap()
 }
 
 #[test]
