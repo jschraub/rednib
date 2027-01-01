@@ -45,11 +45,14 @@ criteria = ["~/standards/coding-preferences.md"]
 [writing]
 on_accept = true
 style = "./standards/comments.md"
+# model = "provider/model"  # Omit to use the review model.
 ```
+
+The writer checks the selected model against the runtime's approved writer models. An explicit model outside that list stops preparation. RedNib reads the Markdown style file again for each request. These checks run in isolated provider tests. The demo uses simulated wording and production assistance remains disabled.
 
 Use an explicit top-level `include = ["work.toml"]` to split shared settings. Included files use the same TOML structure. A machine-local file can supply the connection and workspace selection while shared dotfiles contain only common preferences. Resolve paths relative to the declaring file, or accept absolute and home-relative paths.
 
-Set `writing.on_accept = false` to accept a finding without requesting wording. This applies to the highlighted repository, including in a batch. The demo records intent only. Acceptance never adds a draft or publishes feedback.
+Set `writing.on_accept = false` to accept a finding without requesting wording. This applies to the highlighted repository, including in a batch. Inside a demo diff, press `w` on an accepted finding to request or inspect wording. Only **Add to review** creates a local draft. Publication requires separate confirmation.
 
 ## Resolve preferences
 

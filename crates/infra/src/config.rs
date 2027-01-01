@@ -49,8 +49,20 @@ pub use rednib_core::criteria::Review;
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Writing {
+    pub model: Option<String>,
     pub on_accept: Option<bool>,
     pub style: Option<String>,
+}
+impl Writing {
+    fn overlay(&mut self, other: &Self) {
+        if other.style.is_some() {
+            self.style.clone_from(&other.style)
+        }
+        if other.model.is_some() {
+            self.model.clone_from(&other.model)
+        }
+        self.on_accept = other.on_accept.or(self.on_accept);
+    }
 }
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -134,7 +146,7 @@ pub enum Credential {
     Keyring(String),
 }
 pub struct Resolved {
-    global_on_accept: Option<bool>,
+    global_writing: Writing,
     global_review: Review,
     pub settings: Settings,
     pub workspace: Workspace,
@@ -143,13 +155,15 @@ pub struct Resolved {
 }
 impl Resolved {
     pub fn wording_on_accept(&self, repo: &str) -> bool {
-        self.workspace
-            .overrides
-            .get(repo)
-            .and_then(|o| o.writing.on_accept)
-            .or(self.workspace.writing.on_accept)
-            .or(self.global_on_accept)
-            .unwrap_or(true)
+        self.writing(repo).on_accept.unwrap_or(true)
+    }
+    pub fn writing(&self, repo: &str) -> Writing {
+        let mut writing = self.global_writing.clone();
+        writing.overlay(&self.workspace.writing);
+        if let Some(exact) = self.workspace.overrides.get(repo) {
+            writing.overlay(&exact.writing);
+        }
+        writing
     }
     pub fn criteria(
         &self,
@@ -303,7 +317,7 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         }
     }
     let global_review = settings.review.clone();
-    let global_on_accept = settings.writing.on_accept;
+    let global_writing = settings.writing.clone();
     let exact = repo
         .or_else(|| workspace.repositories.first().map(String::as_str))
         .and_then(|r| workspace.overrides.get(r))
@@ -338,10 +352,7 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         settings.icons = appearance.icons.or(settings.icons);
         settings.theme = appearance.preset.or(settings.theme);
         settings.mouse = appearance.mouse.or(settings.mouse);
-        if writing.style.is_some() {
-            settings.writing.style.clone_from(&writing.style);
-        }
-        settings.writing.on_accept = writing.on_accept.or(settings.writing.on_accept);
+        settings.writing.overlay(writing);
         layers.push((scope, review));
         settings.review =
             rednib_core::criteria::resolve(&settings.profiles, &layers, false)?.review;
@@ -367,7 +378,7 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         settings.review.positive.unwrap()
     ));
     Ok(Resolved {
-        global_on_accept,
+        global_writing,
         global_review,
         settings,
         workspace,
