@@ -168,12 +168,16 @@ impl Panel {
     fn adjust(&mut self, action: QueueAction, workspace: &str, c: &Change) {
         use QueueAction::*;
         match action {
-            Discard => self.runs.retain(|r| {
-                r.workspace != workspace
-                    || r.project != c.project
-                    || r.id != c.id
-                    || r.report.status != Status::Incomplete
-            }),
+            Discard => {
+                // Discard only the visible interruption. A paused rerun can
+                // have an earlier partial report for the same target.
+                if let Some(index) = self.current_index(workspace, c)
+                    && self.runs[index].report.status == Status::Incomplete
+                {
+                    self.runs.remove(index);
+                    self.restored = None;
+                }
+            }
             Pause => self.paused = true,
             Resume => self.paused = false,
             First | Last => {
@@ -295,7 +299,10 @@ impl Panel {
         changed
     }
     fn current(&self, workspace: &str, c: &Change) -> Option<&Feed> {
-        self.runs.iter().find(|r| {
+        self.runs.get(self.current_index(workspace, c)?)
+    }
+    fn current_index(&self, workspace: &str, c: &Change) -> Option<usize> {
+        self.runs.iter().position(|r| {
             r.workspace == workspace
                 && r.project == c.project
                 && r.id == c.id
@@ -1811,6 +1818,7 @@ fn live_results_and_progress_are_scoped_to_the_review() {
     let mut panel = Panel {
         demo: true,
         runs: vec![Feed {
+            interrupted_before_launch: false,
             stop: std::sync::mpsc::channel().0,
             workspace: "one".into(),
             project: change.project.clone(),
@@ -1833,9 +1841,14 @@ fn live_results_and_progress_are_scoped_to_the_review() {
         panel.overview("one", change).unwrap().indicator(),
         "Review complete"
     );
+    panel.adjust(QueueAction::Discard, "one", change);
     panel.runs[0].report.status = Status::Incomplete;
     assert_eq!(
         panel.overview("one", change).unwrap().indicator(),
         "Incomplete"
     );
+    panel.adjust(QueueAction::Discard, "two", change);
+    assert_eq!(panel.runs.len(), 1);
+    panel.adjust(QueueAction::Discard, "one", change);
+    assert!(panel.runs.is_empty());
 }

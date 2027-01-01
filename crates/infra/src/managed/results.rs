@@ -17,6 +17,7 @@ pub struct Feed {
     pub id: u64,
     pub patches: Vec<String>,
     pub started: u64,
+    pub interrupted_before_launch: bool,
     pub report: Report,
     pub updates: Receiver<Report>,
 }
@@ -41,6 +42,7 @@ impl Feed {
                 id,
                 patches: approval.patch_paths().map(str::to_owned).collect(),
                 started: super::recovery::now(),
+                interrupted_before_launch: false,
                 report: Report::new(approval.pins().clone()),
                 updates,
             },
