@@ -54,6 +54,9 @@ Verify that isolation preserves required organization settings before enabling a
 
 ## OpenCode launch decision
 
+The [subscription feasibility check](opencode-feasibility.md) records the
+current blocker and the isolated broker experiment. Production stays disabled.
+
 The [Linux feasibility experiment](https://github.com/jschraub/rednib/issues/21) used OpenCode v2.6.7. Start a separate standalone process with a disposable home for each review. Supply a neutral title. Without one, the local provider observed a separate title request containing the PR description.
 
 Resolve the selected authentication, provider, model, trusted instructions and compatible skills at launch. Construct a minimal configuration. Exclude inherited permissions, executable hooks, plugins and external MCP servers by default. Keep the checkout and host credentials outside the agent process. Route repository reads, directory listings, search, diffs, history, commits, approved conversations and selected issue context through RedNib's read-only MCP server. The writer receives no tools.
