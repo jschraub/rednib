@@ -1054,6 +1054,15 @@ def retained_decision(binary, home):
                 assert "Incomplete" in row(10) and "Investigating" in row(10), row(10)
                 step(fd, b"u")
                 assert "Needs review" in row(10)
+                for key in (b"a",b"w",b"r",b"e",b"Z",b"\r"):
+                    step(fd,key)
+                def screen():
+                    return "\n".join(row(y) for y in range(8,30))
+                assert "Proposed wording" in screen() and "Z" in screen(),screen()
+                step(fd,b"\r")
+                assert "Draft added" in row(10),screen()
+                step(fd,b"w")
+                assert "Draft added" in row(10)
             else:
                 step(fd, b"i")
                 assert "Investigating" in row(10)

@@ -38,6 +38,34 @@ pub struct Finding {
 }
 
 impl Finding {
+    pub fn view(
+        &self,
+        c: &crate::Change,
+        v: &crate::Review,
+    ) -> Result<crate::Review, &'static str> {
+        let (open, file) = c
+            .files
+            .iter()
+            .enumerate()
+            .find(|(_, file)| file.path == self.path)
+            .ok_or("Finding file unavailable")?;
+        let at = |n| {
+            file.lines
+                .iter()
+                .position(|l| l.number(self.side) == Some(n))
+                .ok_or("Finding range unavailable")
+        };
+        let mut view = v.clone();
+        view.open = open;
+        view.highlighted = open;
+        view.line = at(self.last)?;
+        view.origin = Some(at(self.first)?);
+        view.side = self.side;
+        view.focus = crate::Pane::Code;
+        view.horizontal = 0;
+        view.folds.clear();
+        Ok(view)
+    }
     pub fn relation(&self, other: &Self) -> Option<Relation> {
         if self.path != other.path
             || self.side != other.side

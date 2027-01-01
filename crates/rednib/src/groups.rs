@@ -286,8 +286,9 @@ impl Controls {
         {
             self.notice = error;
         }
+        let written = self.findings.wording.poll(std::time::Instant::now());
         if !self.findings.poll() {
-            return answered;
+            return answered || written;
         }
         self.launch_queued(app);
         if self.findings.checkpoint().is_err() {

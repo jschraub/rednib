@@ -2307,7 +2307,9 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
         frame.area().centered(Max(86), Max(21))
     };
     clear_overlay(frame, area);
-    let title = if p.batch {
+    let title = if p.wording.open {
+        " Review wording · Demo "
+    } else if p.batch {
         " Review selected changes "
     } else if p.launch.is_some() {
         " Start demo review "
@@ -2322,7 +2324,15 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
     let [body, hints] = Layout::vertical([Fill(1), Length(1)]).areas(block.inner(area));
     frame.render_widget(block, area);
     let mut lines = vec![];
-    let keys = if let Some(launch) = &p.launch {
+    let keys = if p.wording.open {
+        let s = c.local.active.as_ref().unwrap();
+        lines.extend(description_lines(&p.wording.content(s)));
+        if p.wording.editing {
+            "[Enter] Finish editing  [Backspace] Delete"
+        } else {
+            "[Enter] Add to review  [e] Edit  [t] Style  [r] Rewrite  [x] Reject  [Esc] Back"
+        }
+    } else if let Some(launch) = &p.launch {
         lines.extend(launch.iter().map(|s| Line::from(safe(s))));
         if p.batch {
             if p.eligible() == 0 {
@@ -2436,7 +2446,16 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                             format!("{} selected for the next decision", p.marked_findings.len())
                                 .into();
                     }
-                    if a.wording_requested {
+                    if a.decision == Decision::Accepted
+                        && app.state.review.is_some()
+                        && let Some(s) = &c.local.active
+                    {
+                        labels.push(if s.work.wording.draft(&report.pins, f).is_some() {
+                            "Draft added"
+                        } else {
+                            "[w] Review wording"
+                        });
+                    } else if a.wording_requested {
                         labels.push("Wording requested (demo)");
                     }
                     if a.blocking {
