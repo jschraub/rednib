@@ -58,15 +58,19 @@ Verify that the invocation preserves required organization settings before enabl
 
 ## OpenCode launch decision
 
-The [subscription feasibility check](opencode-feasibility.md) records the
-isolated broker experiment. The TUI still needs an authenticated production
-adapter and an authorized end-to-end check. Production stays disabled.
+The [subscription check](opencode-feasibility.md#integrated-terminal-check) passed with synthetic input on Linux. Production rollout requires separate approval. The default build and `--demo` never use the live adapter.
+
+For authorized verification, build with `cargo build --locked --features opencode-preview` on Linux and set `REDNIB_OPENCODE=1` for that invocation. Use the already running OpenCode v2 service and configure an explicit `[review]` model, for example `model = "openai/gpt-6.3-astra"`. **Check OpenCode readiness** inspects the service, the single OpenAI OAuth connection, model and guidance without sending code. Reviewers must trust the installed service with the active account and billing. Switching accounts after the check can redirect a request.
+
+Open a pinned diff. Press **A**, inspect the context with **c**, then confirm the launch with **Enter**. The preview supports one supplied-context review at a time. Whole-file tools, history and inbox batches remain fixture capabilities. Reduce context if the prompt exceeds 512 KiB. Open **Review findings** with **O**. Accepting can request wording according to `writing.on_accept`. Use **s** to accept without wording. Inspect wording with **w** and approve a local draft with **Enter**. Publication requires separate confirmation.
+
+Save an instruction with **I**, then use **Review questions** to send the selection and chosen references. A follow-up includes the selected answer. The summary writer receives the selected verdict, eligible comments, template and explicit extra input. Writers use `writing.model` when set and `review.model` otherwise. They receive writing style guidance separately from review skills.
+
+The stateless route returns a complete text response. RedNib validates individual findings and retains valid ones if a sibling is malformed. A disconnect before the response leaves no partial text to recover. The local deadline is 120 seconds. Cancellation closes the request, stops the local metadata probe and leaves the shared service running. A remote outcome can remain unknown. RedNib makes no automatic second attempt through this route.
 
 The [Linux feasibility experiment](https://github.com/jschraub/rednib/issues/21) used OpenCode v2.6.7. Keep standalone processes with disposable homes for sandbox tests. For V1 reuse the installed sign-in through a supported interface. Supply a neutral title when creating a session. Without one, the local provider observed a separate title request containing the PR description.
 
-Resolve the selected authentication, provider, model, trusted instructions and compatible skills at launch. Construct a minimal configuration. Exclude inherited permissions, executable hooks, plugins and external MCP servers by default. Keep the checkout and host credentials outside the agent process. Route repository reads, directory listings, search, diffs, history, commits, approved conversations and selected issue context through RedNib's read-only MCP server. The writer receives no tools.
-
-One live synthetic review reused the installed OpenAI sign-in through a temporary credential copy and produced a correctly anchored JSON finding. The experiment shared the host network. Three concurrent offline runs exercised tool denials and isolated results. A successful process exit can include denied calls. Inspect individual events and report incomplete coverage.
+The text route exposes no session tools. The separate broker and sandbox fixtures below exercise repository exploration. Their results apply only to those fixtures.
 
 ## Required validation before enabling an integration
 
