@@ -3,6 +3,8 @@ use crate::github::{Failure, name};
 use rednib_core::inbox::{MergePermissions, Pull};
 use serde::Deserialize;
 mod diff;
+mod discussions;
+pub use discussions::discussion;
 mod monitor;
 mod source;
 pub use diff::comparison;

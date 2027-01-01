@@ -67,7 +67,7 @@ impl Task {
             "include" => "Add an eligible draft back to the submission.",
             "reply" => "Write a local reply to a numbered thread.",
             "receipts" => "Inspect confirmed and interrupted GitHub actions.",
-            "pending" => "Check for drafts already staged on GitHub.",
+            "pending" => "Check for private drafts already staged on the host.",
             "retry" => "Review duplicate risk before allowing another attempt.",
             "edit" => "Open a saved annotation in the editor.",
             "post" | "reply-now" | "reply-resolve" | "resolve" | "reopen" | "revise" | "delete"
@@ -110,7 +110,7 @@ impl Task {
             }
             Scope::Inbox => None,
             _ if app.state.review.is_none() || app.showing_details() => Some("Open a diff first"),
-            Scope::Discussion if c.board.data.is_none() => Some("Open GitHub discussions"),
+            Scope::Discussion if c.board.data.is_none() => Some("Open review discussions"),
             Scope::Submission
                 if c.findings.demo
                     && c.local.active.is_some()
@@ -492,7 +492,7 @@ pub fn register(entries: &mut Vec<Binding>) {
     add(Feedback, "Mark item addressed", "addressed", item);
     add(Feedback, "Convert to general comment", "general", item);
     add(Feedback, "Unresolved discussions", "unresolved", Run);
-    add(Feedback, "Pending GitHub review", "pending", Run);
+    add(Feedback, "Pending review drafts", "pending", Run);
     add(Feedback, "Publication receipts", "receipts", Run);
     add(Feedback, "Enable retry after verification", "retry", Retry);
     add(

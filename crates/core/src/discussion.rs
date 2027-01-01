@@ -51,6 +51,8 @@ pub struct Thread {
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discussion {
     #[serde(default)]
+    pub drafts_unknown: bool,
+    #[serde(default)]
     pub pending: Vec<Message>,
     pub reviewer: u64,
     pub login: String,
@@ -96,27 +98,40 @@ impl Discussion {
                 }
             }
         }
+        let host = if self.node.starts_with("gid://gitlab/") {
+            "gitlab.com"
+        } else {
+            "github.com"
+        };
         let mut out = format!(
-            "github.com / @{} / {} threads\n",
+            "{host} / @{} / {} thread{}\n",
             self.login,
-            self.threads.len()
+            self.threads.len(),
+            if self.threads.len() == 1 { "" } else { "s" }
         );
         for (i, t) in self.threads.iter().enumerate() {
             let drafts = replies.remove(t.id.as_str()).unwrap_or_default();
             if unresolved && t.is_resolved {
                 continue;
             }
+            let location = if t.path.is_empty() {
+                "General".into()
+            } else {
+                format!(
+                    "{} {} {}-{}",
+                    t.path,
+                    t.diff_side,
+                    t.start_line
+                        .or(t.original_start_line)
+                        .or(t.line)
+                        .or(t.original_line)
+                        .unwrap_or_default(),
+                    t.line.or(t.original_line).unwrap_or_default()
+                )
+            };
             out += &format!(
-                "\nThread {} / {} {} {:?}-{:?} / {}{}\n",
+                "\nThread {} / {location} / {}{}\n",
                 i + 1,
-                t.path,
-                t.diff_side,
-                t.start_line
-                    .or(t.original_start_line)
-                    .or(t.line)
-                    .or(t.original_line)
-                    .unwrap_or_default(),
-                t.line.or(t.original_line).unwrap_or_default(),
                 if t.is_resolved {
                     "Resolved"
                 } else {
@@ -144,8 +159,15 @@ impl Discussion {
             }
             out += text;
         }
+        if self.drafts_unknown {
+            out += "\nPrivate drafts unavailable / check GitLab access before submission\n";
+        }
         if !self.pending.is_empty() {
-            out += "\nPending on GitHub / submission blocked / Import pending draft copies locally only\n";
+            out += if host == "gitlab.com" {
+                "\nPrivate GitLab drafts / import copies locally only\n"
+            } else {
+                "\nPending on GitHub / submission blocked / Import pending draft copies locally only\n"
+            };
             for (i, m) in self.pending.iter().enumerate() {
                 out += &m.text(&format!("Pending {}", i + 1))
             }
@@ -163,10 +185,16 @@ impl Discussion {
 impl Message {
     pub fn text(&self, label: &str) -> String {
         format!(
-            "{label} @{} / {} {} / {}\n{}\n{}\n",
+            "{label} @{} / {}{}\n{}\n{}\n",
             self.author.as_ref().map_or("deleted", |a| &a.login),
-            self.author_association,
-            self.state.as_deref().unwrap_or(""),
+            [
+                &self.author_association[..],
+                self.state.as_deref().unwrap_or("")
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("{s} / "))
+            .collect::<String>(),
             self.created_at,
             self.body,
             self.url
@@ -176,6 +204,8 @@ impl Message {
 #[test]
 fn outdated_threads_keep_their_distinct_origins() {
     let mut d = Discussion::default();
+    d.pending.push(Message::default());
+    assert!(d.text(false).contains("Pending on GitHub"));
     for id in ["a", "b"] {
         d.threads.push(Thread {
             id: id.into(),

@@ -362,7 +362,7 @@ impl Controls {
             .data
             .as_ref()
             .and_then(|d| d.pending.get(i))
-            .ok_or("Inspect Pending GitHub review first")?
+            .ok_or("Inspect pending drafts first")?
             .clone();
         if !m.viewer_did_author || m.body.trim().is_empty() {
             return Err("Select your own nonempty draft".into());
@@ -421,7 +421,7 @@ impl Controls {
     }
     fn threads(&mut self, c: &Change, unresolved: bool) -> Result<String, String> {
         if c.comparison.is_none() {
-            return Err("Open a GitHub comparison first".into());
+            return Err("Open a pinned comparison first".into());
         }
         self.board.visible = true;
         self.board.preview = false;
@@ -435,13 +435,10 @@ impl Controls {
             let (tx, rx) = mpsc::channel();
             self.board.load = Some(rx);
             std::thread::spawn(move || {
-                let result = a.connect(Default::default()).and_then(|api| {
-                    api.discussion(&a.repo, a.pull.number, a.pull.id)
-                        .map_err(|e| e.advice().into())
-                });
+                let result = a.discussions(Default::default());
                 let _ = tx.send(result);
             });
-            return Ok("Reading GitHub discussions / Esc Back".into());
+            return Ok("Reading discussions / Esc Back".into());
         }
         self.board.data = self
             .local
@@ -475,7 +472,7 @@ impl Controls {
         match result {
             Ok(data) => {
                 self.board.fresh = true;
-                self.notice = "GitHub discussions updated".into();
+                self.notice = "Discussions updated".into();
                 if let Some(s) = &mut self.local.active
                     && let Some(db) = &mut self.local.db
                     && db.writable(s.id)
@@ -529,6 +526,9 @@ impl Controls {
         if self.board.preview
             && let (Some(s), Some(d)) = (&self.local.active, &self.board.data)
         {
+            if self.gitlab {
+                return "GitLab submission unavailable / local drafts preserved".into();
+            }
             let plan = Preview::prepare(s, d, &self.board.intent);
             let text = plan.render(s, d);
             if self.board.fresh && self.prompt.is_none() {

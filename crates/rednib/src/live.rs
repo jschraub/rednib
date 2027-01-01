@@ -1988,6 +1988,7 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
             .unwrap()
             .starts_with("https://gitlab.com/team/api/-/blob/")
     );
+    check_gitlab_threads(&c, &mut app, &fake, &original);
     check_gitlab_updates(&mut c, &mut app, &fake, &original, &page);
     let mut moved = live.pulls.clone();
     moved[0].target_revision = "d".repeat(40);
@@ -2219,6 +2220,7 @@ esac"#);
     assert!(app.changes[0].files[0].lines.is_empty());
     let access = c.explorer.access.as_ref().unwrap();
     assert_eq!(access.reviewer(), "github:7");
+    assert!(access.discussions(Default::default()).is_err());
     assert!(access.connect(Default::default()).is_ok());
     let comparison = app.changes[0].comparison.clone().unwrap();
     assert!(
@@ -2278,6 +2280,115 @@ esac"#);
             .title,
         "Fix input"
     );
+}
+
+#[cfg(test)]
+fn check_gitlab_threads(source: &Controls, app: &mut App, fake: &std::path::Path, original: &str) {
+    let mut c = Controls::default();
+    c.gitlab = true;
+    c.storage = Some("discussions".into());
+    c.explorer.access = source.explorer.access.clone();
+    c.explorer.access.as_mut().unwrap().store = rednib_infra::repository::Store::gitlab(
+        fake.parent().unwrap(),
+        "discussions",
+        "sam",
+        "team/api",
+    )
+    .unwrap();
+    let change = app.changes[0].clone();
+    let view = app.state.review.clone().unwrap();
+    let mut missing = change.clone();
+    missing.comparison = None;
+    assert!(
+        c.board_action(&mut missing, &mut view.clone(), "threads")
+            .unwrap()
+            .is_err()
+    );
+    let script=original.replace("/bin/cat >/dev/null",r#"case "$4" in
+graphql) /bin/cat >/dev/null ;;
+--paginate)
+case "$5" in
+projects/8/merge_requests/12/discussions*) echo '[{"id":"thread","individual_note":false,"notes":[{"id":1,"noteable_type":"MergeRequest","noteable_id":31,"body":"Why?","author":{"id":2,"username":"author"},"created_at":"today","updated_at":"today","system":false,"resolvable":true,"resolved":false}]}]' ;;
+projects/8/merge_requests/12/draft_notes*) echo '[{"id":3,"merge_request_id":31,"author_id":7,"note":"private feedback"}]' ;;
+*) exit 1 ;;
+esac
+exit 0 ;;
+*) exit 1 ;;
+esac"#).replace("\"draft\":true",&format!(r#""draft":true,"diffHeadSha":"{}","diffRefs":{{"baseSha":"{}","startSha":"{}","headSha":"{}"}}"#,"c".repeat(40),"a".repeat(40),"b".repeat(40),"c".repeat(40)));
+    let refresh = |c: &mut Controls, action: &str, script: &str| {
+        std::fs::write(fake, script).unwrap();
+        c.board_action(&mut change.clone(), &mut view.clone(), action)
+            .unwrap()
+            .unwrap();
+        let start = std::time::Instant::now();
+        while !c.board_poll() {
+            assert!(start.elapsed().as_secs() < 4);
+            std::thread::yield_now()
+        }
+    };
+    refresh(&mut c, "threads", &script);
+    assert!(c.board.fresh, "{}", c.notice);
+    assert!(c.board_text("").contains("Private GitLab drafts"));
+    c.explorer
+        .access
+        .as_ref()
+        .unwrap()
+        .prepare(
+            change.comparison.clone().unwrap(),
+            vec!["threads".into()],
+            Default::default(),
+        )
+        .unwrap();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+    terminal
+        .draw(|f| crate::ui::draw(f, app, &mut c, &mut crate::mouse::Hits::default()))
+        .unwrap();
+    assert!(
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+            .contains("GitLab /")
+    );
+    let action = |c: &mut Controls, name| {
+        c.board_action(&mut change.clone(), &mut view.clone(), name)
+            .unwrap()
+    };
+    assert!(action(&mut c, "import 1").unwrap().contains("excluded"));
+    assert!(action(&mut c, "import 1").is_err());
+    action(&mut c, "reply 1").unwrap();
+    c.local.editor.as_mut().unwrap().insert("local response");
+    refresh(&mut c, "threads", &script.replace("Why?", "Updated"));
+    assert!(c.board_text("").contains("Updated"));
+    assert_eq!(c.local.editor.take().unwrap().item.text, "local response");
+    let session = c.local.active.as_ref().unwrap();
+    let restored = crate::local::journal("discussions")
+        .unwrap()
+        .load(session.id)
+        .unwrap();
+    assert_eq!(restored.work.discussion, c.board.data);
+    assert_eq!(restored.work.items.len(), 1);
+    refresh(&mut c, "preview", &script);
+    assert!(c.board_text("").contains("submission unavailable"));
+    c.gitlab = false;
+    assert!(!c.board_text("").is_empty());
+    c.gitlab = true;
+    refresh(
+        &mut c,
+        "threads",
+        &script.replace("discussions*) echo", "discussions*) exit 1; echo"),
+    );
+    assert!(!c.board.fresh && c.notice.contains("GitLab access"));
+    refresh(
+        &mut c,
+        "threads",
+        &script.replace(&"c".repeat(40), &"d".repeat(40)),
+    );
+    assert!(!c.board.fresh);
+    assert!(action(&mut c, "import 2").is_err());
 }
 
 #[cfg(test)]

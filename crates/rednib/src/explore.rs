@@ -28,6 +28,24 @@ pub struct Access {
     pub repo: String,
 }
 impl Access {
+    pub(crate) fn discussions(
+        &self,
+        stop: Arc<AtomicBool>,
+    ) -> Result<rednib_core::discussion::Discussion, String> {
+        if self.store.is_gitlab() {
+            return rednib_infra::gitlab::discussion(
+                &self.login,
+                self.uid,
+                &self.pull,
+                self.gitlab_token_env.as_deref(),
+                &stop,
+            )
+            .map_err(|_| "Check GitLab access and the pinned merge request version".into());
+        }
+        self.connect(stop)?
+            .discussion(&self.repo, self.pull.number, self.pull.id)
+            .map_err(|e| e.advice().into())
+    }
     pub fn reviewer(&self) -> String {
         format!(
             "{}:{}",
@@ -929,11 +947,9 @@ impl Access {
         let mut archive = Archive::new(self.pull.clone(), diff);
         archive.reviewer_id = self.uid;
         if has("threads") {
-            archive.discussion = Some(
-                self.connect(stop.clone())?
-                    .discussion(&self.repo, self.pull.number, self.pull.id)
-                    .map_err(|e| e.advice())?,
-            )
+            let mut data = self.discussions(stop.clone())?;
+            data.pending.clear();
+            archive.discussion = Some(data)
         }
         let pins = archive.diff.pins.clone();
         if has("history") {
