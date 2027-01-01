@@ -2452,7 +2452,9 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                     );
                     if p.more {
                         lines.push(safe(&f.message).bold().into());
-                        lines.push(Line::default());
+                        lines.push(hotkeys(
+                            "[l] Link selected   [x] Split this finding   [g] Select group",
+                        ));
                         if app.state.review.is_some() {
                             lines.push(hotkeys("[c] Write a review draft  [p] Private note"));
                         }
@@ -2473,6 +2475,29 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                             "[n] Advance: off"
                         }));
                     } else {
+                        for (i, relation) in p.related(workspace, change) {
+                            use rednib_core::findings::Relation::*;
+                            let label = match relation {
+                                Linked => "Linked",
+                                LikelyDuplicate => "Likely duplicate",
+                                Compare => "Check for conflicting evidence",
+                            };
+                            let other = &report.findings[i];
+                            lines.push(
+                                format!("{label} · Finding {} · {}", i + 1, safe(&other.message))
+                                    .into(),
+                            );
+                            if other.evidence != f.evidence || other.remedy != f.remedy {
+                                lines.push(
+                                    format!(
+                                        "Evidence: {} · Remedy: {}",
+                                        safe(&other.evidence),
+                                        safe(&other.remedy)
+                                    )
+                                    .into(),
+                                );
+                            }
+                        }
                         lines.extend(annotations::finding_lines(f, body.width));
                     }
                 }
