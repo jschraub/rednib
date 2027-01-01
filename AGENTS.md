@@ -23,7 +23,7 @@ Read [the glossary](GLOSSARY.md) for domain terms. Use the [specification index]
 
 ## Verification and delivery
 
-- For screenshots and visible PR changes, use the [rednib-screenshots skill](.opencode/skills/rednib-screenshots/SKILL.md).
+- Use the [rednib-screenshots skill](.opencode/skills/rednib-screenshots/SKILL.md) for PRs only when reviewers need to see a visual change in RedNib. Otherwise, provide test or command output.
 - Test decisions without a terminal or live account. Reproduce bugs at the caller boundary with a failing regression test before fixing them. Use disposable homes, repositories and fake services.
 - Report what passed, what was skipped and what still needs a live account, terminal or filesystem. Verify installed behavior before claiming deployment success.
 - Preserve unrelated work. Get explicit approval for package operations, installation, restarts, authentication changes, deployment and hardware changes.

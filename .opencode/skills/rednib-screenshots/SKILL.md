@@ -1,7 +1,12 @@
 ---
 name: rednib-screenshots
-description: Capture repeatable PNGs of RedNib's terminal UI. Use for screenshots, visual regressions, and before/after evidence when preparing or updating a PR with visible changes.
+description: Capture repeatable PNGs of RedNib's terminal UI on request, for visual regressions, or when reviewers need to see a visual change in the application.
 ---
+
+For PRs, capture and attach screenshots only when seeing the change helps
+reviewers evaluate RedNib's appearance. Show only affected views. Skip
+screenshots for documentation, tests, tooling and internal changes that
+leave the UI unchanged. Use test or command output for those PRs.
 
 Run from the repository root on Linux. Use a trusted build and synthetic
 `--demo` data only. The harness starts the actual executable in a 120×36
