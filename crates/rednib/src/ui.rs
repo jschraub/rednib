@@ -2772,6 +2772,32 @@ fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) 
 
 pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits) {
     surface(frame, app, controls, hits);
+    if let Some(exit) = controls.exit {
+        hits.clear();
+        let area = frame.area().centered(Max(52), Max(7));
+        clear_overlay(frame, area);
+        let block = rule(Borders::ALL, controls.prefs.theme)
+            .title(" Quit RedNib ")
+            .padding(Padding::horizontal(1));
+        let status = if exit == crate::controls::Exit::Waiting {
+            "Waiting for agent reviews to finish…"
+        } else if controls.findings.paused {
+            "Queue paused. Return to resume it."
+        } else {
+            "[w] Wait for agent reviews, then quit"
+        };
+        frame.render_widget(
+            Paragraph::new(vec![
+                hotkeys(status),
+                hotkeys("[c] Cancel agent reviews and quit"),
+                hotkeys("[Esc] Return to RedNib"),
+            ])
+            .block(block)
+            .wrap(Wrap { trim: true }),
+            area,
+        );
+        return;
+    }
     if let Some(t) = &controls.local.tabs {
         hits.clear();
         let area = frame.area().centered(Max(78), Max(16));

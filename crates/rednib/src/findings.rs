@@ -1154,6 +1154,21 @@ fn batch_limits_exclusions_and_cancellation() {
     c.findings_key(&app, KeyCode::Enter);
     assert_eq!(c.findings.active_count(), 1);
     assert!(draw(&mut c, &mut terminal).contains("Queued"));
+    let mut inbox = App::load(&Demo);
+    let quit = crate::controls::Command::Review(rednib_core::Action::Quit);
+    assert!(c.invoke(&mut inbox, quit).is_continue());
+    assert!(draw(&mut c, &mut terminal).contains("Wait for agent reviews"));
+    c.exit_key(&app, KeyCode::Char('w'));
+    assert!(!c.ready_to_exit());
+    assert!(draw(&mut c, &mut terminal).contains("Waiting for agent reviews"));
+    c.exit_key(&app, KeyCode::Esc);
+    assert!(c.exit.is_none());
+    c.queue_action(&app, Pause);
+    assert!(c.invoke(&mut inbox, quit).is_continue());
+    c.exit_key(&app, KeyCode::Char('w'));
+    assert!(draw(&mut c, &mut terminal).contains("Queue paused"));
+    c.exit_key(&app, KeyCode::Esc);
+    c.queue_action(&app, Resume);
     while c.findings.queued.len() > 1 {
         let job = c.findings.queued.back().unwrap();
         let change = app
@@ -1168,7 +1183,9 @@ fn batch_limits_exclusions_and_cancellation() {
             .iter()
             .any(|change| c.findings.waiting_label("default", change).as_deref() == Some("Queued"))
     );
-    c.queue_action(&app, CancelAll);
+    assert!(c.invoke(&mut inbox, quit).is_continue());
+    c.exit_key(&app, KeyCode::Char('c'));
+    assert!(c.ready_to_exit());
     assert!(!c.findings.running());
     assert_eq!(c.findings.runs.len(), 1);
     assert_eq!(c.findings.runs[0].report.status, Status::Incomplete);

@@ -830,7 +830,14 @@ impl Preference {
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    Choose,
+    Waiting,
+    Confirmed,
+}
 pub struct Controls {
+    pub exit: Option<Exit>,
     pub questions: crate::questions::Panel,
     pub findings: crate::findings::Panel,
     pub preference: Option<(Preference, usize)>,
@@ -883,6 +890,7 @@ impl Default for Controls {
         Self {
             board: Default::default(),
             questions: Default::default(),
+            exit: None,
             explorer: Default::default(),
             local: Default::default(),
             review_info: false,
@@ -997,7 +1005,8 @@ impl Controls {
         self.local.groups.is_some() || self.blocks_review_refresh()
     }
     pub fn blocks_review_refresh(&self) -> bool {
-        self.board.visible
+        self.exit.is_some()
+            || self.board.visible
             || self.questions.open
             || self.findings.open
             || self.preference.is_some()
@@ -1487,6 +1496,9 @@ impl Controls {
                     return app.dispatch(Action::Open);
                 }
             }
+            Command::Review(Action::Quit) if self.findings.running() => {
+                self.exit = Some(Exit::Choose);
+            }
             Command::Review(action @ (Action::Back | Action::Quit)) => {
                 if self.save_position(app) {
                     return app.dispatch(action);
@@ -1522,6 +1534,21 @@ impl Controls {
         ControlFlow::Continue(())
     }
 
+    pub fn exit_key(&mut self, app: &App, key: KeyCode) {
+        match key {
+            KeyCode::Esc => self.exit = None,
+            KeyCode::Char('w') if !self.findings.paused => self.exit = Some(Exit::Waiting),
+            KeyCode::Char('c') => {
+                self.queue_action(app, crate::findings::QueueAction::CancelAll);
+                self.exit = Some(Exit::Confirmed);
+            }
+            _ => (),
+        }
+    }
+    pub fn ready_to_exit(&self) -> bool {
+        self.exit == Some(Exit::Confirmed)
+            || (self.exit == Some(Exit::Waiting) && !self.findings.running())
+    }
     pub fn key(&mut self, app: &mut App, key: KeyEvent) -> ControlFlow<()> {
         if self.questions.open {
             self.question_key(app, key.code);
