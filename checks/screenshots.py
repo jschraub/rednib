@@ -138,6 +138,9 @@ def capture(binary):
         snapshot("finding", "Findings 1", "Evidence", "Proposed remedy")
         keys(b"\x1b", b"D")
         snapshot("split", "Before", "After", "verified_bytes")
+        keys(b"O")
+        snapshot("assessment", "Review findings", "Finding 2/2")
+        keys(b"\x1b")
         os.write(fd, b"q")
     return images
 
