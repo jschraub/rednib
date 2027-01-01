@@ -79,6 +79,8 @@ Use **Take over local review** for exclusive editing. Other terminals keep their
 
 On exit with active runs, offer to wait, cancel and exit, or return. Persist queued work and interrupted runs. Label partial results incomplete and retain findings, conversation, reviewer questions, revision and the minimum state needed for recovery. Offer inspection, supported resume, restart as a new run or discard. Confirm before restarting interrupted work.
 
+The demo restores the latest result per change, including unassessed findings, selected patch paths and coverage. It checks anchors against the pinned fixture again. A validated empty result stays complete. Startup removes completed demo results 90 days after launch. Starting another review of the same change replaces its checkpoint. The review journal keeps assessments and promoted answers separately.
+
 Immediately before publication, revalidate the comparison. Reconcile stale revisions and repair or explicitly exclude uncertain public anchors. Record each operation as pending, confirmed or uncertain. After interruption, check the host before offering a retry. A timeout leaves the outcome unknown. Never publish automatically on reconnect. If feedback was submitted elsewhere, compare it with local drafts, flag possible overlap and offer to continue or complete locally. Preserve drafts until the reviewer decides.
 
 ## Access and local ownership
