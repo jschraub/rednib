@@ -17,6 +17,10 @@ use std::{
 
 #[derive(Serialize, Deserialize)]
 struct Entry {
+    #[serde(default)]
+    completed_run: Option<u64>,
+    #[serde(default)]
+    patches: Option<Vec<String>>,
     project: String,
     id: u64,
     pins: Pins,
@@ -24,6 +28,13 @@ struct Entry {
     findings: Vec<Finding>,
     covered: Vec<String>,
 }
+pub(super) fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+const RETENTION: u64 = 90 * 86400;
 pub struct Recovery {
     _guard: crate::storage::Guard,
     db: rusqlite::Connection,
@@ -58,6 +69,8 @@ impl Recovery {
             .map(|a| {
                 let (_, project, id) = a.target();
                 Entry {
+                    completed_run: None,
+                    patches: Some(a.patch_paths().map(str::to_owned).collect()),
                     project: project.into(),
                     id,
                     pins: a.pins().clone(),
@@ -68,17 +81,26 @@ impl Recovery {
             })
             .collect();
         for feed in runs {
-            if matches!(feed.report.status, Status::Running | Status::Incomplete)
-                && !entries
-                    .iter()
-                    .any(|e| e.project == feed.project && e.id == feed.id)
+            if !entries
+                .iter()
+                .any(|e| e.project == feed.project && e.id == feed.id)
             {
                 entries.push(Entry {
+                    completed_run: matches!(feed.report.status, Status::Complete | Status::Empty)
+                        .then_some(feed.started),
+                    patches: Some(feed.patches.clone()),
                     project: feed.project.clone(),
                     id: feed.id,
                     pins: feed.report.pins.clone(),
                     queued: false,
-                    findings: feed.report.findings.clone(),
+                    // Reviewer-promoted answers belong only in reviews.sqlite.
+                    findings: feed
+                        .report
+                        .findings
+                        .iter()
+                        .filter(|f| f.category != "Saved answer")
+                        .cloned()
+                        .collect(),
                     covered: feed.report.covered.clone(),
                 });
             }
@@ -100,7 +122,21 @@ impl Recovery {
                 |row| row.get(0),
             )
             .map_err(Error::other)?;
-        let entries: Vec<Entry> = serde_json::from_str(&json)?;
+        let mut entries: Vec<Entry> = serde_json::from_str(&json)?;
+        let count = entries.len();
+        let time = now();
+        entries.retain(|e| {
+            e.completed_run
+                .is_none_or(|start| time.saturating_sub(start) < RETENTION)
+        });
+        if entries.len() != count {
+            self.db
+                .execute(
+                    "UPDATE pending SET data=? WHERE id=1",
+                    [serde_json::to_string(&entries)?],
+                )
+                .map_err(Error::other)?;
+        }
         entries
             .into_iter()
             .map(|entry| {
@@ -116,18 +152,40 @@ impl Recovery {
                     &Default::default(),
                 );
                 let approval = preview.approve().map_err(Error::other)?;
+                let mut feed = Feed::channel(&approval).0;
+                if let Some(paths) = entry.patches {
+                    feed.patches = paths;
+                }
                 if &entry.pins != approval.pins()
+                    || feed.patches.iter().any(|p| approval.patch(p).is_none())
+                    || feed
+                        .patches
+                        .iter()
+                        .collect::<std::collections::HashSet<_>>()
+                        .len()
+                        != feed.patches.len()
                     || entry
                         .findings
                         .iter()
-                        .any(|f| f.validate(&approval).is_err())
-                    || entry.covered.iter().any(|p| approval.patch(p).is_none())
+                        .any(|f| !feed.patches.contains(&f.path) || f.validate(&approval).is_err())
+                    || entry.covered.iter().any(|p| !feed.patches.contains(p))
                 {
                     return Err(Error::other("Cannot verify interrupted demo evidence"));
                 }
-                let mut feed = Feed::channel(&approval).0;
                 feed.report.findings = entry.findings;
                 feed.report.covered = entry.covered;
+                if let Some(start) = entry.completed_run {
+                    if entry.queued || start > time {
+                        return Err(Error::other("Invalid completion record"));
+                    }
+                    feed.started = start;
+                    feed.report.status = if feed.report.findings.is_empty() {
+                        Status::Empty
+                    } else {
+                        Status::Complete
+                    };
+                    return Ok(feed);
+                }
                 feed.report.status = Status::Incomplete;
                 let reason = if entry.queued {
                     "Interrupted before launch"
@@ -180,7 +238,59 @@ fn queued_intent_and_untrusted_evidence_are_never_replayed() {
     assert!(restored[0].report.findings == feed.report.findings);
     assert_eq!(restored[0].report.status, Status::Incomplete);
     assert!(restored[0].updates.recv().is_err());
-    feed.report.findings[0].last = usize::MAX;
-    db.save(&[feed], std::iter::empty()).unwrap();
+    db.db
+        .execute(
+            "UPDATE pending SET data=json_remove(data,'$[0].patches','$[0].completed_run')",
+            [],
+        )
+        .unwrap();
+    let legacy = db.restore(&changes).unwrap();
+    assert_eq!(legacy[0].report.status, Status::Incomplete);
+    assert_eq!(legacy[0].patches, feed.patches);
+    feed.patches = feed.report.covered.clone();
+    feed.report.status = Status::Complete;
+    let save = |f: &Feed| {
+        db.save(std::slice::from_ref(f), std::iter::empty())
+            .unwrap()
+    };
+    save(&feed);
+    let saved = db.restore(&changes).unwrap().remove(0);
+    assert_eq!(saved.report.status, Status::Complete);
+    assert_eq!(saved.report.findings, feed.report.findings);
+    assert_eq!(saved.patches, feed.report.covered);
+    assert_eq!(saved.started, feed.started);
+    assert!(saved.updates.recv().is_err());
+    let mut answer = feed.report.findings[0].clone();
+    answer.category = "Saved answer".into();
+    answer.evidence = "Private answer".into();
+    feed.report.findings.push(answer);
+    save(&feed);
+    assert_eq!(db.restore(&changes).unwrap()[0].report.findings.len(), 1);
+    feed.report.findings.pop();
+    feed.patches.clear();
+    save(&feed);
     assert!(db.restore(&changes).is_err());
+    feed.patches = feed.report.covered.clone();
+    feed.started = u64::MAX;
+    save(&feed);
+    assert!(db.restore(&changes).is_err());
+    feed.started = now();
+    feed.report.findings[0].last = usize::MAX;
+    save(&feed);
+    assert!(db.restore(&changes).is_err());
+    feed.report.findings.clear();
+    feed.report.status = Status::Empty;
+    save(&feed);
+    assert_eq!(
+        db.restore(&changes).unwrap()[0].report.status,
+        Status::Empty
+    );
+    feed.started = now() - RETENTION;
+    save(&feed);
+    assert!(db.restore(&changes).unwrap().is_empty());
+    let json: String = db
+        .db
+        .query_row("SELECT data FROM pending", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(json, "[]");
 }

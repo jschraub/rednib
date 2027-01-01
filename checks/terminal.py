@@ -1051,7 +1051,10 @@ def retained_decision(binary, home):
                     receive(fd, FRAME)
             step(fd, b"O")
             if restart:
-                assert "Incomplete" in row(10) and "Investigating" in row(10), row(10)
+                assert "Incomplete" not in row(10) and "Investigating" in row(10), row(10)
+                step(fd, DOWN)
+                assert "Needs review" in row(10), row(10)
+                step(fd, UP)
                 step(fd, b"u")
                 assert "Needs review" in row(10)
                 for key in (b"a",b"w",b"r",b"e",b"Z",b"\r"):

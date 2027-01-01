@@ -287,6 +287,9 @@ impl Panel {
                 Err(TryRecvError::Empty) => continue,
                 _ => run.report.status = Status::Incomplete,
             }
+            if run.report.status != Status::Running {
+                self.restored = None;
+            }
             changed = true;
         }
         changed
@@ -473,8 +476,8 @@ impl Panel {
                 .filter(|&i| self.assessment(workspace, c, i).outstanding())
                 .count(),
             covered: r.report.covered.len(),
-            omitted: c.files.len().saturating_sub(r.approved),
-            approved: r.approved,
+            omitted: c.files.len().saturating_sub(r.patches.len()),
+            approved: r.patches.len(),
         })
     }
 }
@@ -585,7 +588,9 @@ impl Controls {
             return;
         };
         let workspace = self.storage.as_deref().unwrap_or("default");
-        if p.visible(workspace, &change).is_none() {
+        if p.visible(workspace, &change).is_none()
+            || decisions.originals().any(|f| f.category == "Saved answer")
+        {
             let preview = rednib_core::context::Preview::new(
                 workspace,
                 &change,
@@ -595,7 +600,23 @@ impl Controls {
             let approval = preview
                 .approve()
                 .expect("pinned demo includes review criteria");
-            p.follow(Feed::retained(&approval, decisions));
+            let retained = Feed::retained(&approval, decisions);
+            if let Some(feed) = p.runs.iter_mut().find(|r| {
+                r.workspace == workspace
+                    && r.project == change.project
+                    && r.id == change.id
+                    && r.report.pins == *pins
+            }) {
+                if feed.report.status != Status::Running {
+                    for f in retained.report.findings {
+                        if f.category == "Saved answer" && !feed.report.findings.contains(&f) {
+                            feed.report.findings.push(f);
+                        }
+                    }
+                }
+            } else {
+                p.follow(retained);
+            }
             p.restored = Some((s.id, s.version));
         }
         p.decisions.insert(
@@ -1682,6 +1703,30 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
     assert!(!other.findings.running());
     other.findings_key(&open, KeyCode::Char('u'));
     assert!(!other.findings.assessment("default", first, 0).blocking);
+    let mut answer = other.findings.runs[0].report.findings[0].clone();
+    answer.category = "Saved answer".into();
+    let pins = other.findings.runs[0].report.pins.clone();
+    let before = other.findings.runs[0].report.findings.len();
+    other
+        .local
+        .active
+        .as_mut()
+        .unwrap()
+        .work
+        .assessments
+        .update(&pins, &answer, Action::Investigate);
+    other.findings.runs[0].report.status = Status::Running;
+    other.local.active.as_mut().unwrap().version += 1;
+    other.restore_decisions();
+    assert_eq!(other.findings.runs[0].report.findings.len(), before);
+    assert!(other.findings.poll());
+    other.restore_decisions();
+    assert_eq!(other.findings.runs[0].report.findings.len(), before + 1);
+    for _ in 0..2 {
+        other.local.active.as_mut().unwrap().version += 1;
+        other.restore_decisions();
+        assert_eq!(other.findings.runs[0].report.findings.len(), before + 1);
+    }
     controls.findings_key(&open, KeyCode::Char('d'));
     assert!(
         controls.notice.contains("another terminal"),
@@ -1777,7 +1822,8 @@ fn live_results_and_progress_are_scoped_to_the_review() {
             id: change.id,
             report: Report::new(pins.clone()),
             updates,
-            approved: change.files.len(),
+            patches: change.files.iter().map(|f| f.path.clone()).collect(),
+            started: 0,
         }],
         ..Default::default()
     };
