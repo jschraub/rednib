@@ -9,6 +9,7 @@ pub mod sandbox;
 use std::{
     fs,
     io::Read,
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
 };
 
@@ -121,15 +122,38 @@ fn account(bytes: &[u8]) -> SignIn {
 // Only the explicit readiness command may query OpenCode. Do not export
 // credentials, forward project configuration, or print raw account metadata.
 fn sign_in(binary: &Path) -> SignIn {
+    probe(
+        binary,
+        std::time::Duration::from_secs(5),
+        UnixStream::pair(),
+    )
+}
+
+fn probe(
+    binary: &Path,
+    timeout: std::time::Duration,
+    pair: std::io::Result<(UnixStream, UnixStream)>,
+) -> SignIn {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
+    // Drain while the process runs. A helper can inherit stdout and keep it
+    // open after the CLI exits, so the deadline also applies to EOF.
+    let Ok((mut reader, writer)) = pair.and_then(|(reader, writer)| {
+        reader.set_nonblocking(true)?;
+        Ok((reader, writer))
+    }) else {
+        return SignIn::Unknown;
+    };
     let mut cmd = Command::new(binary);
     cmd.args(["auth", "list", "--format", "json", "--standalone"])
+        .process_group(0)
         .current_dir("/")
         .env_clear()
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .stdout(Stdio::piped());
+        .stdout(OwnedFd::from(writer));
     for key in [
         "HOME",
         "PATH",
@@ -146,32 +170,148 @@ fn sign_in(binary: &Path) -> SignIn {
     let Ok(mut child) = cmd.spawn() else {
         return SignIn::Unknown;
     };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => {
-                let mut bytes = vec![];
-                if child
-                    .stdout
-                    .take()
-                    .unwrap()
-                    .take(65537)
-                    .read_to_end(&mut bytes)
-                    .is_ok()
-                    && bytes.len() <= 65536
-                {
-                    return account(&bytes);
+    drop(cmd);
+    let deadline = Instant::now() + timeout;
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 8192];
+    while Instant::now() < deadline {
+        match reader.read(&mut chunk) {
+            Ok(0) => {
+                // Only a still-running child needs another poll. On a wait
+                // error we can no longer assume ownership of the process ID.
+                if let Some(result) = child.try_wait().transpose() {
+                    return if result.is_ok_and(|status| status.success()) {
+                        account(&bytes)
+                    } else {
+                        SignIn::Unknown
+                    };
                 }
-                return SignIn::Unknown;
             }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return SignIn::Unknown;
+            Ok(n) if bytes.len() + n <= 65536 => {
+                bytes.extend_from_slice(&chunk[..n]);
+                continue;
             }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+            _ => break,
         }
+        std::thread::sleep(Duration::from_millis(10));
     }
+    // Signal the private group before reaping its leader. A helper can still
+    // hold stdout after the CLI has exited, and wait releases the PID for reuse.
+    let _ = Command::new("/bin/kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .env_clear()
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+    SignIn::Unknown
+}
+
+#[test]
+fn readiness_bounds_output_and_waits_for_both_eof_and_success() {
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+    let home = tempfile::tempdir().unwrap();
+    let binary = home.path().join("opencode");
+    let check = |body: &str, timeout| {
+        fs::write(&binary, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        probe(&binary, timeout, UnixStream::pair())
+    };
+    let oauth =
+        r#"echo '[{"id":"openai","connections":[{"type":"credential","method":"oauth"}]}]'"#;
+    let normal = Duration::from_secs(2);
+    assert_eq!(sign_in(&binary), SignIn::Unknown);
+    assert_eq!(
+        check(&format!("printf '%60000s' ''\n{oauth}"), normal),
+        SignIn::OAuth
+    );
+    assert_eq!(check(&format!("{oauth}\nexit 1"), normal), SignIn::Unknown);
+    assert_eq!(
+        check(&format!("{oauth}\nexec 1>&-\n/bin/sleep 0.1"), normal),
+        SignIn::OAuth
+    );
+    assert_eq!(sign_in(&binary), SignIn::OAuth);
+    assert_eq!(
+        probe(
+            &binary,
+            normal,
+            Err(std::io::Error::other("no descriptors"))
+        ),
+        SignIn::Unknown
+    );
+    assert_eq!(
+        check(&format!("{oauth}\nprintf '%65536s' ''"), normal),
+        SignIn::Unknown
+    );
+}
+
+#[test]
+fn abandoned_probe_closes_the_helpers_inherited_stdout() {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+    for response in [
+        r#"echo '[{"id":"openai","connections":[{"type":"credential","method":"oauth"}]}]'"#,
+        "printf '%65537s' ''",
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let binary = home.path().join("opencode");
+        fs::write(
+            &binary,
+            format!("#!/bin/sh\n/bin/sleep 5 &\necho $! > \"$0.pid\"\n{response}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let pair = UnixStream::pair().unwrap();
+        let mut observer = pair.0.try_clone().unwrap();
+        let start = Instant::now();
+        assert_eq!(
+            probe(&binary, Duration::from_millis(300), Ok(pair)),
+            SignIn::Unknown
+        );
+        assert!(home.path().join("opencode.pid").exists());
+        // EOF requires every inherited writer to close, including the helper
+        // whose parent has already exited. Drain any excess response bytes.
+        observer.set_nonblocking(false).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(std::io::copy(&mut observer, &mut std::io::sink()));
+        });
+        rx.recv_timeout(Duration::from_secs(1))
+            .expect("probe helper still holds stdout")
+            .unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+}
+
+#[test]
+fn readiness_requires_one_recognized_openai_connection() {
+    for (connections, expected) in [
+        ("[]", SignIn::Unknown),
+        ("[{},{}]", SignIn::Ambiguous),
+        (
+            r#"[{"type":"credential","method":"oauth","status":{"status":"needs_auth"}}]"#,
+            SignIn::Rejected,
+        ),
+        (
+            r#"[{"type":"credential","method":"key"}]"#,
+            SignIn::WrongBilling,
+        ),
+        (r#"[{"type":"env"}]"#, SignIn::WrongBilling),
+        (
+            r#"[{"type":"credential","method":"unknown"}]"#,
+            SignIn::Unknown,
+        ),
+    ] {
+        let input = format!(
+            r#"[{{"id":"other","connections":[{{}}]}},{{"id":"openai","connections":{connections}}}]"#
+        );
+        assert_eq!(account(input.as_bytes()), expected);
+    }
+    assert_eq!(account(b"not json"), SignIn::Unknown);
 }
 
 pub fn installed_status(review: &Review) -> String {
