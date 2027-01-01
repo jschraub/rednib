@@ -1896,13 +1896,21 @@ mod tests {
         }
         assert!(c.readiness.as_ref().unwrap().contains("Cannot verify"));
         press(&mut c, &mut app, KeyCode::Esc);
-        std::fs::write(c.config.as_ref().unwrap(), "").unwrap();
+        std::fs::write(home.path().join("valid.md"), "private criteria").unwrap();
+        std::fs::write(c.config.as_ref().unwrap(), "[review]\ncriteria=['valid.md','private/missing.md']\nskills=['code-review','private/team/SKILL.md','accessibility']").unwrap();
         let _ = c.invoke(&mut app, Command::Readiness);
         while !c.readiness_poll() {
             assert!(start.elapsed() < std::time::Duration::from_secs(4));
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         let text = c.readiness.as_ref().unwrap();
+        assert!(text.contains("Criteria #2") && !text.contains("Criteria #1"));
+        assert!(
+            text.contains("Skill #1 · code-review")
+                && text.contains("Skill #2 unavailable")
+                && text.contains("Skill #3 · accessibility")
+        );
+        assert!(!text.contains(home.path().to_str().unwrap()));
         assert!(
             text.contains("OAuth found") && !text.contains("private"),
             "{text}"
