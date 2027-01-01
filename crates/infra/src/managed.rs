@@ -399,14 +399,19 @@ fn finish_probe(
         std::thread::sleep(Duration::from_millis(10));
     }
     // Signal before reaping on every path, including a clean exit.
-    let cleaned = matches!(
-        kill_process_group(group, Signal::KILL),
-        Ok(()) | Err(rustix::io::Errno::SRCH)
-    );
+    let cleanup = kill_process_group(group, Signal::KILL);
     if !finished {
         let _ = child.kill();
     }
     let success = child.wait().is_ok_and(|s| s.success());
+    let cleaned = matches!(cleanup, Ok(()) | Err(rustix::io::Errno::SRCH));
+    // Darwin excludes zombies when signaling a group. If only the
+    // unreaped leader remains, kill returns EPERM. After wait, use
+    // signal zero to confirm disappearance without targeting a reused PID.
+    #[cfg(target_os = "macos")]
+    let cleaned = cleaned
+        || (cleanup == Err(rustix::io::Errno::PERM)
+            && rustix::process::test_kill_process_group(group) == Err(rustix::io::Errno::SRCH));
     if finished && cleaned && success && !stop.cancelled.load(std::sync::atomic::Ordering::Acquire)
     {
         account(&bytes)
