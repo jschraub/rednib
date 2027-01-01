@@ -2280,7 +2280,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             .to_string();
         let title = if let Some(report) = &controls.readiness {
             text = report.clone();
-            " OpenCode readiness [Esc] Back "
+            " Agent readiness [Esc] Back "
         } else if controls.review_info
             && let Some(i) = app.state.index(&app.changes)
         {

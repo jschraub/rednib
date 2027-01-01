@@ -3,6 +3,7 @@ use rednib_core::{
     managed::{Evidence, SignIn},
 };
 pub mod broker;
+pub mod claude;
 pub mod installed;
 pub mod recovery;
 pub mod results;
@@ -802,10 +803,13 @@ fn review_model_discovery_is_exact_and_never_grants_access() {
 }
 
 fn installed_binary() -> Option<PathBuf> {
+    executable("opencode")
+}
+fn executable(name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
             .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join("opencode"))
+            .map(|dir| dir.join(name))
             .find(|p| p.is_file())
     })
 }
