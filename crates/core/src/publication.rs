@@ -169,6 +169,7 @@ use std::collections::BTreeSet;
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Selection {
+    pub generated_for: Option<Verdict>,
     pub verdict: Option<Verdict>,
     pub blocking: BTreeSet<usize>,
     pub acknowledged: bool,
@@ -176,6 +177,23 @@ pub struct Selection {
     pub excluded: BTreeSet<usize>,
     pub fallback: BTreeSet<usize>,
 }
+impl Selection {
+    pub fn outdated(&self) -> bool {
+        self.generated_for.is_some() && self.generated_for != self.verdict
+    }
+    fn includes(&self, work: &crate::session::Work, n: usize, item: &Item) -> bool {
+        !work.published(n)
+            && item.destination == Destination::Comment
+            && item.replacement != Some(false)
+            && !matches!(
+                item.placement,
+                Some(Placement::Addressed | Placement::Discarded)
+            )
+            && !matches!(item.link, Some(Link::Imported(_)))
+            && !self.excluded.contains(&n)
+    }
+}
+pub mod summary;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Verdict {
     Approve,
@@ -291,6 +309,10 @@ impl Preview {
             ..Default::default()
         };
         let mut selection = s.work.selection.clone();
+        if *intent == Intent::Review && selection.outdated() {
+            plan.problems
+                .push("Verdict changed / edit or regenerate the summary".into());
+        }
         let mut resolution = None;
         match intent {
             Intent::Review | Intent::Correct(_) => (),
@@ -367,18 +389,7 @@ impl Preview {
                 break;
             }
             let n = i + 1;
-            if w.records
-                .iter()
-                .any(|r| matches!(r.outcome, Outcome::Published(_)) && r.action.items.contains(&n))
-                || item.destination != Destination::Comment
-                || item.replacement == Some(false)
-                || matches!(
-                    item.placement,
-                    Some(Placement::Addressed | Placement::Discarded)
-                )
-                || matches!(item.link, Some(Link::Imported(_)))
-                || selection.excluded.contains(&n)
-            {
+            if !selection.includes(w, n, item) {
                 plan.excluded.push(n);
                 continue;
             }

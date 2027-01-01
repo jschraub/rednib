@@ -240,11 +240,16 @@ impl Controls {
             "comment-only" => sel.verdict = Some(Verdict::Comment),
             "changes" => sel.verdict = Some(Verdict::Changes),
             "acknowledge" => sel.acknowledged = true,
-            "summary" => sel.summary = arg.into(),
+            "summary" => {
+                sel.summary = arg.into();
+                sel.generated_for = None;
+            }
             "template" => {
+                use rednib_core::publication::summary;
+                sel.generated_for = None;
                 sel.summary = match arg {
-                    "review" => "## Review\n\n## Verification".into(),
-                    "changes" => "## Requested changes\n\n## Rationale".into(),
+                    "review" => summary::REVIEW.into(),
+                    "changes" => summary::CHANGES.into(),
                     _ => return Err("Use :template review or :template changes".into()),
                 }
             }
@@ -261,13 +266,19 @@ impl Controls {
                 }
             }
         }
+        let outdated = sel.outdated();
         self.local
             .db
             .as_mut()
             .unwrap()
             .save_work(s, w)
             .map_err(|e| e.to_string())?;
-        Ok("Local selection saved".into())
+        Ok(if outdated {
+            "Verdict changed / edit or regenerate the summary"
+        } else {
+            "Local selection saved"
+        }
+        .into())
     }
     fn select_item(&mut self, name: &str, arg: &str) -> Result<String, String> {
         let s = self.local.active.as_mut().ok_or("Start a review")?;

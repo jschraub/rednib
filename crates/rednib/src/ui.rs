@@ -2214,9 +2214,16 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         let [_, bar] = Layout::vertical([Fill(1), Length(1)]).areas(frame.area());
         frame.render_widget(ratatui::widgets::Clear, bar);
         frame.render_widget(hotkeys("[Esc] Back to question"), bar);
-    } else if controls.questions.open || controls.feedback.is_some() {
+    } else if controls.questions.open || controls.feedback.is_some() || controls.summary.is_some() {
         hits.clear();
-        let (title, text, keys, scroll) = if let Some(panel) = &mut controls.feedback {
+        let (title, text, keys, scroll) = if let Some(panel) = &mut controls.summary {
+            (
+                " Draft summary · Demo ",
+                panel.text(),
+                panel.keys(),
+                &mut panel.scroll,
+            )
+        } else if let Some(panel) = &mut controls.feedback {
             (
                 " Reassess earlier feedback ",
                 panel.text(),
