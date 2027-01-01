@@ -82,7 +82,7 @@ def completed(fd, initial, ready):
 
 
 @contextmanager
-def session(command, home, width=120, mono=False, failure=False, port=None, crash=False, exit_test=False):
+def session(command, home, width=120, mono=False, failure=False, port=None, crash=False, exit_test=False, opencode=False):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, width, 0, 0))
     before = termios.tcgetattr(slave)
@@ -93,6 +93,9 @@ def session(command, home, width=120, mono=False, failure=False, port=None, cras
             env["LLVM_PROFILE_FILE"] = os.environ["LLVM_PROFILE_FILE"]
     if port:
         env["REDNIB_TEST_PORT"] = str(port)
+    if opencode:
+        assert port
+        env.update(REDNIB_OPENCODE="1", PATH="/usr/bin" if opencode=="live" else str(home))
     if mono:
         env["NO_COLOR"] = "1"
     try:
