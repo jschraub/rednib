@@ -2389,6 +2389,32 @@ esac"#).replace("\"draft\":true",&format!(r#""draft":true,"diffHeadSha":"{}","di
     );
     assert!(!c.board.fresh);
     assert!(action(&mut c, "import 2").is_err());
+    assert!(action(&mut c, "thread 1").is_err());
+    let threads = &mut c.board.data.as_mut().unwrap().threads;
+    for id in ["one", "two"] {
+        threads.push(rednib_core::discussion::Thread {
+            id: id.into(),
+            path: "lib.rs".into(),
+            line: Some(1),
+            diff_side: "LEFT".into(),
+            ..Default::default()
+        });
+    }
+    let mut cursor = view.clone();
+    for n in [2, 3] {
+        let notice = c
+            .board_action(&mut change.clone(), &mut cursor, &format!("thread {n}"))
+            .unwrap()
+            .unwrap();
+        assert!(notice.starts_with(&format!("Thread {n}")));
+        assert_eq!(cursor.side, rednib_core::source::Side::Before);
+        assert_eq!(change.files[cursor.open].lines[cursor.line].text, "old");
+    }
+    c.board.data.as_mut().unwrap().threads[1].diff_side = "RIGHT".into();
+    assert!(action(&mut c, "thread 2").is_ok());
+    c.board.data.as_mut().unwrap().threads[1].is_outdated = true;
+    assert!(action(&mut c, "thread 2").is_err());
+    assert!(action(&mut c, "thread 0").is_err());
 }
 
 #[cfg(test)]

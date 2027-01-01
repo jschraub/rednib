@@ -66,6 +66,7 @@ impl Task {
             "exclude" => "Leave this draft out of the submission.",
             "include" => "Add an eligible draft back to the submission.",
             "reply" => "Write a local reply to a numbered thread.",
+            "thread" => "Jump to a numbered discussion in the pinned diff.",
             "receipts" => "Inspect confirmed and interrupted GitHub actions.",
             "pending" => "Check for private drafts already staged on the host.",
             "retry" => "Review duplicate risk before allowing another attempt.",
@@ -502,6 +503,7 @@ pub fn register(entries: &mut Vec<Binding>) {
         Value("Pending item number"),
     );
     add(Discussion, "Reply to thread", "reply", thread);
+    add(Discussion, "Go to thread in diff", "thread", thread);
     add(Feedback, "Post item now", "post", item);
     add(Feedback, "Reply now", "reply-now", item);
     add(Feedback, "Reply and resolve", "reply-resolve", item);

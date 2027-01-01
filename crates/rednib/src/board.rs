@@ -67,6 +67,9 @@ impl Controls {
         if let Some(n) = action.strip_prefix("reply ") {
             return Some(self.reply(c, v, n));
         }
+        if let Some(n) = action.strip_prefix("thread ") {
+            return Some(self.jump_thread(c, v, n));
+        }
         if let Some(n) = action.strip_prefix("import ") {
             return Some(self.import_pending(c, v, n));
         }
@@ -394,17 +397,71 @@ impl Controls {
             s.work.items.len()
         ))
     }
+    fn jump_thread(&mut self, c: &Change, v: &mut Review, n: &str) -> Result<String, String> {
+        use rednib_core::{Pane, source::Side};
+        let d = self.board.data.as_ref().ok_or("Open discussions first")?;
+        let t = n
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| d.threads.get(i))
+            .ok_or("Choose a thread number")?;
+        let diff = c.comparison.as_ref().ok_or("Open a pinned diff")?;
+        if t.is_outdated
+            || d.proposal != c.id
+            || d.head != diff.pins.head.id()
+            || d.base != diff.pins.target.id()
+            || c.tree_revision.is_some()
+        {
+            return Err("Thread outside this revision / open the original note link".into());
+        }
+        let side = if t.diff_side == "LEFT" {
+            Side::Before
+        } else {
+            Side::After
+        };
+        let line = t.line.ok_or("No inline position")?;
+        let file = diff
+            .files
+            .iter()
+            .find(|f| {
+                if self.gitlab && side == Side::Before {
+                    f.previous_filename.as_ref().unwrap_or(&f.filename) == &t.path
+                } else {
+                    f.filename == t.path
+                }
+            })
+            .ok_or("File unavailable")?;
+        let index = c
+            .files
+            .iter()
+            .position(|f| f.path == file.filename)
+            .ok_or("Open the hosted diff")?;
+        let row = c.files[index]
+            .lines
+            .iter()
+            .position(|r| r.number(side) == Some(line))
+            .ok_or("Line unavailable")?;
+        v.tree.positions.insert(v.open, v.line);
+        v.open = index;
+        v.highlighted = index;
+        v.tree.query.clear();
+        v.tree.collapsed.clear();
+        v.folds.retain(|f| f.file != index);
+        v.focus = Pane::Code;
+        v.horizontal = 0;
+        v.select(&c.files[index], row, false);
+        v.side = side;
+        self.board.visible = false;
+        Ok(format!("Thread {n} / {} messages", t.messages.len()))
+    }
     fn reply(&mut self, c: &mut Change, v: &mut Review, n: &str) -> Result<String, String> {
         let i = n
             .parse::<usize>()
             .ok()
             .and_then(|n| n.checked_sub(1))
             .ok_or("Choose a thread number")?;
-        let d = self
-            .board
-            .data
-            .as_ref()
-            .ok_or("Open GitHub discussions first")?;
+        let d = self.board.data.as_ref().ok_or("Open discussions first")?;
         let item = d.threads.get(i).ok_or("Unknown thread")?.reply(&d.head)?;
         self.local_action(c, v, "start")?;
         let s = self.local.active.as_mut().unwrap();
