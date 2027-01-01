@@ -295,11 +295,12 @@ impl Binding {
                 Some("No matching agent review")
             }
             Command::MarkReview | Command::ClearReviews
-                if !controls.findings.demo
+                if !controls.findings.enabled()
+                    || controls.gitlab
                     || pane.is_some()
                     || controls.inbox_label == "Repositories" =>
             {
-                Some("Select changes in the demo inbox")
+                Some("Select changes in a supported agent inbox")
             }
             Command::ClearReviews if controls.findings.marks.is_empty() => {
                 Some("Select a change first")
@@ -341,6 +342,9 @@ impl Binding {
                     || app.state.index(&app.changes).is_none() =>
             {
                 Some("Select a change first")
+            }
+            Command::StartAgent if controls.gitlab && pane.is_none() => {
+                Some("Open a GitLab diff first")
             }
             Command::StartAgent if !controls.findings.enabled() => {
                 Some("Managed assistance disabled / Check OpenCode readiness")

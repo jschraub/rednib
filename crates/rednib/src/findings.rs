@@ -1,4 +1,5 @@
 use crate::{Controls, controls::Reader};
+mod inbox;
 #[cfg(all(test, target_os = "linux"))]
 mod installed_tests;
 mod wording;
@@ -45,6 +46,7 @@ fn limit(config: &Resolved) -> usize {
 }
 
 struct Job {
+    inbox: Option<Box<inbox::Target>>,
     workspace: String,
     project: String,
     id: u64,
@@ -60,6 +62,9 @@ impl Job {
 
 #[derive(Default)]
 pub struct Panel {
+    preparing: Option<inbox::Preparation>,
+    exclusions: Vec<String>,
+    background: Vec<inbox::Run>,
     pub wording: wording::Writer,
     recovery: Option<rednib_infra::managed::recovery::Recovery>,
     pub demo: bool,
@@ -668,6 +673,7 @@ impl Controls {
         );
     }
     pub fn save_installed(&mut self) {
+        self.save_background();
         let Some((id, generation)) = self.findings.active_run else {
             return;
         };
@@ -760,6 +766,7 @@ impl Controls {
             return Err("No eligible patches".into());
         }
         Ok(Job {
+            inbox: None,
             workspace: workspace.into(),
             project: c.project.clone(),
             id: c.id,
@@ -830,7 +837,8 @@ impl Controls {
         if self.findings.paused || self.findings.queued.is_empty() {
             return;
         }
-        let workspace = self.storage.as_deref().unwrap_or("default");
+        let storage = self.storage.clone();
+        let workspace = storage.as_deref().unwrap_or("default");
         let config = self.config.as_deref().and_then(|file| {
             rednib_infra::config::resolve(file, self.selected.as_deref(), None).ok()
         });
@@ -842,7 +850,9 @@ impl Controls {
                 .is_some_and(|job| job.workspace == workspace)
             && let Some(job) = self.findings.queued.pop_front()
         {
-            if self.findings.demo
+            if job.inbox.is_some() {
+                self.launch_inbox(job);
+            } else if self.findings.demo
                 && let Some(config) = &config
                 && let Some(c) = app.changes.iter().find(|c| job.matches(workspace, c))
                 && self.batch_approval(c, config).is_ok_and(|fresh| {
@@ -891,6 +901,19 @@ impl Controls {
         self.findings.show();
     }
     pub fn installed_settings(&self, change: &Change) -> Result<Review, String> {
+        let setup = self
+            .local
+            .active
+            .as_ref()
+            .map(|s| s.work.setup.clone())
+            .unwrap_or_default();
+        self.installed_settings_for(change, &setup)
+    }
+    fn installed_settings_for(
+        &self,
+        change: &Change,
+        setup: &rednib_core::criteria::Setup,
+    ) -> Result<Review, String> {
         let cfg = rednib_infra::config::resolve(
             self.config.as_deref().ok_or("Check configuration")?,
             self.selected.as_deref(),
@@ -901,15 +924,9 @@ impl Controls {
         }) {
             return Err("Workspace changed / reopen review".into());
         }
-        let setup = self
-            .local
-            .active
-            .as_ref()
-            .map(|s| s.work.setup.clone())
-            .unwrap_or_default();
-        let review = cfg.criteria(&change.project, &setup)?.review;
+        let review = cfg.criteria(&change.project, setup)?.review;
         let previous = self.resolved.as_ref().unwrap();
-        if previous.criteria(&change.project, &setup)?.review != review
+        if previous.criteria(&change.project, setup)?.review != review
             || previous.writing(&change.project) != cfg.writing(&change.project)
         {
             return Err("Agent settings changed / reload configuration before continuing".into());
@@ -928,6 +945,10 @@ impl Controls {
     }
     pub fn prepare_agent(&mut self, app: &App) {
         if !self.findings.enabled() || self.findings.running() {
+            return;
+        }
+        if self.findings.installed && self.connected_inbox && app.state.review.is_none() {
+            self.submitted = Some("prepare agent inbox".into());
             return;
         }
         if app.state.review.is_none() && !self.findings.marks.is_empty() {
@@ -1050,6 +1071,7 @@ impl Controls {
         }
         self.restore_decisions();
         if self.findings.installed
+            && !self.findings.batch
             && self.findings.launch.is_some()
             && key == Enter
             && self.local.active.is_none()
@@ -1066,6 +1088,7 @@ impl Controls {
             }
         }
         let settings = if self.findings.installed
+            && !self.findings.batch
             && (key == Enter && self.findings.launch.is_some()
                 || matches!(key, Char('w' | 'a' | 'r' | 't')) && !self.findings.wording.editing)
         {
@@ -1114,6 +1137,7 @@ impl Controls {
             p.open = false;
             p.launch = None;
             p.batch = false;
+            p.preparing = None;
             p.proposed.clear();
             if let Some(a) = p.pending.take() {
                 self.local.approval = Some(a)
@@ -1131,7 +1155,7 @@ impl Controls {
             F(3) => p.full = !p.full,
             Enter if p.overview => self.show_findings(app),
             _ if p.overview => (),
-            Char('d') if p.batch => {
+            Char('d') if p.batch && p.demo => {
                 p.depth = match p.depth {
                     None => Some(Depth::Quick),
                     Some(Depth::Quick) => Some(Depth::Standard),
@@ -1142,9 +1166,13 @@ impl Controls {
             }
             Char('p') if p.batch => {
                 p.paused = !p.paused;
-                self.prepare_batch(app);
+                if p.installed {
+                    self.inbox_confirmation()
+                } else {
+                    self.prepare_batch(app);
+                }
             }
-            Enter if p.batch && p.demo && !p.proposed.is_empty() => {
+            Enter if p.batch && p.enabled() && !p.proposed.is_empty() => {
                 for job in &p.proposed {
                     p.skipped
                         .remove(&(job.workspace.clone(), job.project.clone(), job.id));

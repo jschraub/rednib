@@ -178,12 +178,43 @@ fn pull_list(
         .len()
         .clamp(3, 10) as u16
         + 3;
-    let [pointer, number, draft, repo, title, author, age, pin] = Layout::horizontal([
+    let workspace = controls.storage.as_deref().unwrap_or("default");
+    let selecting = !controls.findings.marks.is_empty();
+    let labels: Vec<_> = visible
+        .iter()
+        .map(|row| {
+            controls.findings.waiting_label(workspace, row).or_else(|| {
+                controls
+                    .findings
+                    .overview(workspace, row)
+                    .map(|o| o.indicator())
+            })
+        })
+        .collect();
+    let agent_width = if labels.iter().any(Option::is_some) && w >= 65 {
+        17
+    } else {
+        0
+    };
+    let [
+        pointer,
+        mark,
+        number,
+        draft,
+        repo,
+        title,
+        agent,
+        author,
+        age,
+        pin,
+    ] = Layout::horizontal([
         Length(2),
+        Length(if selecting { 4 } else { 0 }),
         Length(number_width),
         Length(2),
         Length(if show_repo { (w / 5).clamp(13, 26) } else { 0 }),
         Fill(1),
+        Length(agent_width),
         Length(if detailed { author_width } else { 0 }),
         Length(if detailed { 6 } else { 0 }),
         Length(5),
@@ -193,6 +224,7 @@ fn pull_list(
         (number, if controls.gitlab { "MR" } else { "PR" }),
         (repo, "Repository"),
         (title, "Title"),
+        (agent, "Agent"),
         (author, "Author"),
     ] {
         frame.render_widget(
@@ -221,6 +253,16 @@ fn pull_list(
             ..cell(area)
         };
         let secondary = Style::default().dim();
+        if selecting {
+            frame.render_widget(
+                if controls.findings.marked(c) {
+                    "[x]"
+                } else {
+                    "[ ]"
+                },
+                cell(mark),
+            );
+        }
         if active {
             frame
                 .buffer_mut()
@@ -261,6 +303,18 @@ fn pull_list(
             );
         }
         let mut spans = vec![];
+        if let Some(label) = &labels[offset] {
+            if agent_width > 0 {
+                clipped(
+                    frame,
+                    spaced(agent),
+                    Line::styled(label.clone(), secondary),
+                    ascii,
+                );
+            } else {
+                spans.push(Span::styled(format!("{label} · "), secondary));
+            }
+        }
         if data.show_repo && !show_repo {
             spans.push(Span::styled(format!("{project} "), secondary));
         }
@@ -2373,6 +2427,8 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
         if p.batch {
             if p.eligible() == 0 {
                 "[Esc] Back"
+            } else if p.installed {
+                "[Enter] Start reviews  [p] Pause on start  [PgDn] Context  [Esc] Cancel"
             } else {
                 "[Enter] Start reviews  [d] Depth  [p] Pause on start  [Esc] Cancel"
             }

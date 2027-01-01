@@ -73,8 +73,61 @@ def crash(test,home,host):
     print("Process killed during inference; recovered incomplete review without replay")
 
 
+def batch(test, live=False):
+    args = [test, "--ignored", "--exact", "manual_review", "--nocapture"]
+    with tempfile.TemporaryDirectory() as directory, recording_host("agent-batch") as host, service(Path(directory),live):
+        home = Path(directory)
+        model = "gpt-6.3-astra" if live else "fixture"
+        config(home, f'[review]\nmodel="openai/{model}"\n')
+        host.patch = ("@@ -1 +1 @@\n-fn first(xs: &[u8]) -> u8 { xs.first().copied().unwrap_or(0) }\n"
+                      "+fn first(xs: &[u8]) -> u8 { xs[0] }")
+        (home/"mode").write_text("renew")
+        with session(args,home,port=host.server_port,opencode="live" if live else "fake") as (fd,_,data):
+            headers[fd]=bytearray(data)
+            def wait(marker,count=1):
+                deadline=time.monotonic()+(125 if live and marker=="1 finding" else 8)
+                while True:
+                    screen="\n".join(header(headers[fd],target=y) for y in range(1,37))
+                    if screen.count(marker)>=count:
+                        return
+                    if not select.select([fd],[],[],max(0,deadline-time.monotonic()))[0]:
+                        raise AssertionError((marker,screen))
+                    headers[fd].extend(os.read(fd,65536))
+            wait("SecondReview")
+            step(fd,b" ")
+            step(fd,DOWN)
+            step(fd,b" ")
+            wait("[x]",2)
+            step(fd,b"A")
+            wait("2 eligible")
+            step(fd,b"\x1b")
+            assert not (home/"requests").exists()
+            step(fd,b"A")
+            wait("2 eligible")
+            step(fd,b"\r")
+            wait("1 finding",2)
+            step(fd,b"\r")
+            wait("example.rs")
+            step(fd,b"O")
+            wait("Finding 1/" if live else "Possible panic")
+            step(fd,b"\x1b")
+            del headers[fd]
+            os.write(fd,b"q")
+        if not live:
+            prompts=(home/"requests").read_text().splitlines()
+            assert len(prompts)==2 and all(("TestReview" in p)!=("SecondReview" in p) for p in prompts)
+            assert (home/"renewal").exists()
+        assert not host.writes
+        with sqlite3.connect(next(home.rglob("reviews.sqlite"))) as db:
+            reports=[json.loads(row[0])["agent_report"] for row in db.execute("select work from reviews")]
+            assert len(reports)==2 and all(r["complete"] and len(r["findings"])==1 for r in reports)
+        print("Confirmed two inbox reviews, durable findings and zero host writes")
+
+
 def verify(live):
     test = binary()
+    if not live:
+        batch(test)
     with tempfile.TemporaryDirectory() as directory, recording_host("agent") as host, service(Path(directory),live):
         home = Path(directory)
         model = "gpt-6.3-astra" if live else "fixture"
@@ -143,6 +196,9 @@ def verify(live):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([],["--live"]):
+    if sys.argv[1:]==["--live-batch"]:
+        batch(binary(),live=True)
+    elif sys.argv[1:] not in ([],["--live"]):
         sys.exit("Use --live only with authorization for synthetic subscription requests")
-    verify(sys.argv[1:]==["--live"])
+    else:
+        verify(sys.argv[1:]==["--live"])
