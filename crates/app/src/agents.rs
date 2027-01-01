@@ -10,6 +10,8 @@ pub enum Text<'a> {
 }
 
 pub type Persist<'a, F> = Box<dyn FnOnce(&F) -> std::io::Result<()> + 'a>;
+/// Recheck the approved host revision after journaling, before sending any content.
+pub type Verify = Box<dyn FnOnce() -> Result<(), &'static str> + Send>;
 
 pub trait Runtime: Sync {
     type Feed;
@@ -21,6 +23,7 @@ pub trait Runtime: Sync {
         source: &Change,
         settings: Review,
         persist: Persist<'_, Self::Feed>,
+        verify: Verify,
     ) -> std::io::Result<Self::Feed>;
     fn text(&self, settings: Review, request: Text<'_>) -> Self::Reply;
 }
