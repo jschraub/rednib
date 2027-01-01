@@ -415,6 +415,8 @@ fi
                          createdAt="2026-05-12T00:00:00Z", updatedAt="2026-05-14T00:00:00Z",
                          description="Remember each file’s position when returning from another tab.",
                          reviewers={"nodes": []}, assignees={"nodes": []},
+                         conflicts=False, userDiscussionsCount=2,
+                         currentUserTodos={"nodes":[{"action":"mentioned"}]},
                          headPipeline={"status": "SUCCESS"}, userPermissions={"createNote": True}))
     data = dict(currentUser=dict(id="gid://gitlab/User/7", username="sam"),
                 project=dict(id="gid://gitlab/Project/9", fullPath="studio/tools/editor",

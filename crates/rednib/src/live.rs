@@ -121,9 +121,16 @@ impl Source {
                         None => "unknown",
                     };
                     row.description = format!(
-                        "Comment: {} / Approve: {}\n{}",
+                        "Comment: {} / Approve: {}\nConflicts: {} / Discussions: {}{}\n{}",
                         label(access.create_note),
                         label(access.can_approve),
+                        label(p.conflicts),
+                        p.discussions.map_or("unknown".into(), |n| n.to_string()),
+                        if p.attention.as_deref() == Some("mention") {
+                            " / Mentioned"
+                        } else {
+                            ""
+                        },
                         row.description
                     );
                 }
@@ -1713,10 +1720,19 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
     live.after_input(&mut app, &mut c);
     let mut missing = live.pulls[0].clone();
     missing.gitlab = Some(Default::default());
+    let mut mentioned = missing.clone();
+    mentioned.attention = Some("mention".into());
+    mentioned.discussions = Some(0);
+    mentioned.conflicts = Some(false);
+    assert!(
+        live.source.rows(&[mentioned], &live.decisions)[0]
+            .description
+            .contains("Conflicts: no / Discussions: 0 / Mentioned")
+    );
     assert!(
         live.source.rows(&[missing], &live.decisions)[0]
             .description
-            .contains("Approve: unknown")
+            .contains("Approve: unknown\nConflicts: unknown / Discussions: unknown")
     );
     for (uid, expected) in [
         (8, "account or project changed"),

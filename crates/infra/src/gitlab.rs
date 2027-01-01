@@ -40,6 +40,18 @@ struct Pipeline {
     status: String,
 }
 #[derive(Deserialize)]
+struct Nodes<T> {
+    nodes: Vec<T>,
+}
+#[derive(Deserialize)]
+struct Label {
+    title: String,
+}
+#[derive(Deserialize)]
+struct Todo {
+    action: String,
+}
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Merge {
     state: String,
@@ -57,6 +69,10 @@ struct Merge {
     reviewers: People,
     assignees: People,
     head_pipeline: Option<Pipeline>,
+    conflicts: Option<bool>,
+    user_discussions_count: Option<u64>,
+    labels: Option<Nodes<Label>>,
+    current_user_todos: Option<Nodes<Todo>>,
     approved: Option<bool>,
     user_permissions: Option<MergePermissions>,
 }
@@ -301,6 +317,22 @@ fn collect(
                 target: mr.target_branch,
                 direct: includes(mr.reviewers),
                 assigned: includes(mr.assignees),
+                conflicts: mr.conflicts,
+                discussions: mr.user_discussions_count,
+                labels: mr
+                    .labels
+                    .into_iter()
+                    .flat_map(|l| l.nodes)
+                    .map(|l| l.title)
+                    .collect(),
+                attention: mr
+                    .current_user_todos
+                    .is_some_and(|todos| {
+                        todos.nodes.iter().any(|t| {
+                            matches!(t.action.as_str(), "mentioned" | "directly_addressed")
+                        })
+                    })
+                    .then(|| "mention".into()),
                 status: mr
                     .approved
                     .map(|yes| if yes { "Approved" } else { "Not approved" }.into()),
@@ -377,6 +409,41 @@ mod tests {
         assert_eq!(rows[1].gitlab, Some(MergePermissions::default()));
         assert!(rows[1].status.is_none() && rows[1].ci.is_none());
         assert_eq!(rows[1].author, "unknown");
+    }
+    #[test]
+    fn pending_mentions_and_review_requests_use_shared_attention_rules() {
+        use rednib_core::{
+            alerts::{Event, changes},
+            inbox::Rules,
+        };
+        let mut page = fixture(1, false);
+        let mr = &mut page["data"]["project"]["mergeRequests"]["nodes"][0];
+        mr["currentUserTodos"] =
+            json!({"nodes":[{"action":"marked"},{"action":"directly_addressed"}]});
+        mr["labels"] = json!({"nodes":[{"title":"backend"}]});
+        mr["conflicts"] = json!(true);
+        mr["userDiscussionsCount"] = json!(3);
+        mr["assignees"] = json!({"nodes":[{"username":"Sam"}]});
+        let (_, rows) = collect("sam", None, PATH, &AtomicBool::new(false), |_| {
+            parse(page.clone())
+        })
+        .unwrap();
+        let new = &rows[0];
+        assert_eq!((new.discussions, new.conflicts), (Some(3), Some(true)));
+        assert_eq!(new.labels, ["backend"]);
+        let mut old = new.clone();
+        old.direct = false;
+        old.attention = None;
+        assert_eq!(
+            changes(Some(&old), new),
+            [Event::RequestedAgain, Event::Mention]
+        );
+        assert!(changes(Some(new), new).is_empty());
+        let rules: Rules =
+            serde_json::from_value(json!({"modes":{"direct":"both","assigned":"ready"}})).unwrap();
+        assert_eq!(rules.reasons(new, "sam"), ["Direct request"]);
+        old.draft = false;
+        assert_eq!(rules.reasons(&old, "sam").len(), 1);
     }
     #[test]
     fn invalid_or_partial_pages_never_return_a_snapshot() {
