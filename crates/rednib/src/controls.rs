@@ -1486,7 +1486,7 @@ impl Controls {
 
     pub fn key(&mut self, app: &mut App, key: KeyEvent) -> ControlFlow<()> {
         if self.questions.open {
-            self.questions.key(key.code);
+            self.questions.navigate(app, key.code);
             return ControlFlow::Continue(());
         }
         if let Some((current, i)) = self.preference {

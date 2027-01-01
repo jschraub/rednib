@@ -916,6 +916,10 @@ def ask_saved_question(binary, home):
         while "Answered" not in screen():
             receive(fd,FRAME)
         assert "Inconclusive" in screen()
+        step(fd,b"g")
+        assert "Back to question" in header(headers[fd],target=36)
+        step(fd,b"\x1b")
+        assert "Answered" in screen()
         step(fd,b"\x1b")
         assert "Review questions" not in screen()
         del headers[fd]

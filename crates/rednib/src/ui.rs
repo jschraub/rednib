@@ -2209,7 +2209,12 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         };
         frame.render_widget(Paragraph::new(tips).wrap(Wrap { trim: false }), help);
     }
-    if controls.questions.open {
+    if controls.questions.origin.is_some() {
+        hits.clear();
+        let [_, bar] = Layout::vertical([Fill(1), Length(1)]).areas(frame.area());
+        frame.render_widget(ratatui::widgets::Clear, bar);
+        frame.render_widget(hotkeys("[Esc] Back to question"), bar);
+    } else if controls.questions.open {
         hits.clear();
         let area = frame.area().centered(Max(86), Max(21));
         clear_overlay(frame, area);
@@ -2229,7 +2234,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         scroll.row = scroll.row.min(scroll.last);
         frame.render_widget(content.scroll((scroll.row, 0)), body);
         frame.render_widget(
-            hotkeys("[Enter] Ask now  [Space] Select  [Up/Down] Question  [Esc] Back"),
+            hotkeys("[Enter] Ask now  [Space] Select  [g] Source  [Up/Down] Question  [Esc] Back"),
             hints,
         );
     } else if controls.findings.open {

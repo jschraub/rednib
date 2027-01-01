@@ -19,6 +19,8 @@ pub fn available(s: &Session) -> bool {
 
 #[derive(Default)]
 pub struct Panel {
+    pub origin: Option<rednib_core::Review>,
+    invalid: bool,
     pub open: bool,
     identity: Option<(String, i64, String, u64)>,
     rows: Vec<Question>,
@@ -71,6 +73,7 @@ impl Panel {
             }
         }
         self.open = !self.rows.is_empty();
+        self.invalid = false;
         self.cursor = 0;
         self.scroll = Reader::default();
     }
@@ -86,7 +89,54 @@ impl Panel {
         }
         changed
     }
-    pub fn key(&mut self, key: KeyCode) {
+    pub fn navigate(&mut self, app: &mut rednib_app::App, key: KeyCode) {
+        if self.origin.is_some() {
+            if key == KeyCode::Esc {
+                app.state.review = self.origin.take();
+            }
+            return;
+        }
+        if key != KeyCode::Char('g') {
+            self.key(key);
+            return;
+        }
+        let loc = self.rows[self.cursor].item.location();
+        let (Some(index), Some(mut view)) =
+            (app.state.index(&app.changes), app.state.review.clone())
+        else {
+            self.open = false;
+            return;
+        };
+        let change = &app.changes[index];
+        view.side = loc.side;
+        view.focus = rednib_core::Pane::Code;
+        view.horizontal = 0;
+        view.folds.clear();
+        for (index, file) in change.files.iter().enumerate() {
+            view.open = index;
+            view.highlighted = index;
+            let Some(line) = file
+                .lines
+                .iter()
+                .position(|l| l.number(loc.side) == Some(loc.last))
+            else {
+                continue;
+            };
+            view.line = line;
+            view.origin = file
+                .lines
+                .iter()
+                .position(|l| l.number(loc.side) == Some(loc.first));
+            if rednib_core::annotation::Location::capture(change, &view, "").as_ref() == Ok(loc) {
+                self.origin = app.state.review.replace(view);
+                self.invalid = false;
+                return;
+            }
+        }
+        self.invalid = true;
+        self.scroll = Reader::default();
+    }
+    fn key(&mut self, key: KeyCode) {
         use KeyCode::*;
         let n = self.rows.len();
         let current = self.cursor;
@@ -100,6 +150,7 @@ impl Panel {
             PageDown => return self.scroll.move_by(5),
             PageUp => return self.scroll.move_by(-5),
             Up | Down | Char('J' | 'K') => {
+                self.invalid = false;
                 self.cursor = (current
                     + if matches!(key, Down | Char('J')) {
                         1
@@ -144,6 +195,12 @@ impl Panel {
         );
         if q.marked {
             text.push_str("Selected for this batch\n");
+        }
+        if self.invalid {
+            text.insert_str(
+                0,
+                "Cannot verify this reference against the current comparison.\n",
+            );
         }
         for (i, other) in self.rows.iter().enumerate().filter(|(_, row)| row.marked) {
             text.push_str(&format!("  {} · {}\n", i + 1, other.item.location().path));
@@ -248,5 +305,26 @@ fn explicit_questions_keep_their_own_answers_and_reject_edited_inputs() {
     assert!(p.text().contains("Edited question") && p.text().contains("Pending"));
     p.show("another", &s);
     assert!(p.text().contains("Pending"));
+    p.navigate(&mut app, Char('g'));
+    assert!(p.text().contains("Cannot verify"));
+    let original = app.state.review.clone();
+    let mut source = original.clone().unwrap();
+    source.line += 1;
+    s.work.items[0].original = Location::capture(&s.source, &source, "").unwrap();
+    p.show("another", &s);
+    p.key(Down);
+    p.navigate(&mut app, Char('g'));
+    assert_eq!(app.state.review.as_ref().unwrap().line, source.line);
+    term.draw(|f| crate::ui::draw(f, &app, &mut c, &mut crate::mouse::Hits::default()))
+        .unwrap();
+    c.questions.navigate(&mut app, Enter);
+    assert!(c.questions.origin.is_some());
+    assert!(!c.questions.poll(later()));
+    c.questions.navigate(&mut app, Esc);
+    assert_eq!(app.state.review, original);
+    assert!(c.questions.open);
+    app.state.review = None;
+    c.questions.navigate(&mut app, Char('g'));
+    assert!(!c.questions.open);
     assert!(c.submitted.is_none() && !c.findings.running());
 }
