@@ -11,6 +11,9 @@ query RedNibInbox($project: ID!, $after: String, $iids: [String!], $state: Merge
         reviewers(first: 100) { nodes { username } }
         assignees(first: 100) { nodes { username } }
         headPipeline { status }
+        conflicts userDiscussionsCount
+        labels(first: 100) { nodes { title } }
+        currentUserTodos(first: 10, state: pending) { nodes { action } }
         approved
         userPermissions { canApprove createNote }
       }

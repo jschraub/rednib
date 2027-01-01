@@ -8,6 +8,8 @@ pub struct Pull {
     pub gitlab: Option<MergePermissions>,
     pub outcome: Option<String>,
     pub discussions: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflicts: Option<bool>,
     pub findings: Option<u64>,
     pub adjusted: Option<u64>,
     pub attention: Option<String>,

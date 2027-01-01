@@ -47,6 +47,13 @@ projects during group discovery, and reads each project once per page.
 Exclusions also apply to local follows. A failed page keeps the previous
 snapshot. History tracks previously observed changes as they close or merge.
 
+The preview shows GitLab's conflict flag and total user discussions.
+The count includes resolved discussions. Pending mention and direct-address
+to-dos trigger the shared attention rules. GitLab returns up to 10 pending
+to-dos and 100 labels, reviewers and assignees per merge request in this
+query. A re-request is detectable when successive refreshes show the
+reviewer removed and added again.
+
 `rednib open https://gitlab.com/studio/tools/editor/-/merge_requests/41`
 previews one merge request, including a closed or merged one. Append
 `--gitlab LOGIN` to select the account explicitly. Esc returns to the
