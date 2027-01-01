@@ -44,6 +44,19 @@ Preserve partial findings. Flag unreadable structured results and retain readabl
 
 Validate the response schema and each anchor against the pinned comparison even after a successful process exit. Keep malformed fragments available as incomplete feedback, outside the actionable findings list. Separate interrupted output from replacement responses across agent retries. Never concatenate fragments across attempts or add the same finding twice. Distinguish a validated empty result from a response that could not be validated.
 
+## Claude Code availability
+
+Set `agent = "claude"` and `model = "sonnet"` under `[review]` or
+`[workspace.overrides."studio/tools/editor".review]`. The writer inherits
+the review model unless `[writing]` selects a model. Select **Check agent
+readiness** inside a diff. RedNib checks `claude --version` and `claude
+--help` from outside the repository. It sends no review material.
+
+The check recognizes Claude Code 2.x and reports missing CLI options.
+Team sign-in, policy and model access remain unverified. Execution stays
+disabled. To choose OpenCode explicitly, change the agent to `opencode`
+and select its provider/model in the same configuration scope.
+
 ## Subscription authentication
 
 V1 acceptance requires existing subscription sign-in for OpenCode with OpenAI on Linux and Claude Code with Claude Team on macOS. Verify each combination independently with authorization. Preserve mandatory organization controls and subscription billing. Never copy subscription credentials into RedNib-managed storage, impersonate the installed client, change its settings or silently fall back to API billing. The installed agent owns renewal.

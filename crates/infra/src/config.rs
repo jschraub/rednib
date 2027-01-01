@@ -470,10 +470,10 @@ fn validate(w: &Workspace) -> Result<(), String> {
         );
     }
     if w.github.as_deref().is_some_and(|s| !name(s))
-        || w.repositories
-            .iter()
-            .chain(w.overrides.keys())
-            .any(|r| !repository(r))
+        || w.repositories.iter().any(|r| !repository(r))
+        || w.overrides
+            .keys()
+            .any(|r| !repository(r) && (w.gitlab.is_none() || !crate::gitlab::project(r)))
     {
         return Err("Check GitHub login and OWNER/REPO references".into());
     }

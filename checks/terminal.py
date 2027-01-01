@@ -1570,7 +1570,7 @@ echo '[{"id":"openai","connections":[{"type":"credential","method":"oauth","labe
     with session([binary,"--demo"],home) as (fd,_,data):
         headers[fd]=bytearray(data)
         step(fd,b"\r")
-        palette_action(fd,b"check opencode readiness")
+        palette_action(fd,b"check agent readiness")
         while "Manual review available" not in screen():
             receive(fd,FRAME)
         assert "OpenAI OAuth found" in screen() and "private-account" not in screen(),screen()

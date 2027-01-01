@@ -148,7 +148,7 @@ impl Binding {
             Feedback => {
                 "Compare earlier evidence and record a local follow-up without starting an agent."
             }
-            Readiness => "Check OpenCode and required instructions without sending code.",
+            Readiness => "Check the selected agent without sending code.",
             StartAgent => "Inspect the selected context before starting a review.",
             Findings => "Inspect findings as they arrive, including evidence and coverage.",
             AgentQueue(action) => match action {
@@ -347,7 +347,7 @@ impl Binding {
                 Some("Open a GitLab diff first")
             }
             Command::StartAgent if !controls.findings.enabled() => {
-                Some("Managed assistance disabled / Check OpenCode readiness")
+                Some("Managed assistance disabled / Check agent readiness")
             }
             Command::StartAgent if controls.findings.running() => {
                 Some("An agent review is running")
@@ -669,8 +669,8 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         ),
         (
             Readiness,
-            "Check OpenCode readiness",
-            "managed preflight sign-in skills subscription agent",
+            "Check agent readiness",
+            "managed preflight sign-in skills subscription check opencode readiness claude code",
             "",
         ),
         (
@@ -1417,15 +1417,18 @@ impl Controls {
                             workspace.as_deref(),
                             Some(&project),
                         )
-                        .and_then(|cfg| cfg.criteria(&project, &setup))
-                        .map(|criteria| {
-                            if installed {
+                        .and_then(|cfg| cfg.criteria(&project, &setup).map(|criteria|(criteria.review,cfg.writing(&project))))
+                        .map(|(review,writing)| {
+                            match review.agent.as_deref().unwrap_or("opencode") {
+                            "claude"=>rednib_infra::managed::claude::readiness(&review,&writing,&probe),
+                            "opencode" if installed => {
                                 rednib_infra::managed::installed::readiness(
-                                    &criteria.review,
+                                    &review,
                                     &probe,
                                 )
-                            } else {
-                                rednib_infra::managed::installed_status(&criteria.review, &probe)
+                            },
+                            "opencode"=>rednib_infra::managed::installed_status(&review,&probe),
+                            _=>"Unknown agent / choose claude or opencode / manual review available".into()
                             }
                         })
                         .unwrap_or_else(|_| {
@@ -1935,6 +1938,80 @@ esac
             text.contains("OAuth found") && !text.contains("private"),
             "{text}"
         );
+        let cli = std::path::Path::new(&root).join("claude");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+case "$*" in
+  --version) echo '2.1.3 (Claude Code)' ;;
+  --help) echo '--print' ;;
+  *) exit 1 ;;
+esac"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            c.config.as_ref().unwrap(),
+            r#"
+[workspace]
+github="sam"
+gitlab="sam"
+[workspace.review]
+agent="claude"
+model="sonnet"
+[workspace.overrides."studio/tools/editor".writing]
+model="haiku"
+[workspace.overrides."org/bad".writing]
+model="private/invalid"
+[workspace.overrides."org/api".review]
+agent="opencode"
+model="openai/review"
+[workspace.overrides."org/unknown".review]
+agent="unknown"
+"#,
+        )
+        .unwrap();
+        for (project, expected) in [
+            ("studio/tools/editor", "Writer: haiku"),
+            ("org/editor", "Writer: sonnet"),
+            ("org/bad", "Writer: invalid Claude model"),
+            ("org/api", "OAuth found"),
+            ("org/unknown", "Unknown agent"),
+        ] {
+            press(&mut c, &mut app, KeyCode::Esc);
+            let i = app.state.index(&app.changes).unwrap();
+            app.changes[i].project = project.into();
+            c.gitlab = project.starts_with("studio/");
+            let _ = c.invoke(&mut app, Command::Readiness);
+            let start = std::time::Instant::now();
+            while !c.readiness_poll() {
+                assert!(start.elapsed().as_secs() < 4);
+                std::thread::yield_now();
+            }
+            let status = c.readiness.as_ref().unwrap();
+            assert!(status.contains(expected), "{status}");
+            if expected.starts_with("Writer") {
+                assert!(!status.contains("private"));
+                let mut term =
+                    ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+                term.draw(|f| crate::ui::draw(f, &app, &mut c, &mut crate::mouse::Hits::default()))
+                    .unwrap();
+                let rendered = term
+                    .backend()
+                    .buffer()
+                    .content
+                    .iter()
+                    .map(|s| s.symbol())
+                    .collect::<String>();
+                assert!(rendered.contains("Agent readiness") && rendered.contains(expected));
+                let status = c.readiness.as_ref().unwrap();
+                assert!(
+                    status.contains("Claude Code 2.1.3 missing --model")
+                        && status.contains("Review: sonnet")
+                        && !status.contains("OAuth")
+                );
+            }
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         c.checking = Some(Checking {
             result: rx,
