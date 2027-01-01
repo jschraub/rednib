@@ -2422,6 +2422,16 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                         Decision::Accepted => "Handled · Accepted",
                     };
                     let mut labels = vec![state];
+                    if !p.marked_findings.is_empty() {
+                        labels.push(if p.marked_findings.contains(&p.selected) {
+                            "Selected"
+                        } else {
+                            "Unselected"
+                        });
+                        lines[1] =
+                            format!("{} selected for the next decision", p.marked_findings.len())
+                                .into();
+                    }
                     if a.wording_requested {
                         labels.push("Wording requested (demo)");
                     }
@@ -2443,6 +2453,10 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                     if p.more {
                         lines.push(safe(&f.message).bold().into());
                         lines.push(Line::default());
+                        if app.state.review.is_some() {
+                            lines.push(hotkeys("[c] Write a review draft  [p] Private note"));
+                        }
+                        lines.push(hotkeys("[Space] Select for a bulk decision"));
                         for action in [
                             "[s] Accept without requesting wording",
                             "[b] Toggle blocking",

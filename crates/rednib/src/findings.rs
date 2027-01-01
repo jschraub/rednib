@@ -77,6 +77,8 @@ pub struct Panel {
     decisions: std::collections::BTreeMap<(String, String, u64), Decisions>,
     pub advance: bool,
     pub more: bool,
+    pub marked_findings: BTreeSet<usize>,
+    restored: Option<(i64, i64)>,
 }
 impl Panel {
     pub fn queue_action_available(&self, action: QueueAction, workspace: &str, c: &Change) -> bool {
@@ -178,6 +180,7 @@ impl Panel {
         !self.queued.is_empty() || self.active_count() > 0
     }
     fn follow(&mut self, feed: Feed) {
+        self.restored = None;
         self.decisions
             .remove(&(feed.workspace.clone(), feed.project.clone(), feed.id));
         self.runs.retain(|r| {
@@ -186,6 +189,7 @@ impl Panel {
         self.runs.push(feed);
     }
     pub fn show(&mut self) {
+        self.marked_findings.clear();
         self.open = true;
         self.scroll = Reader::default();
     }
@@ -229,13 +233,29 @@ impl Panel {
             })
             .unwrap_or_default()
     }
-    fn assess(&mut self, workspace: &str, c: &Change, key: KeyCode) {
+    fn assess(
+        &mut self,
+        workspace: &str,
+        c: &Change,
+        key: KeyCode,
+        local: &mut crate::local::Local,
+    ) -> Result<(), String> {
         use KeyCode::Char;
         let action = match key {
+            Char(' ') => {
+                if self
+                    .visible(workspace, c)
+                    .is_some_and(|r| self.selected < r.findings.len())
+                    && !self.marked_findings.insert(self.selected)
+                {
+                    self.marked_findings.remove(&self.selected);
+                }
+                return Ok(());
+            }
             Char('m') => {
                 self.more = !self.more;
                 self.scroll = Reader::default();
-                return;
+                return Ok(());
             }
             Char('a') | Char('s') => Action::Accept {
                 request_wording: key == Char('a'),
@@ -247,21 +267,49 @@ impl Panel {
             Char('u') => Action::Undo,
             Char('n') => {
                 self.advance = !self.advance;
-                return;
+                return Ok(());
             }
-            _ => return,
+            _ => return Ok(()),
         };
         let Some(report) = self.visible(workspace, c) else {
-            return;
+            return Ok(());
         };
-        let Some(f) = report.findings.get(self.selected).cloned() else {
-            return;
+        let Some(f) = report.findings.get(self.selected) else {
+            return Ok(());
+        };
+        let targets = if self.marked_findings.is_empty() {
+            vec![f.clone()]
+        } else {
+            self.marked_findings
+                .iter()
+                .map(|&i| report.findings[i].clone())
+                .collect()
         };
         let count = report.findings.len();
-        self.decisions
+        let pins = report.pins.clone();
+        let decisions = self
+            .decisions
             .entry((workspace.into(), c.project.clone(), c.id))
-            .or_default()
-            .record(&f, action);
+            .or_default();
+        if let (Some(s), Some(db)) = (&mut local.active, &mut local.db) {
+            if s.source.id != c.id || s.source.project != c.project {
+                return Err("Reopen the matching local review".into());
+            }
+            *decisions = db
+                .update(s, |work, _, _| {
+                    for f in &targets {
+                        work.assessments
+                            .update(&pins, f, decisions.get(f), action)?;
+                    }
+                    Ok(work.assessments.at(&pins).unwrap().clone())
+                })
+                .map_err(|e| e.to_string())?;
+        } else {
+            for f in targets {
+                decisions.record(&f, action);
+            }
+        }
+        self.marked_findings.clear();
         if self.advance
             && matches!(
                 action,
@@ -271,6 +319,7 @@ impl Panel {
             self.selected = (self.selected + 1) % count;
         }
         self.scroll = Reader::default();
+        Ok(())
     }
     pub fn overview(&self, workspace: &str, c: &Change) -> Option<Overview> {
         let r = self.current(workspace, c)?;
@@ -304,6 +353,42 @@ impl Overview {
     }
 }
 impl Controls {
+    pub fn restore_decisions(&mut self) {
+        let p = &mut self.findings;
+        let Some(s) = self.local.active.as_ref().filter(|_| p.demo) else {
+            p.restored = None;
+            return;
+        };
+        if p.restored == Some((s.id, s.version)) {
+            return;
+        }
+        p.restored = Some((s.id, s.version));
+        let Some(change) = Demo::pinned(&s.source) else {
+            return;
+        };
+        let pins = &change.comparison.as_ref().unwrap().pins;
+        let Some(decisions) = s.work.assessments.at(pins) else {
+            return;
+        };
+        let workspace = self.storage.as_deref().unwrap_or("default");
+        if p.visible(workspace, &change).is_none() {
+            let preview = rednib_core::context::Preview::new(
+                workspace,
+                &change,
+                &Default::default(),
+                &Default::default(),
+            );
+            let approval = preview
+                .approve()
+                .expect("pinned demo includes review criteria");
+            p.follow(Feed::retained(&approval, decisions));
+            p.restored = Some((s.id, s.version));
+        }
+        p.decisions.insert(
+            (workspace.into(), change.project, change.id),
+            decisions.clone(),
+        );
+    }
     pub fn queue_action(&mut self, app: &App, action: QueueAction) {
         if let Some(i) = app.state.index(&app.changes) {
             let workspace = self.storage.as_deref().unwrap_or("default");
@@ -534,6 +619,31 @@ impl Controls {
     }
     pub fn findings_key(&mut self, app: &App, key: KeyCode) {
         use KeyCode::*;
+        // Deliberate assessment in an open diff is review work. Reading a
+        // finding or browsing the inbox must never create a local session.
+        if matches!(key, Char('a' | 'd' | 's' | 'i' | 'b' | 'r' | 'u'))
+            && self.findings.demo
+            && self.findings.launch.is_none()
+            && !self.findings.overview
+            && !self.findings.details
+            && self.local.active.is_none()
+            && let Some(view) = &app.state.review
+            && let Some(i) = app.state.index(&app.changes)
+            && self
+                .findings
+                .visible(
+                    self.storage.as_deref().unwrap_or("default"),
+                    &app.changes[i],
+                )
+                .is_some_and(|r| self.findings.selected < r.findings.len())
+            && let Err(e) =
+                self.local_action(&mut app.changes[i].clone(), &mut view.clone(), "start")
+        {
+            self.findings.open = false;
+            self.notice = e;
+            return;
+        }
+        self.restore_decisions();
         let p = &mut self.findings;
         if key == Esc {
             if std::mem::take(&mut p.more) {
@@ -619,6 +729,24 @@ impl Controls {
                 self.notice.clear();
             }
             _ if p.launch.is_some() => (),
+            Char('c' | 'p')
+                if !p.details
+                    && app.state.review.is_some()
+                    && p.visible(workspace, c)
+                        .is_some_and(|r| p.selected < r.findings.len()) =>
+            {
+                p.open = false;
+                p.more = false;
+                p.from_overview = false;
+                self.submitted = Some(
+                    if key == Char('p') {
+                        "finding-note"
+                    } else {
+                        "finding-comment"
+                    }
+                    .into(),
+                );
+            }
             Tab => {
                 p.more = false;
                 p.details = !p.details;
@@ -631,7 +759,12 @@ impl Controls {
                     p.scroll = Reader::default();
                 }
             }
-            _ if !p.details => p.assess(workspace, c, key),
+            _ if !p.details => {
+                if let Err(e) = p.assess(workspace, c, key, &mut self.local) {
+                    p.open = false;
+                    self.notice = e;
+                }
+            }
             _ => (),
         }
     }
@@ -986,6 +1119,96 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
         );
     }
     check_decisions(&mut controls, &app);
+    let mut open = App::load(&Demo);
+    let _ = open.dispatch(rednib_core::Action::Open);
+    controls.findings.details = false;
+    controls.findings.selected = 0;
+    controls.storage = Some("default".into());
+    controls.findings_key(&open, KeyCode::Char('i'));
+    assert!(controls.local.active.is_none() && !controls.notice.is_empty());
+    controls.storage = None;
+    let mut db = rednib_infra::sessions::Journal::shared(home.path()).unwrap();
+    let session = db
+        .start("demo", first, open.state.review.as_ref().unwrap())
+        .unwrap();
+    let id = session.id;
+    controls.local.active = Some(session);
+    controls.local.db = Some(db);
+    controls.findings.decisions.clear();
+    controls.show_findings(&open);
+    controls.findings.selected = 0;
+    controls.findings_key(&open, KeyCode::Char('m'));
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+    let mut draw = |c: &mut Controls| {
+        terminal
+            .draw(|f| crate::ui::draw(f, &open, c, &mut crate::mouse::Hits::default()))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    assert!(draw(&mut controls).contains("Private note"));
+    for key in [' ', ' ', ' '] {
+        controls.findings_key(&open, KeyCode::Char(key));
+    }
+    assert!(draw(&mut controls).contains("1 selected"));
+    controls.findings_key(&open, KeyCode::Down);
+    assert!(draw(&mut controls).contains("Unselected"));
+    controls.findings_key(&open, KeyCode::Char(' '));
+    controls.findings_key(&open, KeyCode::Char('d'));
+    assert_eq!(
+        controls
+            .findings
+            .overview("default", first)
+            .unwrap()
+            .findings,
+        0
+    );
+    controls.findings_key(&open, KeyCode::Up);
+    for (key, target) in [('c', "finding-comment"), ('p', "finding-note")] {
+        controls.show_findings(&open);
+        controls.findings_key(&open, KeyCode::Char(key));
+        assert_eq!(controls.submitted.take().as_deref(), Some(target));
+        let mut view = open.state.review.clone().unwrap();
+        controls
+            .local_action(&mut first.clone(), &mut view, target)
+            .unwrap();
+        let editor = controls.local.editor.take().unwrap();
+        assert_eq!(editor.item.original.path, first.files[view.open].path);
+        assert!(editor.item.text.is_empty());
+    }
+    controls.findings.selected = 0;
+    controls.restore_decisions();
+    controls.findings_key(&open, KeyCode::Char('i'));
+    controls.findings_key(&open, KeyCode::Char('b'));
+    controls.restore_decisions();
+    let mut other = Controls::default();
+    other.findings.demo = true;
+    let mut peer = rednib_infra::sessions::Journal::shared(home.path()).unwrap();
+    other.local.active = Some(peer.claim(id, false).unwrap());
+    other.local.db = Some(peer);
+    other.restore_decisions();
+    other.restore_decisions();
+    let restored = other.findings.assessment("default", first, 0);
+    assert!(restored.blocking && restored.outstanding());
+    assert!(!other.findings.running());
+    other.findings_key(&open, KeyCode::Char('u'));
+    assert!(!other.findings.assessment("default", first, 0).blocking);
+    controls.findings_key(&open, KeyCode::Char('d'));
+    assert!(
+        controls.notice.contains("another terminal"),
+        "{}",
+        controls.notice
+    );
+    other.local.active.as_mut().unwrap().source.id += 1;
+    other.findings_key(&open, KeyCode::Char('r'));
+    assert!(other.notice.contains("matching local review"));
+    other.local.active.as_mut().unwrap().version += 1;
+    other.restore_decisions();
 }
 
 #[cfg(test)]
@@ -1039,7 +1262,9 @@ fn check_decisions(c: &mut Controls, app: &App) {
     press(c, 'a');
     assert_eq!(c.findings.overview("default", first).unwrap().findings, 0);
     assert!(c.local.active.is_none() && c.submitted.is_none());
-    c.findings.assess("other", first, KeyCode::Char('d'));
+    c.findings
+        .assess("other", first, KeyCode::Char('d'), &mut c.local)
+        .unwrap();
     c.findings.selected = 42;
     press(c, 'd');
     press(c, 'x');
