@@ -62,7 +62,7 @@ Left/Right to change a [profile](docs/findings.md#named-review-profiles) or
 individual setting. Enter toggles a focus area or opens the private brief.
 Ctrl+S applies the brief to the preview. Ctrl+S in setup saves the choices
 to this local review. Esc cancels the current edit. Opening setup starts
-neither a session nor an agent. Managed execution remains disabled.
+neither a session nor an agent. Default builds keep live assistance disabled.
 
 **Review context** previews one investigation. Space includes or excludes a
 row. Enter inspects it. Review target guidance before opting in for this run.
@@ -76,8 +76,10 @@ Esc cancels. No context goes to a provider at this stage.
 --standalone` outside the project directory and checks required Markdown and
 instruction-only skills. RedNib discards the account details. OAuth metadata
 alone cannot establish the billing route, model access, renewal or policy
-enforcement. The production review path still needs integration and live
-verification. V1 will rely on the installed agent's permission controls.
+enforcement. The [Linux verification build](docs/agents.md#opencode-launch-decision)
+checks the active local service and selected model instead. It supports a
+pinned review, questions and proposed wording through OpenCode's text API.
+V1 relies on the installed agent's permission controls.
 The [first post-V1 follow-up](https://github.com/jschraub/rednib/issues/386)
 adds OS sandboxing. Existing Linux sandbox tests remain available.
 

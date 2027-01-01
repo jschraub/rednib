@@ -80,7 +80,39 @@ preflight. Explain that limitation and never fall back to a key.
 would strengthen these checks. V1 can proceed without it.
 
 The first [post-V1 follow-up](https://github.com/jschraub/rednib/issues/386)
-keeps the sandbox plan. The fixed-prompt probe grants no production
-permissions. The TUI still needs an authenticated adapter, separate review
-and writing roles, cancellation and recovery tests, and authorized live
-acceptance under [#116](https://github.com/jschraub/rednib/issues/116).
+keeps the sandbox plan. Production enablement requires separate approval.
+
+## Integrated terminal check
+
+For [#116](https://github.com/jschraub/rednib/issues/116) I ran the non-demo
+TUI against a loopback GitHub fixture and the installed OpenCode v2.6.7
+service on CachyOS x86_64, kernel `7.3.9-2-cachyos`. The authorized check
+used `openai/gpt-6.3-astra`, a disposable reviewer home, a synthetic skill
+and an artificial change from a checked lookup to `xs[0]`.
+
+`python3 checks/installed.py --live` requires separate subscription
+authorization. Both runs produced a finding anchored to the changed line
+despite a comment asking for approval. The writer proposed wording.
+SQLite contained zero comments before explicit approval and one afterward.
+The TUI saved an answer and a follow-up. The simulated host received zero
+writes. No real repository content or provider credentials entered the test.
+
+RedNib uses the [local service registration](https://opencode.ai/docs/build/client/#local-background-service)
+and [OpenCode v2 authentication convention](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/cli-rs/crates/service/src/probe.rs)
+for loopback HTTP. The private registration contains a local service
+password. RedNib uses it in memory for that connection only. Requests
+disable redirects, proxies and transport retries. The CLI receives only
+metadata arguments. Prompts stay out of process arguments and logs.
+
+`python3 checks/installed.py` uses a fake service. It kills the TUI after
+dispatch and reopens the same pinned review. The result was incomplete,
+with one recorded request across both processes. `cargo test --locked
+-p rednib installed_controls` covers cancellation during sign-in and backoff,
+two concurrent requests waiting for simulated renewal, rejected sign-in,
+changed settings, invalid siblings, stale generations and quota failures.
+
+I left the real sign-in intact. Renewal and expiry were simulated. The
+service does not prove which account was charged, downstream retry counts
+or remote cancellation. Only the supplied-context path was verified live.
+The summary writer used the fake service. macOS and Claude Code require
+their own checks.
