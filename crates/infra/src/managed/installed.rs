@@ -304,6 +304,16 @@ pub fn review(
     settings: Review,
     persist: impl FnOnce(&Feed) -> std::io::Result<()>,
 ) -> std::io::Result<Feed> {
+    checked_review(approval, source, settings, persist, || Ok(()))
+}
+
+pub fn checked_review(
+    approval: Approval,
+    source: &rednib_core::Change,
+    settings: Review,
+    persist: impl FnOnce(&Feed) -> std::io::Result<()>,
+    verify: impl FnOnce() -> Result<()> + Send + 'static,
+) -> std::io::Result<Feed> {
     let (feed, tx, cancel) = Feed::channel(&approval);
     let materials = approval
         .material(&feed.workspace, source)
@@ -312,7 +322,7 @@ pub fn review(
     persist(&feed)?;
     std::thread::spawn(move || {
         let mut stream = Stream::new(&approval);
-        let result = Local::resolve().and_then(|local| {
+        let result = verify().and_then(|_| Local::resolve()).and_then(|local| {
             execute(
                 local,
                 settings,

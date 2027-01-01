@@ -42,11 +42,15 @@ class Host(BaseHTTPRequestHandler):
                             files=[dict(filename="example.rs", status="modified",
                                         patch=getattr(self.server, "patch", "@@ -1 +1 @@\n-old\n+new"))]))
         elif path.endswith("/pulls"):
-            if self.server.mode == "refresh":
+            if self.server.mode == "agent-batch":
+                self.reply([pull, dict(pull, id=92, number=10, title="SecondReview", head=dict(sha="d"*40, ref="next"))])
+            elif self.server.mode == "refresh":
                 assert self.server.release.wait(5)
                 self.reply([pull, dict(pull, id=92, number=10, title="FreshResult")])
             else:
                 self.reply([pull])
+        elif path.endswith("/pulls/10") and self.server.mode == "agent-batch":
+            self.reply(dict(pull, id=92, number=10, title="SecondReview", head=dict(sha="d"*40, ref="next")))
         elif path.endswith("/pulls/9"):
             if self.server.mode in ("cached", "retarget", "stale"):
                 self.server.accepted.set()

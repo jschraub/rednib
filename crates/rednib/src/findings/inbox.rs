@@ -1,0 +1,410 @@
+use super::*;
+use rednib_core::inbox::Pull;
+use rednib_infra::{
+    github::{Failure, Github},
+    managed::installed,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+
+type Connect = Arc<dyn Fn() -> Result<Github, Failure> + Send + Sync>;
+fn storage_error(e: std::io::Error) -> String {
+    e.to_string()
+}
+pub(super) struct Target {
+    change: Change,
+    reviewer: String,
+    previous: Option<i64>,
+    verify: Box<dyn FnOnce() -> Result<(), &'static str> + Send>,
+}
+pub(super) struct Preparation {
+    stop: Arc<AtomicBool>,
+    result: mpsc::Receiver<Vec<Result<Target, String>>>,
+}
+impl Drop for Preparation {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+pub(super) struct Run {
+    id: i64,
+    pub(super) generation: i64,
+    project: String,
+    proposal: u64,
+}
+
+fn unchanged(a: &Pull, b: &Pull) -> bool {
+    a.id == b.id
+        && a.repo_id == b.repo_id
+        && a.number == b.number
+        && a.repo == b.repo
+        && a.revision == b.revision
+        && a.target_revision == b.target_revision
+        && a.target == b.target
+        && a.title == b.title
+        && a.body == b.body
+        && b.outcome.is_none()
+}
+
+fn load(
+    connect: Connect,
+    pull: Pull,
+    reviewer: String,
+    stop: Arc<AtomicBool>,
+) -> Result<Target, &'static str> {
+    let mut api = connect().map_err(|e| e.advice())?;
+    api.cancel_when(stop);
+    let fresh = api.check_cached_pull(&pull).map_err(|e| e.advice())?;
+    if !unchanged(&pull, &fresh) {
+        return Err("PR changed or closed / refresh first");
+    }
+    let (diff, _) = api.open_comparison(&fresh).map_err(|e| e.advice())?;
+    let mut change = fresh.row(crate::live::now());
+    change.files = diff.files.iter().map(|p| p.diff()).collect();
+    change.comparison = Some(diff);
+    let verify = Box::new(move || {
+        let latest = connect()
+            .and_then(|api| api.check_cached_pull(&fresh))
+            .map_err(|_| "Cannot verify GitHub PR / no inference requested")?;
+        unchanged(&fresh, &latest)
+            .then_some(())
+            .ok_or("PR changed / no inference requested")
+    });
+    Ok(Target {
+        change,
+        reviewer,
+        verify,
+        previous: None,
+    })
+}
+
+impl Controls {
+    pub(crate) fn prepare_inbox(
+        &mut self,
+        pulls: Vec<Pull>,
+        uid: u64,
+        connect: impl Fn() -> Result<Github, Failure> + Send + Sync + 'static,
+    ) {
+        let connect: Connect = Arc::new(connect);
+        let (tx, result) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let p = &mut self.findings;
+        p.preparing = Some(Preparation {
+            stop: stop.clone(),
+            result,
+        });
+        p.batch = true;
+        p.paused = false;
+        p.proposed.clear();
+        p.exclusions.clear();
+        p.launch = Some(vec![
+            format!("Checking {} GitHub comparisons…", pulls.len()),
+            "No code sent to OpenCode.".into(),
+        ]);
+        p.show();
+        std::thread::spawn(move || {
+            let mut results = vec![];
+            for pull in pulls {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let label = format!("{} #{}", pull.repo, pull.number);
+                results.push(
+                    load(connect.clone(), pull, format!("github:{uid}"), stop.clone())
+                        .map_err(|e| format!("{label} · {e}")),
+                );
+            }
+            let _ = tx.send(results);
+        });
+    }
+
+    fn inbox_job(&self, mut target: Target) -> Result<Job, String> {
+        let change = &target.change;
+        let workspace = self.storage.as_deref().unwrap_or("default");
+        let db = crate::local::journal(workspace).map_err(storage_error)?;
+        if let Some(id) = db
+            .unfinished(&target.reviewer, change)
+            .map_err(storage_error)?
+        {
+            let s = db.load(id).map_err(storage_error)?;
+            if s.source.comparison != change.comparison
+                || s.source.target != change.target
+                || s.work.setup != Default::default()
+                || s.work.paused
+            {
+                return Err("Open this local review to check its revision or setup".into());
+            }
+            target.previous = s.work.agent_report.map(|r| r.generation);
+        }
+        let review = self.installed_settings(change)?;
+        let preview =
+            rednib_core::context::Preview::new(workspace, change, &Default::default(), &review);
+        let approval = preview.approve()?;
+        if approval.patch_paths().next().is_none() {
+            return Err("No eligible patches".into());
+        }
+        Ok(Job {
+            workspace: workspace.into(),
+            project: change.project.clone(),
+            id: change.id,
+            review,
+            approval,
+            account: None,
+            inbox: Some(Box::new(target)),
+        })
+    }
+
+    pub(crate) fn poll_inbox(&mut self) -> bool {
+        let Some(preparing) = &self.findings.preparing else {
+            return false;
+        };
+        let results = match preparing.result.try_recv() {
+            Err(TryRecvError::Empty) => return false,
+            Err(_) => vec![Err("Comparison checks interrupted".into())],
+            Ok(v) => v,
+        };
+        self.findings.preparing = None;
+        for result in results {
+            let job = result.and_then(|target| {
+                let label = format!(
+                    "{} #{}",
+                    target.change.project,
+                    target.change.number.unwrap()
+                );
+                self.inbox_job(target).map_err(|e| format!("{label} · {e}"))
+            });
+            match job {
+                Ok(job) => self.findings.proposed.push(job),
+                Err(e) => self.findings.exclusions.push(e),
+            }
+        }
+        self.inbox_confirmation();
+        true
+    }
+
+    pub(super) fn inbox_confirmation(&mut self) {
+        if self.findings.preparing.is_some() {
+            return;
+        }
+        let p = &mut self.findings;
+        let state = if p.paused {
+            "Start paused"
+        } else {
+            "Start immediately"
+        };
+        let mut lines = vec![
+            format!(
+                "OpenCode · {} eligible · Limit {} · {state}",
+                p.proposed.len(),
+                self.resolved.as_ref().map_or(3, limit)
+            ),
+            "Active subscription · account can change · no tools or OS sandbox".into(),
+            "Title, description, review criteria and listed patches only.".into(),
+            "No private notes, drafts or saved findings. Nothing is published.".into(),
+            String::new(),
+        ];
+        for job in &p.proposed {
+            let target = job.inbox.as_ref().unwrap();
+            let c = &target.change;
+            lines.push(format!(
+                "#{}  {}  {}  ·  {}/{} patches  ·  {}",
+                c.number.unwrap(),
+                job.project,
+                &job.approval.pins().head.id()[..8],
+                job.approval.patch_paths().count(),
+                c.files.len(),
+                job.review.model.as_deref().unwrap()
+            ));
+        }
+        lines.extend(p.exclusions.iter().map(|e| format!("Skipped: {e}")));
+        if p.proposed
+            .iter()
+            .any(|j| j.inbox.as_ref().unwrap().previous.is_some())
+        {
+            lines.push("Starting replaces previous agent results for these reviews.".into());
+        }
+        for job in &p.proposed {
+            let c = &job.inbox.as_ref().unwrap().change;
+            lines.push(String::new());
+            lines.push(format!(
+                "#{}  {} · {} guidance files · {} skills",
+                c.number.unwrap(),
+                c.title,
+                job.review.criteria.iter().flatten().count(),
+                job.review.skills.iter().flatten().count()
+            ));
+            lines.extend(job.approval.patch_paths().map(|s| format!("  {s}")));
+        }
+        p.launch = Some(lines);
+    }
+
+    pub(super) fn launch_inbox(&mut self, mut job: Job) {
+        let target = *job.inbox.take().unwrap();
+        let result = (|| -> Result<_, String> {
+            let mut db = crate::local::journal(&job.workspace).map_err(storage_error)?;
+            let mut session = db
+                .start(&target.reviewer, &target.change, &Default::default())
+                .map_err(storage_error)?;
+            if session.source.comparison != target.change.comparison
+                || session.source.target != target.change.target
+                || self.installed_settings_for(&target.change, &session.work.setup)? != job.review
+            {
+                return Err("Review or settings changed".into());
+            }
+            let feed = installed::checked_review(
+                job.approval,
+                &target.change,
+                job.review,
+                |feed| {
+                    db.update(&mut session, |w, _, generation| {
+                        if w.paused
+                            || w.setup != Default::default()
+                            || w.agent_report.as_ref().map(|r| r.generation) != target.previous
+                        {
+                            return Err("Review changed before launch");
+                        }
+                        w.agent_report = Some(feed.snapshot(generation));
+                        Ok(())
+                    })
+                },
+                target.verify,
+            )
+            .map_err(storage_error)?;
+            Ok((feed, session.id, session.version))
+        })();
+        match result {
+            Ok((feed, id, generation)) => {
+                self.findings.background.push(Run {
+                    id,
+                    generation,
+                    project: job.project,
+                    proposal: job.id,
+                });
+                self.findings.follow(feed);
+            }
+            Err(e) => {
+                self.notice = format!(
+                    "Skipped {} #{}: {e}",
+                    job.project,
+                    target.change.number.unwrap()
+                );
+                self.findings
+                    .skipped
+                    .insert((job.workspace, job.project, job.id));
+            }
+        }
+    }
+
+    pub(super) fn save_background(&mut self) {
+        let p = &mut self.findings;
+        let workspace = self.storage.as_deref().unwrap_or("default");
+        p.background.retain(|run| {
+            let feed = p
+                .runs
+                .iter()
+                .find(|f| {
+                    f.project == run.project && f.id == run.proposal && f.workspace == workspace
+                })
+                .unwrap();
+            if feed.report.status == Status::Running {
+                return true;
+            }
+            let saved = crate::local::journal(workspace).and_then(|mut db| {
+                let mut session = db.claim(run.id, false)?;
+                db.update(&mut session, |work, _, _| {
+                    if work.agent_report.as_ref().is_none_or(|r| {
+                        r.generation != run.generation || r.pins != feed.report.pins
+                    }) {
+                        return Err("Agent review superseded");
+                    }
+                    work.agent_report = Some(feed.snapshot(run.generation));
+                    Ok(())
+                })
+            });
+            if let Err(e) = saved {
+                self.notice = format!("Cannot save {} review: {e}", run.project)
+            }
+            false
+        });
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn check_failures(c: &mut Controls, app: &App) {
+    use rednib_infra::github::ReadSession;
+    let read = ReadSession::default();
+    let port = std::env::var("REDNIB_TEST_PORT").unwrap().parse().unwrap();
+    let connect: Connect = Arc::new(move || read.simulated(port));
+    let pull = connect().unwrap().pull("org/ui", 9).unwrap();
+    let mut moved = pull.clone();
+    moved.target_revision = "f".repeat(40);
+    assert!(matches!(
+        load(
+            connect.clone(),
+            moved,
+            "github:7".into(),
+            Default::default()
+        ),
+        Err("PR changed or closed / refresh first")
+    ));
+    let fresh = || {
+        load(
+            connect.clone(),
+            pull.clone(),
+            "github:7".into(),
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let mut target = fresh();
+    target.change.comparison.as_mut().unwrap().files[0].patch = None;
+    assert!(matches!(c.inbox_job(target),Err(e) if e.contains("No eligible")));
+    let fail = Arc::new(AtomicBool::new(false));
+    let expired = fail.clone();
+    let api = connect.clone();
+    let checked = load(
+        Arc::new(move || {
+            if expired.load(Ordering::Relaxed) {
+                Err(Failure::Denied)
+            } else {
+                api()
+            }
+        }),
+        pull.clone(),
+        "github:7".into(),
+        Default::default(),
+    )
+    .unwrap();
+    fail.store(true, Ordering::Relaxed);
+    assert!((checked.verify)().unwrap_err().contains("no inference"));
+    let (tx, rx) = mpsc::channel();
+    c.findings.preparing = Some(Preparation {
+        result: rx,
+        stop: Default::default(),
+    });
+    c.inbox_confirmation();
+    drop(tx);
+    assert!(c.poll_inbox() && c.findings.exclusions[0].contains("interrupted"));
+    c.findings.launch = None;
+    let (tx, rx) = mpsc::channel();
+    let (done, closed) = mpsc::channel::<()>();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let gate = barrier.clone();
+    c.prepare_inbox(vec![pull.clone(), pull], 7, move || {
+        tx.send(()).unwrap();
+        gate.wait();
+        let _ = &done;
+        Err(Failure::Denied)
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    c.findings_key(app, KeyCode::Esc);
+    barrier.wait();
+    assert_eq!(
+        closed.recv_timeout(std::time::Duration::from_secs(2)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert!(!c.poll_inbox());
+}

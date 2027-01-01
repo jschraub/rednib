@@ -1013,6 +1013,44 @@ impl Live {
     }
 
     pub fn action(&mut self, action: &str, app: &mut App, c: &mut Controls) {
+        if action == "prepare agent inbox" {
+            if !c.findings.installed || app.state.review.is_some() || c.findings.running() {
+                return;
+            }
+            let selected = self
+                .pulls
+                .iter()
+                .filter(|p| {
+                    app.changes.iter().any(|row| {
+                        row.id == p.id
+                            && row.project == p.repo
+                            && if c.findings.marks.is_empty() {
+                                Some(row.id) == app.state.selected
+                            } else {
+                                c.findings.marked(row)
+                            }
+                    })
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            if self.source.gitlab
+                || self.source.uid.is_none()
+                || selected.is_empty()
+                || (!c.findings.marks.is_empty() && selected.len() != c.findings.marks.len())
+            {
+                c.notice = "Refresh the GitHub inbox or clear hidden review selections".into();
+                return;
+            }
+            let source = self.source.clone();
+            c.prepare_inbox(selected, source.uid.unwrap(), move || {
+                let api = crate::authenticate(&source.reads, &source.login, &source.credential)?;
+                if Some(api.account.id) != source.uid {
+                    return Err(Failure::Mismatch);
+                }
+                Ok(api)
+            });
+            return;
+        }
         if action == "monitored" && self.source.repo.is_none() && c.monitored {
             self.open_repository("monitored".into(), app, c);
             return;
@@ -2146,6 +2184,20 @@ esac"#);
     wait(&mut github, &mut app, &mut c);
     assert_eq!(app.changes[0].title, "GitHub only");
     github.pulls[0].target_revision = "b".repeat(40);
+    github.action("prepare agent inbox", &mut app, &mut c);
+    assert!(!c.findings.open);
+    c.findings.installed = true;
+    github.source.uid = Some(9);
+    github.action("prepare agent inbox", &mut app, &mut c);
+    let start = std::time::Instant::now();
+    while !c.poll_findings(&app) {
+        assert!(start.elapsed().as_secs() < 4);
+        std::thread::yield_now();
+    }
+    assert_eq!(c.findings.eligible(), 0);
+    c.findings_key(&app, crossterm::event::KeyCode::Esc);
+    c.findings.installed = false;
+    github.source.uid = Some(7);
     let mut other = github.source.clone();
     other.uid = Some(9);
     let request = ComparisonRequest::start(&other, github.pulls[0].clone());

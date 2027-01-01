@@ -47,11 +47,19 @@ fn installed_controls() {
             .read_line(&mut line)
             .unwrap();
         assert_eq!(line, "ready\n");
+        let mut github=Command::new("python3").current_dir("../../checks")
+            .args(["-c","from publication import recording_host\nwith recording_host('agent-batch') as host:\n print(host.server_port,flush=True)\n import sys; sys.stdin.read()\n assert not host.writes"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut port = String::new();
+        BufReader::new(github.stdout.take().unwrap())
+            .read_line(&mut port)
+            .unwrap();
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.env_clear()
             .env("HOME", dir.path())
             .env("PATH", dir.path())
             .env("REDNIB_FAKE_CHILD", "1")
+            .env("REDNIB_TEST_PORT", port.trim())
             .env("REDNIB_OPENCODE", "1");
         cmd.envs(std::env::vars_os().filter(|(k, _)| k == "LLVM_PROFILE_FILE"));
         let status = cmd
@@ -63,6 +71,8 @@ fn installed_controls() {
             .status()
             .unwrap();
         drop(server.stdin.take());
+        drop(github.stdin.take());
+        assert!(github.wait().unwrap().success());
         assert!(server.wait().unwrap().success());
         assert!(status.success());
         return;
@@ -127,6 +137,131 @@ fn installed_controls() {
     check_questions(&mut c, &mut app, &root);
     check_summary(&mut c, &root);
     check_recovery(&mut c, &app, &root);
+    check_inbox(&root);
+}
+
+fn check_inbox(root: &Path) {
+    let mut c = Controls::default();
+    c.config = Some(root.join("batch.toml"));
+    let config = format!("max_reviews=1\n{CONFIG}");
+    fs::write(c.config.as_ref().unwrap(), &config).unwrap();
+    fs::write(root.join("mode"), "valid").unwrap();
+    c.reload();
+    c.storage = Some("batch".into());
+    c.connected_inbox = true;
+    c.findings.installed = true;
+    let mut app = App::load(&Demo);
+    let mut live = crate::live::Live::start(
+        &mut app,
+        &mut c,
+        ["--github", "sam", "org/ui"].map(String::from).to_vec(),
+    )
+    .unwrap()
+    .unwrap();
+    until(|| {
+        live.poll(&mut app, &mut c);
+        app.changes.len() == 2
+    });
+    c.gitlab = true;
+    assert_eq!(
+        c.binding(&app, crate::controls::Command::StartAgent)
+            .disabled(&app, &c),
+        Some("Open a GitLab diff first")
+    );
+    c.gitlab = false;
+    super::inbox::check_failures(&mut c, &app);
+    let prepare = |c: &mut Controls, app: &mut App, live: &mut crate::live::Live| {
+        c.prepare_agent(app);
+        let action = c.submitted.take().unwrap();
+        live.action(&action, app, c);
+        until(|| c.poll_inbox());
+    };
+    prepare(&mut c, &mut app, &mut live);
+    assert_eq!(c.findings.eligible(), 1);
+    c.findings_key(&app, Esc);
+    c.findings.marks.insert(("hidden".into(), 1));
+    live.action("prepare agent inbox", &mut app, &mut c);
+    assert!(c.notice.contains("hidden"));
+    c.findings.marks.clear();
+    c.findings.toggle(&app.changes[0]);
+    assert!(draw(&mut c, &app).contains("[ ]"));
+    c.findings.marks.clear();
+    for row in &app.changes {
+        c.findings.toggle(row)
+    }
+    assert!(draw(&mut c, &app).contains("[x]"));
+    prepare(&mut c, &mut app, &mut live);
+    assert!(draw(&mut c, &app).contains("2 eligible"));
+    c.findings_key(&app, Char('p'));
+    assert!(draw(&mut c, &app).contains("Start paused"));
+    c.findings_key(&app, Enter);
+    assert_eq!(c.findings.queued.len(), 2);
+    c.queue_action(&app, QueueAction::Resume);
+    assert_eq!(c.findings.active_count(), 1);
+    c.save_installed();
+    assert_eq!(c.findings.background.len(), 1);
+    let mut narrow = ratatui::Terminal::new(ratatui::backend::TestBackend::new(58, 36)).unwrap();
+    narrow
+        .draw(|f| crate::ui::draw(f, &app, &mut c, &mut crate::mouse::Hits::default()))
+        .unwrap();
+    assert!(
+        narrow
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|v| v.symbol())
+            .collect::<String>()
+            .contains("Queued")
+    );
+    assert!(draw(&mut c, &app).contains("Queued"));
+    until(|| {
+        c.poll_findings(&app);
+        !c.findings.running()
+    });
+    assert_eq!(draw(&mut c, &app).matches("1 finding").count(), 2);
+    prepare(&mut c, &mut app, &mut live);
+    assert!(draw(&mut c, &app).contains("replaces previous"));
+    fs::write(c.config.as_ref().unwrap(), "[review]\nmodel='openai/other'").unwrap();
+    c.findings_key(&app, Enter);
+    assert!(c.notice.contains("Skipped"));
+    fs::write(c.config.as_ref().unwrap(), config).unwrap();
+    prepare(&mut c, &mut app, &mut live);
+    c.findings_key(&app, Enter);
+    c.findings.background[0].generation += 1;
+    until(|| {
+        c.poll_findings(&app);
+        !c.findings.running()
+    });
+    assert!(c.notice.contains("superseded"));
+    prepare(&mut c, &mut app, &mut live);
+    let mut db = crate::local::journal("batch").unwrap();
+    let id = db
+        .unfinished(
+            "github:7",
+            &app.changes[app.state.index(&app.changes).unwrap()],
+        )
+        .unwrap()
+        .unwrap();
+    let mut s = db.claim(id, false).unwrap();
+    db.update(&mut s, |w, _, _| {
+        w.agent_report = None;
+        Ok(())
+    })
+    .unwrap();
+    c.findings_key(&app, Enter);
+    assert!(c.notice.contains("changed before launch"));
+    prepare(&mut c, &mut app, &mut live);
+    db.update(&mut s, |w, _, _| {
+        w.setup.review.depth = Some(Depth::Quick);
+        Ok(())
+    })
+    .unwrap();
+    c.findings_key(&app, Enter);
+    assert!(c.notice.contains("settings changed"));
+    prepare(&mut c, &mut app, &mut live);
+    assert!(draw(&mut c, &app).contains("Open this local review"));
+    assert_eq!(c.findings.eligible(), 0);
 }
 
 fn check_blockers(c: &mut Controls, app: &mut App, file: &Path) {
