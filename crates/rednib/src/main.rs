@@ -92,6 +92,8 @@ fn run(
     #[cfg(test)]
     if std::env::var_os("REDNIB_TEST_PORT").is_some() {
         options.args = vec!["--github".into(), "sam".into(), "org/ui".into()]
+    } else if std::env::var_os("REDNIB_EXIT_TEST").is_some() {
+        options.args = vec!["--demo".into()];
     }
     let mut back_to_picker = false;
     'workspace: loop {
@@ -355,6 +357,9 @@ fn run(
             controls.selected_pin = live.as_ref().and_then(|l| l.selected_pin(&app));
             controls.refresh_status = live.as_ref().and_then(live::Live::refresh_status);
             controls.poll_findings(&app);
+            if controls.ready_to_exit() {
+                return controls.shutdown(&app);
+            }
             controls.expire_confirmation();
             draw(&mut term, &app, &mut controls, &mut hits)?;
             while !event::poll(Duration::from_millis(50))? {
@@ -407,6 +412,12 @@ fn run(
             let mut event = event::read()?;
             loop {
                 match event {
+                    Event::Key(key)
+                        if controls.exit.is_some() && key.kind != KeyEventKind::Release =>
+                    {
+                        controls.exit_key(&app, key.code)
+                    }
+                    _ if controls.exit.is_some() => (),
                     Event::Key(key)
                         if controls.local.tabs.is_some() && key.kind != KeyEventKind::Release =>
                     {
@@ -639,6 +650,25 @@ fn run(
     }
 }
 
+#[test]
+fn quit_with_active_review() {
+    if std::env::var_os("REDNIB_EXIT_TEST").is_some() {
+        main().unwrap();
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new("python3")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../checks"))
+        .args([
+            "-c",
+            "import sys, terminal; terminal.exit_test_process(*sys.argv[1:])",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .arg(home.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
 #[test]
 #[ignore = "run inside checks/terminal.py with a disposable PTY"]
 fn failed_draw() {

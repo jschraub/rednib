@@ -64,11 +64,15 @@ def step(master, keys):
 
 
 @contextmanager
-def session(command, home, width=120, mono=False, failure=False, port=None, crash=False):
+def session(command, home, width=120, mono=False, failure=False, port=None, crash=False, exit_test=False):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, width, 0, 0))
     before = termios.tcgetattr(slave)
     env = {"HOME": str(home), "TERM": "xterm-256color", "PATH": str(home)}
+    if exit_test:
+        env["REDNIB_EXIT_TEST"] = "1"
+        if "LLVM_PROFILE_FILE" in os.environ:
+            env["LLVM_PROFILE_FILE"] = os.environ["LLVM_PROFILE_FILE"]
     if port:
         env["REDNIB_TEST_PORT"] = str(port)
     if mono:
@@ -878,7 +882,32 @@ def paused_agent_review(binary, home):
         os.write(fd, b"q")
 
 
+def exit_test_process(binary, home):
+    args = [binary, "--exact", "quit_with_active_review", "--nocapture"]
+    with session(args, home, exit_test=True) as (fd, _, _):
+        for key in (b"A", b"\r", b"q"):
+            step(fd, key)
+        paste(fd, b"ignored")
+        os.write(fd, b"c")
+
+
+def exit_during_review(binary, home):
+    for choice in (b"c", b"w"):
+        with session([binary, "--demo"], home) as (fd, _, data):
+            headers[fd] = bytearray(data)
+            step(fd,b"A")
+            step(fd,b"\r")
+            step(fd,b"q")
+            assert "Cancel agent reviews" in header(headers[fd],target=18)
+            step(fd,b"\x1b")
+            assert "Reviewing" in header(headers[fd],target=3)
+            step(fd,b"q")
+            del headers[fd]
+            os.write(fd,choice)
+
+
 def batch_agent_review(binary, home):
+    exit_during_review(binary, home)
     with session([binary, "--demo"], home) as (fd, _, data):
         headers[fd] = bytearray(data)
         def row(y):
