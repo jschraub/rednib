@@ -374,6 +374,12 @@ impl Controls {
                         return;
                     }
                     Ok(Edited::Saved(index)) => {
+                        use rednib_core::annotation::Destination::*;
+                        let message = match e.item.destination {
+                            Note => "Note saved",
+                            Comment => "Draft saved",
+                            Instruction => "Instruction saved",
+                        };
                         if code == Key::F(4) {
                             self.questions.ask_saved(
                                 self.storage.as_deref().unwrap_or("default"),
@@ -381,12 +387,6 @@ impl Controls {
                                 index,
                             );
                         }
-                        use rednib_core::annotation::Destination::*;
-                        let message = match e.item.destination {
-                            Note => "Note saved",
-                            Comment => "Draft saved",
-                            Instruction => "Instruction saved",
-                        };
                         self.confirm_action(message);
                         String::new()
                     }
@@ -398,6 +398,9 @@ impl Controls {
                 };
                 self.local.editor = None;
                 self.local.failed = false;
+                if code == Key::F(4) && self.questions.open {
+                    self.checkpoint_questions()
+                }
             }
             Key::Enter => e.insert("\n"),
             Key::Char(ch) if !ctrl => e.insert(&ch.to_string()),

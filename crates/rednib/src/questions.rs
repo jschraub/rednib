@@ -39,13 +39,13 @@ impl Identity {
 struct Parked {
     identity: Identity,
     rows: Vec<Question>,
-    pending: Vec<Answer>,
+    pending: Vec<(Option<i64>, Answer)>,
 }
 #[derive(Default)]
 pub struct Panel {
     follow_up: Option<String>,
     references: Vec<rednib_core::annotation::Location>,
-    pending: Vec<Answer>,
+    pending: Vec<(Option<i64>, Answer)>,
     pub origin: Option<rednib_core::Review>,
     invalid: bool,
     pub open: bool,
@@ -64,10 +64,14 @@ struct Question {
     answers: Vec<Answer>,
     selected_answer: Option<usize>,
     request: Option<Answer>,
+    version: Option<i64>,
+    interrupted: Option<(i64, Answer)>,
 }
 impl Question {
     fn group(&self) -> usize {
-        if self.due.is_some() {
+        if self.interrupted.is_some() {
+            3
+        } else if self.due.is_some() {
             1
         } else if self.answers.is_empty() {
             0
@@ -76,12 +80,34 @@ impl Question {
         }
     }
     fn state(&self) -> &'static str {
+        if self.interrupted.is_some() {
+            return "Unfinished";
+        }
         ["Pending", "Investigating", "Answered"][self.group()]
     }
 }
 impl crate::Controls {
     pub fn question_key(&mut self, app: &mut rednib_app::App, key: KeyCode) {
         let p = &mut self.questions;
+        if p.origin.is_none()
+            && p.follow_up.is_none()
+            && p.rows[p.cursor].interrupted.is_some()
+            && !matches!(key, KeyCode::Char('n' | 'c' | 'v'))
+        {
+            let workspace = self.storage.as_deref().unwrap_or("default");
+            match key {
+                KeyCode::Char('r' | 'x') => {
+                    if let Err(e) = p.recover(workspace, &mut self.local, key == KeyCode::Char('r'))
+                    {
+                        self.notice = e;
+                        p.open = false;
+                    }
+                }
+                KeyCode::Char('e' | 'R' | ' ' | 'f' | 'o') | KeyCode::Enter => (),
+                _ => p.navigate(app, key),
+            }
+            return;
+        }
         if p.origin.is_none()
             && p.follow_up.is_none()
             && matches!(key, KeyCode::Char('e' | 'R' | 'n' | 'c' | 'v'))
@@ -143,9 +169,120 @@ impl crate::Controls {
             return;
         }
         p.navigate(app, key);
+        self.checkpoint_questions();
+    }
+    pub fn checkpoint_questions(&mut self) {
+        if let Err(e) = self.questions.checkpoint(
+            self.storage.as_deref().unwrap_or("default"),
+            &mut self.local,
+        ) {
+            self.notice = e;
+            self.questions.open = false;
+        }
     }
 }
 impl Panel {
+    pub fn footer(&self) -> &'static str {
+        if self.rows[self.cursor].interrupted.is_some() {
+            "[r] Restart  [x] Discard request  [g] Source  [Up/Down] Question  [Esc] Back"
+        } else {
+            "[Enter] Ask now  [Space] Select  [g] Source  [Up/Down] Question  [Esc] Back"
+        }
+    }
+    fn checkpoint(
+        &mut self,
+        workspace: &str,
+        local: &mut crate::local::Local,
+    ) -> Result<(), String> {
+        let requests: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|q| q.version.is_none())
+            .filter_map(|q| q.request.clone())
+            .collect();
+        if requests.is_empty() {
+            return Ok(());
+        }
+        let result = self.record(workspace, local, &requests, None);
+        for q in &mut self.rows {
+            if q.request.is_some() && q.version.is_none() {
+                if let Ok(version) = result {
+                    q.version = Some(version)
+                } else {
+                    q.request = None;
+                    q.due = None
+                }
+            }
+        }
+        result.map(|_| ())
+    }
+    fn record(
+        &self,
+        workspace: &str,
+        local: &mut crate::local::Local,
+        requests: &[Answer],
+        previous: Option<&(i64, Answer)>,
+    ) -> Result<i64, String> {
+        let s = local.active.as_mut().ok_or("Reopen review")?;
+        if self.identity.as_ref() != Some(&Identity::new(workspace, s)) {
+            return Err("Question belongs to another review".into());
+        }
+        local
+            .db
+            .as_mut()
+            .ok_or("Storage unavailable")?
+            .update(s, |w, _, version| {
+                if let Some(old) = previous {
+                    let pos = w
+                        .investigations
+                        .iter()
+                        .position(|a| a == old)
+                        .ok_or("Request changed / reopen questions")?;
+                    w.investigations.remove(pos);
+                }
+                for a in requests {
+                    if w.items.get(a.index) != Some(&a.question)
+                        || w.investigations
+                            .iter()
+                            .any(|(_, r)| r.index == a.index && r.question == a.question)
+                        || a.references.iter().any(|loc| {
+                            !w.items.iter().any(|item| {
+                                item.destination == Destination::Instruction
+                                    && item.location() == loc
+                                    && item.can_replace()
+                            })
+                        })
+                    {
+                        return Err("Question or reference changed / reopen questions");
+                    }
+                    w.investigations.push((version, a.clone()));
+                }
+                Ok(version)
+            })
+            .map_err(|e| e.to_string())
+    }
+    fn recover(
+        &mut self,
+        workspace: &str,
+        local: &mut crate::local::Local,
+        restart: bool,
+    ) -> Result<(), String> {
+        let previous = self.rows[self.cursor].interrupted.as_ref().unwrap();
+        let requests = if restart {
+            std::slice::from_ref(&previous.1)
+        } else {
+            &[]
+        };
+        let version = self.record(workspace, local, requests, Some(previous))?;
+        let q = &mut self.rows[self.cursor];
+        let (_, request) = q.interrupted.take().unwrap();
+        if restart {
+            q.version = Some(version);
+            q.request = Some(request);
+            q.due = Some(Instant::now() + Duration::from_millis(500));
+        }
+        Ok(())
+    }
     pub fn ask_saved(&mut self, workspace: &str, s: &Session, index: usize) {
         self.show(workspace, s);
         if let Some(position) = self.rows.iter().position(|q| q.index == index) {
@@ -160,14 +297,33 @@ impl Panel {
         if self.identity.as_ref() != Some(&Identity::new(workspace, s)) {
             return Err("Question belongs to another review".into());
         }
+        let mut superseded = false;
         db.update(s, |work, _, _| {
             // Keep the original question even if another terminal edited it.
             // Only exact matches appear under the current instruction.
-            work.answers.extend(self.pending.iter().cloned());
+            for (version, answer) in &self.pending {
+                if let Some(version) = version {
+                    let Some(index) = work
+                        .investigations
+                        .iter()
+                        .position(|(v, a)| v == version && a.index == answer.index)
+                    else {
+                        superseded = true;
+                        continue;
+                    };
+                    work.investigations.remove(index);
+                }
+                work.answers.push(answer.clone());
+            }
             Ok(())
         })
         .map_err(|e| e.to_string())?;
         self.pending.clear();
+        if superseded {
+            let open = self.open;
+            self.show(workspace, s);
+            self.open &= open;
+        }
         Ok(())
     }
     pub fn show(&mut self, workspace: &str, s: &Session) {
@@ -206,12 +362,22 @@ impl Panel {
                     answers: vec![],
                     selected_answer: None,
                     request: None,
+                    version: None,
+                    interrupted: None,
                 });
             }
         }
         self.open = !self.rows.is_empty();
         for row in &mut self.rows {
             if self.pending.is_empty() {
+                row.interrupted = s
+                    .work
+                    .investigations
+                    .iter()
+                    .find(|(_, a)| {
+                        row.due.is_none() && a.index == row.index && a.question == row.item
+                    })
+                    .cloned();
                 row.answers = s
                     .work
                     .answers
@@ -250,7 +416,7 @@ impl Panel {
                         "Partial · Simulated comparison with {n} additional references. Cross-file behavior remains unverified."
                     ),
                 };
-                self.pending.push(answer.clone());
+                self.pending.push((q.version.take(), answer.clone()));
                 q.answers.push(answer);
                 q.selected_answer = Some(q.answers.len() - 1);
                 q.due = None;
@@ -386,7 +552,10 @@ impl Panel {
                 let marked =
                     !independent && follow_up.is_none() && self.rows.iter().any(|q| q.marked);
                 for (i, q) in self.rows.iter_mut().enumerate() {
-                    if q.due.is_none() && ((marked && q.marked) || (!marked && i == current)) {
+                    if q.interrupted.is_none()
+                        && q.due.is_none()
+                        && ((marked && q.marked) || (!marked && i == current))
+                    {
                         q.request = Some(Answer {
                             independent,
                             index: q.index,
@@ -427,17 +596,42 @@ impl Panel {
             q.item.text,
             loc.source
         );
+        if let Some((_, a)) = &q.interrupted {
+            text.push_str(
+                "Another terminal may still be working. Restart or discard ignores its reply.\n",
+            );
+            if let Some(prompt) = &a.follow_up {
+                text.push_str(&format!("Follow-up: {prompt}\n"))
+            }
+            if a.independent {
+                text.push_str("Independent opinion\n")
+            }
+            for loc in &a.references {
+                text.push_str(&format!(
+                    "Reference: {} {:?} {}–{}\n",
+                    loc.path, loc.side, loc.first, loc.last
+                ))
+            }
+            text.push('\n');
+        }
         if q.marked {
             text.push_str("Selected for this batch\n");
         }
         if self.rows.len() > 1 {
-            let mut counts = [0; 3];
+            let mut counts = [0; 4];
             for row in &self.rows {
                 counts[row.group()] += 1;
             }
             text.push_str(&format!(
-                "Pending {}   In progress {}   Answered {}   [Tab] Group by status\n",
-                counts[0], counts[1], counts[2]
+                "Pending {}   In progress {}   Answered {}{}   [Tab] Group by status\n",
+                counts[0],
+                counts[1],
+                counts[2],
+                if counts[3] == 0 {
+                    String::new()
+                } else {
+                    format!("   Unfinished {}", counts[3])
+                }
             ));
         }
         if self.invalid {
@@ -477,14 +671,113 @@ impl Panel {
         if let Some(input) = &self.follow_up {
             text.insert_str(0, &format!("Follow-up: {input}▏\n\n"));
         }
-        text.push_str("Enter asks selected questions independently, or just this one.\n[l] Toggle reference   [f] Follow up   [o] Second opinion   [Shift+J/K] Reorder");
-        if q.due.is_none() {
+        if q.interrupted.is_none() {
+            text.push_str("Enter asks selected questions independently, or just this one.\n[l] Toggle reference   [f] Follow up   [o] Second opinion   [Shift+J/K] Reorder");
+        }
+        if q.due.is_none() && q.interrupted.is_none() {
             text.push_str(
                 "\n[e] Edit   [Shift+R] Remove from questions and keep as a private note",
             );
         }
         text
     }
+}
+
+#[test]
+fn restart_and_discard_fence_late_answers_across_terminals() {
+    use KeyCode::*;
+    use rednib_app::App;
+    use rednib_core::annotation::Location;
+    use rednib_infra::{Demo, sessions::Journal};
+    let mut app = App::load(&Demo);
+    let _ = app.dispatch(rednib_core::Action::Open);
+    let home = tempfile::tempdir().unwrap();
+    let mut db = Journal::shared(home.path()).unwrap();
+    let source = &app.changes[0];
+    let view = app.state.review.as_ref().unwrap();
+    let mut s = db.start("demo", source, view).unwrap();
+    db.update(&mut s, |w, _, _| {
+        for (i, file) in source.files.iter().enumerate() {
+            let mut view = view.clone();
+            view.open = i;
+            view.line = file.lines.iter().position(|l| l.after.is_some()).unwrap();
+            w.items.push(Item {
+                destination: Destination::Instruction,
+                original: Location::capture(source, &view, "").unwrap(),
+                text: format!("Review {i}"),
+                link: None,
+                placement: None,
+                replacement: None,
+                copied_from: None,
+            });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let open = || {
+        let mut c = crate::Controls::default();
+        let mut db = Journal::shared(home.path()).unwrap();
+        let current = db.claim(s.id, false).unwrap();
+        c.questions.show("default", &current);
+        c.local.active = Some(current);
+        c.local.db = Some(db);
+        c
+    };
+    let later = || Instant::now() + Duration::from_secs(5);
+    let mut original = open();
+    let mut stale = open();
+    for k in [Char('l'), Down, Char('o')] {
+        original.question_key(&mut app, k)
+    }
+    assert!(original.questions.text().contains("Investigating"));
+    stale.question_key(&mut app, Down);
+    stale.question_key(&mut app, Enter);
+    assert!(!stale.questions.open && !stale.questions.poll(later()));
+    let mut peer = open();
+    let mut concurrent = open();
+    for c in [&mut peer, &mut concurrent] {
+        c.question_key(&mut app, Down);
+        c.question_key(&mut app, Tab);
+        assert!(c.questions.footer().contains("Restart"));
+        c.question_key(&mut app, Enter);
+        let text = c.questions.text();
+        assert!(
+            text.contains("Unfinished")
+                && text.contains("Reference:")
+                && text.contains("Independent opinion")
+        );
+        assert!(!c.questions.poll(later()));
+    }
+    peer.question_key(&mut app, Char('r'));
+    assert!(peer.questions.footer().contains("Ask now"));
+    concurrent.question_key(&mut app, Char('x'));
+    assert!(concurrent.notice.contains("Request changed"));
+    assert!(original.questions.poll(later()));
+    original
+        .questions
+        .save("default", &mut original.local)
+        .unwrap();
+    assert!(open().local.active.unwrap().work.answers.is_empty());
+    assert!(peer.questions.poll(later()));
+    peer.questions.save("default", &mut peer.local).unwrap();
+    let mut next = open();
+    for k in [Down, Char('f'), Char('?'), Enter] {
+        next.question_key(&mut app, k)
+    }
+    let mut restored = open();
+    restored.question_key(&mut app, Down);
+    assert!(restored.questions.text().contains("Follow-up: ?"));
+    restored.question_key(&mut app, Char('x'));
+    assert!(next.questions.poll(later()));
+    next.questions.save("default", &mut next.local).unwrap();
+    let current = open().local.active.unwrap();
+    assert_eq!(current.work.answers.len(), 1);
+    assert!(current.work.investigations.is_empty());
+    assert_eq!(current.work.answers[0].references.len(), 1);
+    let mut mismatch = open();
+    mismatch.storage = Some("other".into());
+    mismatch.question_key(&mut app, Enter);
+    assert!(mismatch.notice.contains("another review"));
 }
 
 #[test]

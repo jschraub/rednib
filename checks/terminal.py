@@ -942,6 +942,36 @@ def exit_test_process(binary, home):
         os.write(fd,b"qc")
 
 
+def interrupted_question(binary, home):
+    with session([binary,"--demo"],home,crash=True) as (fd,process,data):
+        headers[fd]=bytearray(data)
+        def screen():
+            return "\n".join(header(headers[fd],target=i) for i in range(7,31))
+        for key in (b"\r",DOWN,b"I"):
+            step(fd,key)
+        paste(fd,b"Is missing input covered?")
+        step(fd,b"\x1bOS")
+        while "Answer 1" not in screen():
+            receive(fd,FRAME)
+        for key in (b"f",b"W",b"h",b"y",b"?",b"\r"):
+            step(fd,key)
+        assert "Investigating" in screen(),screen()
+        process.kill()
+        del headers[fd]
+    with session([binary,"--demo"],home) as (fd,_,data):
+        headers[fd]=bytearray(data)
+        step(fd,b"\r")
+        palette_action(fd,b"review questions")
+        assert "Unfinished" in screen() and "Follow-up: Why?" in screen(),screen()
+        assert "Answer 1" in screen() and "Answer 2" not in screen()
+        step(fd,b"r")
+        while "Answer 2" not in screen():
+            receive(fd,FRAME)
+        assert "Follow-up: Why?" in screen()
+        step(fd,b"\x1b")
+        del headers[fd]
+        os.write(fd,b"q")
+
 def interrupted_queue(binary, home):
     config(home, "[workspace]\nmax_reviews=1\n")
     with session([binary,"--demo"],home,crash=True) as (fd,process,data):
@@ -992,6 +1022,8 @@ def exit_during_review(binary, home):
 
 
 def batch_agent_review(binary, home):
+    with tempfile.TemporaryDirectory() as scratch:
+        interrupted_question(binary,Path(scratch))
     with tempfile.TemporaryDirectory() as scratch:
         interrupted_queue(binary,Path(scratch))
     exit_during_review(binary, home)
