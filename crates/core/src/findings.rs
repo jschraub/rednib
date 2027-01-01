@@ -38,6 +38,26 @@ pub struct Finding {
 }
 
 impl Finding {
+    pub fn relation(&self, other: &Self) -> Option<Relation> {
+        if self.path != other.path
+            || self.side != other.side
+            || self.first != other.first
+            || self.last != other.last
+            || self.category != other.category
+        {
+            return None;
+        }
+        Some(
+            if self.evidence == other.evidence
+                && self.remedy == other.remedy
+                && self.message == other.message
+            {
+                Relation::LikelyDuplicate
+            } else {
+                Relation::Compare
+            },
+        )
+    }
     pub fn validate(&self, approval: &Approval) -> Result<(), &'static str> {
         if [&self.message, &self.category, &self.evidence, &self.remedy]
             .into_iter()
@@ -65,6 +85,12 @@ impl Finding {
         }
         Err("Range outside approved source")
     }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Relation {
+    LikelyDuplicate,
+    Compare,
+    Linked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

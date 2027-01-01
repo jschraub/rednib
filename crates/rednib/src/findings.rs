@@ -78,9 +78,56 @@ pub struct Panel {
     pub advance: bool,
     pub more: bool,
     pub marked_findings: BTreeSet<usize>,
+    links: std::collections::BTreeMap<(String, String, u64), Links>,
     restored: Option<(i64, i64)>,
 }
+#[derive(Default)]
+struct Links {
+    groups: Vec<BTreeSet<usize>>,
+    split: BTreeSet<usize>,
+}
+impl Links {
+    fn separate(&mut self, index: usize) {
+        self.split.insert(index);
+        for group in &mut self.groups {
+            group.remove(&index);
+        }
+        self.groups.retain(|g| g.len() > 1);
+    }
+}
 impl Panel {
+    pub fn related(
+        &self,
+        workspace: &str,
+        c: &Change,
+    ) -> Vec<(usize, rednib_core::findings::Relation)> {
+        use rednib_core::findings::Relation;
+        let Some(report) = self.visible(workspace, c) else {
+            return vec![];
+        };
+        let Some(f) = report.findings.get(self.selected) else {
+            return vec![];
+        };
+        let links = self.links.get(&(workspace.into(), c.project.clone(), c.id));
+        let group = links.and_then(|l| l.groups.iter().find(|g| g.contains(&self.selected)));
+        report
+            .findings
+            .iter()
+            .enumerate()
+            .filter_map(|(i, other)| {
+                if i == self.selected {
+                    return None;
+                }
+                if group.is_some_and(|g| g.contains(&i)) {
+                    return Some((i, Relation::Linked));
+                }
+                if links.is_some_and(|l| l.split.contains(&self.selected) || l.split.contains(&i)) {
+                    return None;
+                }
+                Some((i, f.relation(other)?))
+            })
+            .collect()
+    }
     pub fn queue_action_available(&self, action: QueueAction, workspace: &str, c: &Change) -> bool {
         use QueueAction::*;
         let waiting = self.queued(workspace, c);
@@ -180,6 +227,8 @@ impl Panel {
         !self.queued.is_empty() || self.active_count() > 0
     }
     fn follow(&mut self, feed: Feed) {
+        self.links
+            .remove(&(feed.workspace.clone(), feed.project.clone(), feed.id));
         self.restored = None;
         self.decisions
             .remove(&(feed.workspace.clone(), feed.project.clone(), feed.id));
@@ -242,6 +291,38 @@ impl Panel {
     ) -> Result<(), String> {
         use KeyCode::Char;
         let action = match key {
+            Char('l' | 'x' | 'g')
+                if self
+                    .visible(workspace, c)
+                    .is_some_and(|r| self.selected < r.findings.len()) =>
+            {
+                if key == Char('g') {
+                    self.marked_findings = self
+                        .related(workspace, c)
+                        .into_iter()
+                        .filter(|(_, relation)| {
+                            *relation != rednib_core::findings::Relation::Compare
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
+                    self.marked_findings.insert(self.selected);
+                } else {
+                    let links = self
+                        .links
+                        .entry((workspace.into(), c.project.clone(), c.id))
+                        .or_default();
+                    if key == Char('x') {
+                        links.separate(self.selected);
+                        self.marked_findings.clear();
+                    } else if self.marked_findings.len() > 1 {
+                        for &i in &self.marked_findings {
+                            links.separate(i);
+                        }
+                        links.groups.push(std::mem::take(&mut self.marked_findings));
+                    }
+                }
+                return Ok(());
+            }
             Char(' ') => {
                 if self
                     .visible(workspace, c)
@@ -1152,6 +1233,39 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
             .collect::<String>()
     };
     assert!(draw(&mut controls).contains("Private note"));
+    let run = controls
+        .findings
+        .runs
+        .iter()
+        .position(|r| r.id == first.id && r.project == first.project)
+        .unwrap();
+    let mut copy = controls.findings.runs[run].report.findings[0].clone();
+    copy.limitations.push("Second observation".into());
+    controls.findings.runs[run]
+        .report
+        .findings
+        .push(copy.clone());
+    copy.evidence = "Contrary evidence".into();
+    controls.findings.runs[run].report.findings.push(copy);
+    let press = |c: &mut Controls, key| c.findings_key(&open, KeyCode::Char(key));
+    press(&mut controls, 'm');
+    press(&mut controls, 'l');
+    assert!(controls.findings.marked_findings.is_empty());
+    let screen = draw(&mut controls);
+    assert!(screen.contains("Likely duplicate") && screen.contains("Contrary evidence"));
+    press(&mut controls, 'g');
+    assert_eq!(controls.findings.marked_findings, BTreeSet::from([0, 2]));
+    press(&mut controls, 'l');
+    assert!(draw(&mut controls).contains("Linked"));
+    press(&mut controls, 'x');
+    assert!(controls.findings.related("default", first).is_empty());
+    assert!(controls.findings.related("missing", first).is_empty());
+    controls.findings.selected = 99;
+    assert!(controls.findings.related("default", first).is_empty());
+    controls.findings.selected = 0;
+    assert_eq!(controls.findings.runs[run].report.findings.len(), 4);
+    controls.findings.runs[run].report.findings.truncate(2);
+    press(&mut controls, 'm');
     for key in [' ', ' ', ' '] {
         controls.findings_key(&open, KeyCode::Char(key));
     }
