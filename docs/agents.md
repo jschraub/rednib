@@ -46,6 +46,12 @@ Validate the response schema and each anchor against the pinned comparison even 
 
 ## Claude Code availability
 
+Linux tests simulate Team access before approval and again at dispatch. They
+require verified subscription billing, Claude-managed renewal and effective
+mandatory policy for the same account. A change of account or policy invalidates
+the check. Bare mode and custom endpoints are excluded. Only synthetic tests
+supply this evidence. The local CLI discovery check cannot establish any of it.
+
 Set `agent = "claude"` and `model = "sonnet"` under `[review]` or
 `[workspace.overrides."studio/tools/editor".review]`. The writer inherits
 the review model unless `[writing]` selects a model. Select **Check agent
