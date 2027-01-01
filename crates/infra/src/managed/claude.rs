@@ -82,7 +82,6 @@ pub fn readiness(review: &Review, writing: &crate::config::Writing, stop: &Probe
 
 #[test]
 fn only_supported_metadata_can_pass_discovery() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let binary = dir.path().join("claude");
     let stop = Probe::default();
@@ -92,21 +91,16 @@ fn only_supported_metadata_can_pass_discovery() {
             .unwrap_err()
             .contains("unavailable")
     );
+    // A concurrent fork can retain a writable descriptor until exec, causing
+    // ETXTBSY on Linux. Only the response files change between probes.
+    std::os::unix::fs::symlink(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude.sh"),
+        &binary,
+    )
+    .unwrap();
     let run = |version: &str, help: &str| {
-        std::fs::write(
-            &binary,
-            format!(
-                r#"#!/bin/sh
-test "$#" = 1 && test "$PWD" = / && test -z "$ANTHROPIC_API_KEY" || exit 1
-case "$1" in
---version) echo '{version}' ;;
---help) echo '{help}' ;;
-*) exit 1 ;;
-esac"#
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(dir.path().join("version"), version).unwrap();
+        std::fs::write(dir.path().join("help"), help).unwrap();
         inspect(Some(&binary), &stop)
     };
     for bad in [
