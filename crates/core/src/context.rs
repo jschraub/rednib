@@ -199,6 +199,38 @@ impl Approval {
     }
 }
 impl Preview {
+    /// Start from a fresh preview. Keep only a permitted patch and the
+    /// effective criteria. Prior feedback is untrusted, even for informed runs.
+    pub fn follow_up(&mut self, row: &crate::reconcile::Feedback) -> Result<(), &'static str> {
+        use crate::reconcile::Choice;
+        let informed = match row.choice {
+            Some(Choice::Independent) => false,
+            Some(Choice::Informed) => true,
+            _ => return Err("Choose independent or informed first"),
+        };
+        if !self
+            .choices
+            .iter()
+            .any(|c| c.patch.as_deref() == Some(&row.path))
+        {
+            return Err("Current patch unavailable / inspect the comparison");
+        }
+        if informed && (row.text.len() > 65536 || row.text.contains('\0') || !row.permitted()) {
+            return Err("Earlier feedback unavailable for this scope");
+        }
+        self.choices.retain(|c| {
+            c.patch.as_deref() == Some(&row.path) || c.material.label == "Review criteria"
+        });
+        if informed {
+            self.add(
+                Kind::Contributor,
+                &format!("Earlier {} / {}", row.kind, row.path),
+                &row.text,
+                true,
+            );
+        }
+        Ok(())
+    }
     pub fn new(workspace: &str, c: &Change, work: &Work, r: &Review) -> Self {
         use Kind::*;
         let mut p = Self {

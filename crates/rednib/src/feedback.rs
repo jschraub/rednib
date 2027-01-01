@@ -29,7 +29,7 @@ impl Panel {
                 Some(Choice::Addressed) => "Marked addressed by reviewer",
             };
             format!(
-                "{} of {} · {} · {:?}\n{} · {}\n\n{}\n\n{state}\nLocal decision only. No agent starts or host thread changes.\n\n",
+                "{} of {} · {} · {:?}\n{} · {}\n\n{}\n\n{state}\n[Enter] Preview follow-up context · No agent starts or host thread changes.\n\n",
                 self.cursor + 1,
                 self.rows.len(),
                 row.kind,
@@ -51,6 +51,22 @@ impl Panel {
     }
 }
 impl Controls {
+    pub fn preview_follow_up(&mut self, app: &rednib_app::App) {
+        let panel = self.feedback.take().unwrap();
+        let Some(row) = panel.rows.get(panel.cursor) else {
+            return;
+        };
+        self.open_context(app);
+        if let Some(context) = &mut self.context {
+            if let Err(reason) = context.preview.follow_up(row) {
+                self.context = None;
+                self.inspect = false;
+                self.notice = reason.into();
+            } else {
+                context.status = "Follow-up · inspect the selected patch before approval".into();
+            }
+        }
+    }
     pub fn feedback_key(&mut self, key: KeyCode) {
         use KeyCode::*;
         let p = self.feedback.as_mut().unwrap();
@@ -113,6 +129,9 @@ fn followups_do_not_start_inference_or_touch_publication() {
     let view = app.state.review.as_ref().unwrap();
     let mut s = db.start("demo", source, view).unwrap();
     assert!(Panel::new(&s).text().contains("No earlier feedback"));
+    c.feedback = Some(Panel::new(&s));
+    c.preview_follow_up(&app);
+    assert!(c.context.is_none());
     let mut reviewed = s.clone();
     reviewed.source.files.clear();
     assert!(!Panel::new(&reviewed).text().contains("Files still"));
@@ -134,7 +153,49 @@ fn followups_do_not_start_inference_or_touch_publication() {
     let mut other = peer.claim(s.id, false).unwrap();
     c.local.active = Some(s);
     c.local.db = Some(db);
+    c.feedback = Some(Panel::new(c.local.active.as_ref().unwrap()));
+    c.preview_follow_up(&app);
+    assert!(c.notice.contains("Check configuration"));
+    c.findings.demo = true;
+    c.config = Some(home.path().join("config.toml"));
+    c.reload();
+    let pinned = Demo::pinned(source).unwrap();
+    for key in [None, Some('i'), Some('f')] {
+        let _ = c.invoke(&mut app, Command::Feedback);
+        if let Some(k) = key {
+            c.feedback_key(Char(k));
+        }
+        let _ = c.key(&mut app, Enter.into());
+        assert!(!c.findings.running() && c.local.approval.is_none());
+        if key.is_none() {
+            assert!(c.context.is_none() && c.notice.contains("Choose independent"));
+        } else {
+            let context = c.context.take().unwrap();
+            let approval = context.preview.approve().unwrap();
+            assert_eq!(approval.patch_paths().count(), 1);
+            assert!(approval.files().is_empty() && !approval.allows_history());
+            let material = approval.material("default", &pinned).unwrap();
+            assert_eq!(
+                material.iter().any(|m| m.text == item.text),
+                key == Some('f')
+            );
+            assert_eq!(material.len(), if key == Some('f') { 3 } else { 2 });
+            c.inspect = false;
+        }
+    }
+    let mut row = c.local.active.as_ref().unwrap().feedback().remove(0);
+    let mut preview = rednib_core::context::Preview::new(
+        "default",
+        &pinned,
+        &Default::default(),
+        &Default::default(),
+    );
+    row.text = "x".repeat(65537);
+    assert!(preview.follow_up(&row).is_err());
+    row.path = ".env".into();
+    assert!(preview.follow_up(&row).is_err());
     let _ = c.invoke(&mut app, Command::Feedback);
+    c.feedback_key(Char('u'));
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
     term.draw(|frame| crate::ui::draw(frame, &app, &mut c, &mut crate::mouse::Hits::default()))
         .unwrap();

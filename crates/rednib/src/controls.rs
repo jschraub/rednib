@@ -1571,6 +1571,10 @@ impl Controls {
             || (self.exit == Some(Exit::Waiting) && !self.findings.running())
     }
     pub fn key(&mut self, app: &mut App, key: KeyEvent) -> ControlFlow<()> {
+        if key.code == KeyCode::Enter && self.feedback.is_some() {
+            self.preview_follow_up(app);
+            return ControlFlow::Continue(());
+        }
         if self.feedback.is_some() {
             self.feedback_key(key.code);
             return ControlFlow::Continue(());
