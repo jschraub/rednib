@@ -198,7 +198,7 @@ impl Binding {
             Theme => "Cycle through terminal color themes.",
             Reset => "Restore default pane sizes and visibility.",
             Explore("submit") => "Preview feedback and choose a verdict before publishing.",
-            Explore("threads") => "Read comments, replies and review summaries from GitHub.",
+            Explore("threads") => "Read comments, replies and review summaries from the host.",
             Explore("comment") => "Draft public feedback locally on the selected lines.",
             Explore("note") => "Keep a private note on the selected lines.",
             Explore("instruction") => "Save a question for a future assisted review.",
@@ -584,7 +584,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         ),
         (
             Explore("threads"),
-            "GitHub discussions",
+            "Review discussions",
             "threads replies",
             "",
         ),

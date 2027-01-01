@@ -84,11 +84,11 @@ def batch(test, live=False):
         (home/"mode").write_text("renew")
         with session(args,home,port=host.server_port,opencode="live" if live else "fake") as (fd,_,data):
             headers[fd]=bytearray(data)
-            def wait(marker,count=1):
+            def wait(marker,count=1,absent=None):
                 deadline=time.monotonic()+(125 if live and marker=="1 finding" else 8)
                 while True:
                     screen="\n".join(header(headers[fd],target=y) for y in range(1,37))
-                    if screen.count(marker)>=count:
+                    if screen.count(marker)>=count and (absent is None or absent not in screen):
                         return
                     if not select.select([fd],[],[],max(0,deadline-time.monotonic()))[0]:
                         raise AssertionError((marker,screen))
@@ -101,6 +101,7 @@ def batch(test, live=False):
             step(fd,b"A")
             wait("2 eligible")
             step(fd,b"\x1b")
+            wait("[x]",2,absent="2 eligible")
             assert not (home/"requests").exists()
             step(fd,b"A")
             wait("2 eligible")
@@ -109,8 +110,13 @@ def batch(test, live=False):
             step(fd,b"\r")
             wait("example.rs")
             step(fd,b"O")
-            wait("Finding 1/" if live else "Possible panic")
+            # The finding text can already appear in an inline annotation.
+            # Synchronize on the dialog itself before sending Esc and Quit.
+            wait("Finding 1/")
+            if not live:
+                wait("Possible panic")
             step(fd,b"\x1b")
+            wait("example.rs",absent="Finding 1/")
             del headers[fd]
             os.write(fd,b"q")
         if not live:

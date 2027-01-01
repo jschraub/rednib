@@ -398,10 +398,15 @@ def gitlab_fixture(home):
     config(home, "[workspace]\ngitlab='sam'\ngitlab_project='studio/tools/editor'\n")
     cli = home / "glab"
     cli.write_text("""#!/bin/sh
+case "$*" in
+"api --hostname gitlab.com --paginate projects/9/merge_requests/42/discussions?per_page=100") exec /bin/cat "$HOME/threads.json";;
+"api --hostname gitlab.com --paginate projects/9/merge_requests/42/draft_notes?per_page=100") echo '[]'; exit 0;;
+esac
 [ "$*" = "api --hostname gitlab.com graphql --input -" ] || exit 1
 body=$(/bin/cat)
 case "$body" in
 *RedNibDiff*) /bin/cat "$HOME/diff.json";;
+*'"iids":["42"]'*) /bin/cat "$HOME/current.json";;
 *'"iids":["41"]'*)
     /bin/cat "$HOME/link.json"
     ;;
@@ -429,6 +434,15 @@ esac
                 project=dict(id="gid://gitlab/Project/9", fullPath="studio/tools/editor",
                              mergeRequests=dict(pageInfo={"hasNextPage": False}, nodes=rows)))
     (home / "page.json").write_text(json.dumps({"data": data}))
+    data["project"]["mergeRequests"]["nodes"] = [rows[0]]
+    (home / "current.json").write_text(json.dumps({"data": data}))
+    note = dict(id=1, author=dict(id=8, username="lee"), body="What happens if the file shrinks?",
+                created_at="2026-05-14T00:00:00Z", updated_at="2026-05-14T00:00:00Z",
+                system=False, resolvable=True, resolved=False, noteable_id=100, noteable_type="MergeRequest",
+                position=dict(base_sha=refs["baseSha"], start_sha=refs["startSha"], head_sha=refs["headSha"],
+                              old_path="src/editor.rs", new_path="src/editor.rs", new_line=14))
+    reply = dict(note, id=2, author=dict(id=7, username="sam"), body="I’ll check the last line.", position=None)
+    (home / "threads.json").write_text(json.dumps([dict(id="abc", individual_note=False, notes=[note, reply])]))
     data["project"]["mergeRequests"]["nodes"] = [dict(rows[1], state="merged")]
     (home / "link.json").write_text(json.dumps({"data": data}))
     patch = dict(newPath="src/editor.rs", oldPath="src/editor.rs", renamedFile="false",

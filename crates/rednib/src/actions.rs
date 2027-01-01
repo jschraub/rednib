@@ -66,8 +66,9 @@ impl Task {
             "exclude" => "Leave this draft out of the submission.",
             "include" => "Add an eligible draft back to the submission.",
             "reply" => "Write a local reply to a numbered thread.",
+            "thread" => "Jump to a numbered discussion in the pinned diff.",
             "receipts" => "Inspect confirmed and interrupted GitHub actions.",
-            "pending" => "Check for drafts already staged on GitHub.",
+            "pending" => "Check for private drafts already staged on the host.",
             "retry" => "Review duplicate risk before allowing another attempt.",
             "edit" => "Open a saved annotation in the editor.",
             "post" | "reply-now" | "reply-resolve" | "resolve" | "reopen" | "revise" | "delete"
@@ -110,7 +111,7 @@ impl Task {
             }
             Scope::Inbox => None,
             _ if app.state.review.is_none() || app.showing_details() => Some("Open a diff first"),
-            Scope::Discussion if c.board.data.is_none() => Some("Open GitHub discussions"),
+            Scope::Discussion if c.board.data.is_none() => Some("Open review discussions"),
             Scope::Submission
                 if c.findings.demo
                     && c.local.active.is_some()
@@ -492,7 +493,7 @@ pub fn register(entries: &mut Vec<Binding>) {
     add(Feedback, "Mark item addressed", "addressed", item);
     add(Feedback, "Convert to general comment", "general", item);
     add(Feedback, "Unresolved discussions", "unresolved", Run);
-    add(Feedback, "Pending GitHub review", "pending", Run);
+    add(Feedback, "Pending review drafts", "pending", Run);
     add(Feedback, "Publication receipts", "receipts", Run);
     add(Feedback, "Enable retry after verification", "retry", Retry);
     add(
@@ -502,6 +503,7 @@ pub fn register(entries: &mut Vec<Binding>) {
         Value("Pending item number"),
     );
     add(Discussion, "Reply to thread", "reply", thread);
+    add(Discussion, "Go to thread in diff", "thread", thread);
     add(Feedback, "Post item now", "post", item);
     add(Feedback, "Reply now", "reply-now", item);
     add(Feedback, "Reply and resolve", "reply-resolve", item);
