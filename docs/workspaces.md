@@ -43,10 +43,13 @@ skills = ["code-review"]
 criteria = ["~/standards/coding-preferences.md"]
 
 [writing]
+on_accept = true
 style = "./standards/comments.md"
 ```
 
 Use an explicit top-level `include = ["work.toml"]` to split shared settings. Included files use the same TOML structure. A machine-local file can supply the connection and workspace selection while shared dotfiles contain only common preferences. Resolve paths relative to the declaring file, or accept absolute and home-relative paths.
+
+Set `writing.on_accept = false` to accept a finding without requesting wording. This applies to the highlighted repository, including in a batch. The demo records intent only. Acceptance never adds a draft or publishes feedback.
 
 ## Resolve preferences
 

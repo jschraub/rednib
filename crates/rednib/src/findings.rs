@@ -288,6 +288,7 @@ impl Panel {
         c: &Change,
         key: KeyCode,
         local: &mut crate::local::Local,
+        request_wording: bool,
     ) -> Result<(), String> {
         use KeyCode::Char;
         let action = match key {
@@ -339,7 +340,7 @@ impl Panel {
                 return Ok(());
             }
             Char('a') | Char('s') => Action::Accept {
-                request_wording: key == Char('a'),
+                request_wording: key == Char('a') && request_wording,
             },
             Char('d') => Action::Dismiss,
             Char('D') => Action::DismissSimilar(rednib_core::assessment::Scope::Session),
@@ -859,7 +860,14 @@ impl Controls {
                 }
             }
             _ if !p.details => {
-                if let Err(e) = p.assess(workspace, c, key, &mut self.local) {
+                let request_wording = self.resolved.as_ref().is_some_and(|cfg| {
+                    if p.demo {
+                        cfg.wording_on_accept(&format!("demo/{}", c.project))
+                    } else {
+                        cfg.wording_on_accept(&c.project)
+                    }
+                });
+                if let Err(e) = p.assess(workspace, c, key, &mut self.local, request_wording) {
                     p.open = false;
                     self.notice = e;
                 }
@@ -1373,11 +1381,45 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
         controls
             .local_action(&mut first.clone(), &mut view, target)
             .unwrap();
-        let editor = controls.local.editor.take().unwrap();
+        let editor = controls.local.editor.as_mut().unwrap();
         assert_eq!(editor.item.original.path, first.files[view.open].path);
         assert!(editor.item.text.is_empty());
+        editor.paste("Reviewer wording");
+        controls.edit_key(crossterm::event::KeyEvent::new(
+            KeyCode::Char('s'),
+            crossterm::event::KeyModifiers::CONTROL,
+        ));
     }
     controls.findings.selected = 0;
+    let before = controls.local.active.as_ref().unwrap().work.clone();
+    assert_eq!(before.items.len(), 2);
+    std::fs::write(
+        controls.config.as_ref().unwrap(),
+        "[writing]\non_accept=false",
+    )
+    .unwrap();
+    controls.reload();
+    press(&mut controls, 'a');
+    assert!(
+        !controls
+            .findings
+            .assessment("default", first, 0)
+            .wording_requested
+    );
+    press(&mut controls, 'r');
+    let after = &controls.local.active.as_ref().unwrap().work;
+    assert_eq!(before.items, after.items);
+    assert_eq!(before.selection, after.selection);
+    assert_eq!(before.records, after.records);
+    controls.findings.demo = false;
+    press(&mut controls, 'a');
+    assert!(
+        !controls
+            .findings
+            .assessment("default", first, 0)
+            .wording_requested
+    );
+    controls.findings.demo = true;
     controls.restore_decisions();
     controls.findings_key(&open, KeyCode::Char('i'));
     controls.findings_key(&open, KeyCode::Char('b'));
@@ -1459,7 +1501,7 @@ fn check_decisions(c: &mut Controls, app: &App) {
     assert_eq!(c.findings.overview("default", first).unwrap().findings, 0);
     assert!(c.local.active.is_none() && c.submitted.is_none());
     c.findings
-        .assess("other", first, KeyCode::Char('d'), &mut c.local)
+        .assess("other", first, KeyCode::Char('d'), &mut c.local, true)
         .unwrap();
     c.findings.selected = 42;
     press(c, 'd');
