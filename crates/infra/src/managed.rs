@@ -276,11 +276,13 @@ fn abandoned_probe_closes_the_helpers_inherited_stdout() {
         // EOF requires every inherited writer to close, including the helper
         // whose parent has already exited. Drain any excess response bytes.
         observer.set_nonblocking(false).unwrap();
-        observer
-            .set_read_timeout(Some(Duration::from_secs(1)))
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(std::io::copy(&mut observer, &mut std::io::sink()));
+        });
+        rx.recv_timeout(Duration::from_secs(1))
+            .expect("probe helper still holds stdout")
             .unwrap();
-        std::io::copy(&mut observer, &mut std::io::sink())
-            .expect("probe helper still holds stdout");
         assert!(start.elapsed() < Duration::from_secs(2));
     }
 }
