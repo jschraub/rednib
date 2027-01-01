@@ -62,6 +62,7 @@ struct Question {
     marked: bool,
     due: Option<Instant>,
     answers: Vec<Answer>,
+    selected_answer: Option<usize>,
     request: Option<Answer>,
 }
 impl Question {
@@ -81,21 +82,48 @@ impl Question {
 impl crate::Controls {
     pub fn question_key(&mut self, app: &mut rednib_app::App, key: KeyCode) {
         let p = &mut self.questions;
-        if p.origin.is_none() && p.follow_up.is_none() && matches!(key, KeyCode::Char('e' | 'R')) {
+        if p.origin.is_none()
+            && p.follow_up.is_none()
+            && matches!(key, KeyCode::Char('e' | 'R' | 'n' | 'c'))
+        {
             let q = &p.rows[p.cursor];
             if q.due.is_some() {
                 return;
             }
             p.open = false;
-            let Some(s) = self
-                .local
-                .active
-                .as_ref()
-                .filter(|s| s.work.items.get(q.index) == Some(&q.item))
-            else {
+            let Some(s) = self.local.active.as_ref().filter(|s| {
+                p.identity.as_ref()
+                    == Some(&Identity::new(
+                        self.storage.as_deref().unwrap_or("default"),
+                        s,
+                    ))
+                    && s.work.items.get(q.index) == Some(&q.item)
+            }) else {
                 self.notice = "Question changed / reopen Review questions".into();
                 return;
             };
+            if matches!(key, KeyCode::Char('n' | 'c')) {
+                let Some(answer) = q
+                    .selected_answer
+                    .and_then(|i| q.answers.get(i))
+                    .filter(|a| s.work.answers.contains(a) && !p.invalid)
+                else {
+                    p.open = true;
+                    return;
+                };
+                let mut item = q.item.clone();
+                item.destination = if key == KeyCode::Char('n') {
+                    Destination::Note
+                } else {
+                    Destination::Comment
+                };
+                item.text = answer.text.clone();
+                item.copied_from = Some(q.index + 1);
+                item.link = None;
+                item.replacement = None;
+                self.local.editor = Some(crate::editor::Editor::new(item, None));
+                return;
+            }
             if s.work.unfinished.iter().any(|(id, _)| *id == Some(q.index)) {
                 self.notice = "Finish the existing draft before editing this question".into();
                 return;
@@ -171,6 +199,7 @@ impl Panel {
                     marked: false,
                     due: None,
                     answers: vec![],
+                    selected_answer: None,
                     request: None,
                 });
             }
@@ -185,6 +214,7 @@ impl Panel {
                     .filter(|a| a.index == row.index && a.question == row.item)
                     .cloned()
                     .collect();
+                row.selected_answer = row.answers.len().checked_sub(1);
             }
             row.marked = false;
         }
@@ -217,6 +247,7 @@ impl Panel {
                 };
                 self.pending.push(answer.clone());
                 q.answers.push(answer);
+                q.selected_answer = Some(q.answers.len() - 1);
                 q.due = None;
                 changed = true;
             }
@@ -307,6 +338,14 @@ impl Panel {
                 self.cursor = self.rows.iter().position(|q| q.index == index).unwrap();
             }
             PageUp => return self.scroll.move_by(-5),
+            Left | Right => {
+                let q = &mut self.rows[current];
+                if let Some(i) = q.selected_answer {
+                    let count = q.answers.len();
+                    q.selected_answer =
+                        Some((i + if key == Right { 1 } else { count - 1 }) % count);
+                }
+            }
             Up | Down | Char('J' | 'K') => {
                 self.invalid = false;
                 self.cursor = (current
@@ -412,7 +451,17 @@ impl Panel {
             if let Some(prompt) = &answer.follow_up {
                 text.push_str(&format!("Follow-up: {prompt}\n"));
             }
-            text.push_str(&format!("Answer {} · {}\n\n", i + 1, answer.text));
+            let marker = if q.selected_answer == Some(i) {
+                "> "
+            } else {
+                "  "
+            };
+            text.push_str(&format!("{marker}Answer {} · {}\n\n", i + 1, answer.text));
+        }
+        if q.selected_answer.is_some() && q.due.is_none() && !self.invalid {
+            text.push_str(
+                "[Left/Right] Answer   [n] Copy to private note   [c] Copy to review draft\n",
+            );
         }
         for loc in &self.references {
             text.push_str(&format!(
@@ -478,6 +527,8 @@ fn ask_now_saves_only_the_selected_instruction_and_retains_followups() {
     let later = || Instant::now() + Duration::from_secs(3);
     let p = &mut c.questions;
     assert!(p.text().contains("Second question") && p.text().contains("Investigating"));
+    p.key(Left);
+    assert!(p.rows[p.cursor].selected_answer.is_none());
     let original = c.local.active.as_ref().unwrap();
     let mut other = original.clone();
     other.id += 1;
@@ -530,6 +581,34 @@ fn ask_now_saves_only_the_selected_instruction_and_retains_followups() {
     p.show("default", &saved);
     p.key(Down);
     assert!(p.text().contains("Answer 2") && !p.poll(later()));
+    assert!(p.text().contains("> Answer 2"));
+    p.key(Right);
+    assert!(p.text().contains("> Answer 1"));
+    p.key(Left);
+    p.invalid = true;
+    c.question_key(&mut app, Char('n'));
+    assert!(c.questions.open && c.local.editor.is_none());
+    for (key, destination, i) in [('c', Destination::Comment, 1), ('n', Destination::Note, 0)] {
+        c.questions.show("default", &saved);
+        c.questions.key(Down);
+        if i == 0 {
+            c.questions.key(Left);
+        }
+        c.question_key(&mut app, Char(key));
+        let editor = c.local.editor.take().unwrap();
+        assert!(
+            editor.index.is_none()
+                && editor.item.link.is_none()
+                && editor.item.replacement.is_none()
+        );
+        assert_eq!(editor.item.destination, destination);
+        assert_eq!(editor.item.text, saved.work.answers[i].text);
+        assert_eq!(editor.item.original, saved.work.items[1].original);
+        assert_eq!(c.local.active.as_ref().unwrap().work, saved.work);
+    }
+    let p = &mut c.questions;
+    p.show("default", &saved);
+    p.key(Down);
     p.key(Char('o'));
     assert!(p.poll(later()) && p.text().contains("Independent opinion"));
     p.save("default", &mut c.local).unwrap();
