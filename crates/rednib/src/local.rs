@@ -362,27 +362,7 @@ impl Controls {
                 .visible(self.storage.as_deref().unwrap_or("default"), c)
                 .and_then(|r| r.findings.get(self.findings.selected))
                 .ok_or("Reopen the finding")?;
-            let (open, file) = c
-                .files
-                .iter()
-                .enumerate()
-                .find(|(_, file)| file.path == f.path)
-                .ok_or("Finding file unavailable")?;
-            let at = |n| {
-                file.lines
-                    .iter()
-                    .position(|l| l.number(f.side) == Some(n))
-                    .ok_or("Finding range unavailable")
-            };
-            let mut view = v.clone();
-            view.open = open;
-            view.highlighted = open;
-            view.line = at(f.last)?;
-            view.origin = Some(at(f.first)?);
-            view.side = f.side;
-            view.focus = rednib_core::Pane::Code;
-            view.horizontal = 0;
-            view.folds.clear();
+            let mut view = f.view(c, v)?;
             let target = if name == "finding-note" {
                 "note"
             } else {

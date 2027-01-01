@@ -1,4 +1,5 @@
 use crate::{Controls, controls::Reader};
+mod wording;
 use crossterm::event::KeyCode;
 use rednib_app::App;
 use rednib_core::{
@@ -57,6 +58,7 @@ impl Job {
 
 #[derive(Default)]
 pub struct Panel {
+    pub wording: wording::Writer,
     recovery: Option<rednib_infra::managed::recovery::Recovery>,
     pub demo: bool,
     pub open: bool,
@@ -430,8 +432,22 @@ impl Panel {
                 })
                 .map_err(|e| e.to_string())?;
         } else {
+            for f in &targets {
+                decisions.record(f, action);
+            }
+        }
+        if self.demo
+            && let Some(s) = &local.active
+        {
             for f in targets {
-                decisions.record(&f, action);
+                if matches!(
+                    action,
+                    Action::Accept {
+                        request_wording: true
+                    }
+                ) {
+                    self.wording.request(s, &pins, &f);
+                }
             }
         }
         self.marked_findings.clear();
@@ -778,6 +794,14 @@ impl Controls {
         }
         self.restore_decisions();
         let p = &mut self.findings;
+        if p.wording.open {
+            match key {
+                PageDown => p.scroll.move_by(5),
+                PageUp => p.scroll.move_by(-5),
+                _ => p.wording.key(key, &mut self.local),
+            }
+            return;
+        }
         if key == Esc {
             if std::mem::take(&mut p.more) {
                 p.scroll = Reader::default();
@@ -873,6 +897,21 @@ impl Controls {
                 self.notice.clear();
             }
             _ if p.launch.is_some() => (),
+            Char('w') if p.demo && !p.details && app.state.review.is_some() => {
+                if let Some(s) = &self.local.active
+                    && let Some(report) = p.visible(workspace, c)
+                    && let Some(f) = report.findings.get(p.selected)
+                    && s.source.id == c.id
+                    && s.source.project == c.project
+                    && p.assessment(workspace, c, p.selected).decision
+                        == rednib_core::assessment::Decision::Accepted
+                {
+                    let pins = report.pins.clone();
+                    let f = f.clone();
+                    p.wording.show(s, &pins, &f);
+                    p.scroll = Reader::default();
+                }
+            }
             Char('D' | 'X') if app.state.review.is_none() => (),
             Char('c' | 'p')
                 if !p.details
@@ -1477,6 +1516,77 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
     assert_eq!(before.items, after.items);
     assert_eq!(before.selection, after.selection);
     assert_eq!(before.records, after.records);
+    controls.show_findings(&open);
+    controls.findings.selected = controls.findings.runs[run]
+        .report
+        .findings
+        .iter()
+        .position(|f| f.path == before.items[0].original.path)
+        .unwrap();
+    press(&mut controls, 'w');
+    assert!(!controls.findings.wording.open);
+    std::fs::write(
+        controls.config.as_ref().unwrap(),
+        "[writing]\non_accept=true",
+    )
+    .unwrap();
+    controls.reload();
+    press(&mut controls, 'a');
+    assert!(draw(&mut controls).contains("Review wording"));
+    press(&mut controls, 'w');
+    assert!(draw(&mut controls).contains("Writing…"));
+    for key in ['t', 'r', 'e', '!', 'λ'] {
+        press(&mut controls, key);
+    }
+    assert!(draw(&mut controls).contains("Editing"));
+    assert!(
+        !controls
+            .findings
+            .wording
+            .poll(std::time::Instant::now() + std::time::Duration::from_secs(5))
+    );
+    for key in [
+        KeyCode::Left,
+        KeyCode::Right,
+        KeyCode::Home,
+        KeyCode::Backspace,
+        KeyCode::End,
+        KeyCode::Up,
+        KeyCode::Backspace,
+        KeyCode::Enter,
+        KeyCode::PageDown,
+        KeyCode::PageUp,
+        KeyCode::Up,
+        KeyCode::Enter,
+    ] {
+        controls.findings_key(&open, key);
+    }
+    assert!(draw(&mut controls).contains("Overlapping draft"));
+    press(&mut controls, 'x');
+    assert!(!controls.findings.wording.open);
+    press(&mut controls, 'w');
+    assert!(
+        controls
+            .findings
+            .wording
+            .poll(std::time::Instant::now() + std::time::Duration::from_secs(2))
+    );
+    assert!(draw(&mut controls).contains("Proposed wording"));
+    controls.findings_key(&open, KeyCode::Esc);
+    press(&mut controls, 'w');
+    press(&mut controls, 'S');
+    assert!(draw(&mut controls).contains("Draft added"));
+    press(&mut controls, 'w');
+    assert!(!controls.findings.wording.open);
+    assert_eq!(controls.local.active.as_ref().unwrap().work.items.len(), 3);
+    press(&mut controls, 'r');
+    controls.findings.selected = 0;
+    std::fs::write(
+        controls.config.as_ref().unwrap(),
+        "[writing]\non_accept=false",
+    )
+    .unwrap();
+    controls.reload();
     controls.findings.demo = false;
     press(&mut controls, 'a');
     assert!(
