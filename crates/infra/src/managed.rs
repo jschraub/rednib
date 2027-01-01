@@ -319,10 +319,9 @@ fn probe(
     use std::os::fd::OwnedFd;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
     // Drain while the process runs. A helper can inherit stdout and keep it
     // open after the CLI exits, so the deadline also applies to EOF.
-    let Ok((mut reader, writer)) = pair.and_then(|(reader, writer)| {
+    let Ok((reader, writer)) = pair.and_then(|(reader, writer)| {
         reader.set_nonblocking(true)?;
         Ok((reader, writer))
     }) else {
@@ -355,24 +354,39 @@ fn probe(
     if stop.cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return SignIn::Unknown;
     }
-    let Ok(mut child) = cmd.spawn() else {
+    let Ok(child) = cmd.spawn() else {
         return SignIn::Unknown;
     };
     drop(cmd);
+    finish_probe(child, reader, timeout, stop)
+}
+
+fn finish_probe(
+    mut child: std::process::Child,
+    mut reader: UnixStream,
+    timeout: std::time::Duration,
+    stop: &Probe,
+) -> SignIn {
+    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+    use std::time::{Duration, Instant};
+    let group = Pid::from_child(&child);
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    let mut finished = false;
     let deadline = Instant::now() + timeout;
     let mut bytes = Vec::new();
     let mut chunk = [0; 8192];
     while Instant::now() < deadline && !stop.cancelled.load(std::sync::atomic::Ordering::Acquire) {
         match reader.read(&mut chunk) {
             Ok(0) => {
-                // Only a still-running child needs another poll. On a wait
-                // error we can no longer assume ownership of the process ID.
-                if let Some(result) = child.try_wait().transpose() {
-                    return if result.is_ok_and(|status| status.success()) {
-                        account(&bytes)
-                    } else {
-                        SignIn::Unknown
-                    };
+                // Observe exit without releasing the group leader's PID.
+                // Helpers can redirect stdout and survive a successful CLI.
+                match waitid(WaitId::Pid(group), options) {
+                    Ok(Some(_)) => {
+                        finished = true;
+                        break;
+                    }
+                    Err(rustix::io::Errno::CHILD) => return SignIn::Unknown,
+                    _ => (),
                 }
             }
             Ok(n) if bytes.len() + n <= 65536 => {
@@ -384,17 +398,26 @@ fn probe(
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    // Signal the private group before reaping its leader. A helper can still
-    // hold stdout after the CLI has exited, and wait releases the PID for reuse.
-    let _ = Command::new("/bin/kill")
-        .args(["-KILL", "--", &format!("-{}", child.id())])
-        .env_clear()
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = child.kill();
-    let _ = child.wait();
-    SignIn::Unknown
+    // Signal before reaping on every path, including a clean exit.
+    let cleanup = kill_process_group(group, Signal::KILL);
+    if !finished {
+        let _ = child.kill();
+    }
+    let success = child.wait().is_ok_and(|s| s.success());
+    let cleaned = matches!(cleanup, Ok(()) | Err(rustix::io::Errno::SRCH));
+    // Darwin excludes zombies when signaling a group. If only the
+    // unreaped leader remains, kill returns EPERM. After wait, use
+    // signal zero to confirm disappearance without targeting a reused PID.
+    #[cfg(target_os = "macos")]
+    let cleaned = cleaned
+        || (cleanup == Err(rustix::io::Errno::PERM)
+            && rustix::process::test_kill_process_group(group) == Err(rustix::io::Errno::SRCH));
+    if finished && cleaned && success && !stop.cancelled.load(std::sync::atomic::Ordering::Acquire)
+    {
+        account(&bytes)
+    } else {
+        SignIn::Unknown
+    }
 }
 
 // A concurrent fork can inherit the writable script descriptor until exec.
@@ -496,6 +519,69 @@ fn cancelling_readiness_reaps_the_probe_before_returning() {
 }
 
 #[test]
+fn lost_probe_ownership_rejects_otherwise_valid_metadata() {
+    use std::io::Write;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    let (reader, mut writer) = UnixStream::pair().unwrap();
+    writer
+        .write_all(br#"[{"id":"openai","connections":[{"type":"credential","method":"oauth"}]}]"#)
+        .unwrap();
+    drop(writer);
+    assert_eq!(
+        finish_probe(
+            child,
+            reader,
+            std::time::Duration::from_secs(1),
+            &Probe::default()
+        ),
+        SignIn::Unknown
+    );
+}
+
+#[test]
+fn finished_probe_releases_helpers_even_when_they_redirect_stdout() {
+    if !in_probe_process("managed::finished_probe_releases_helpers_even_when_they_redirect_stdout")
+    {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let binary = home.path().join("opencode");
+    let fifo = binary.with_extension("fifo");
+    rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+    for (status, expected) in [(0, SignIn::OAuth), (1, SignIn::Unknown)] {
+        let observer = fs::File::from(
+            rustix::fs::open(
+                &fifo,
+                OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .unwrap(),
+        );
+        fs::write(
+            &binary,
+            format!(
+                r#"#!/bin/sh
+exec 3>"$0.fifo"
+/bin/sleep 4 >&3 &
+echo '[{{"id":"openai","connections":[{{"type":"credential","method":"oauth"}}]}}]'
+exit {status}
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(sign_in(&binary, &Probe::default()), expected);
+        rustix::fs::fcntl_setfl(&observer, OFlags::empty()).unwrap();
+        assert_eq!(drain_until_eof(observer), 0);
+    }
+}
+
+#[test]
 fn abandoned_probe_closes_the_helpers_inherited_stdout() {
     if !in_probe_process("managed::abandoned_probe_closes_the_helpers_inherited_stdout") {
         return;
@@ -537,8 +623,13 @@ fn abandoned_probe_closes_the_helpers_inherited_stdout() {
 }
 
 #[cfg(test)]
-fn drain_probe(mut observer: UnixStream) -> u64 {
+fn drain_probe(observer: UnixStream) -> u64 {
     observer.set_nonblocking(false).unwrap();
+    drain_until_eof(observer)
+}
+
+#[cfg(test)]
+fn drain_until_eof(mut observer: impl Read + Send + 'static) -> u64 {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(std::io::copy(&mut observer, &mut std::io::sink()));
