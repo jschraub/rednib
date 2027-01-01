@@ -1278,14 +1278,14 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    with tempfile.TemporaryDirectory() as home:
-        ask_saved_question(binary, Path(home))
     for test_case in [annotation_hints, batch_agent_review, inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:
         with tempfile.TemporaryDirectory() as home:
             round_trip(binary, Path(home), vim)
+    with tempfile.TemporaryDirectory() as home:
+        ask_saved_question(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:
         mouse(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:
