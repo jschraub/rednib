@@ -80,13 +80,18 @@ fn main() -> io::Result<()> {
 }
 
 type ScreenTerminal = Terminal<CrosstermBackend<io::Stdout>>;
+fn change_url(url: &str) -> Option<(&'static str, String, u64)> {
+    rednib_infra::gitlab::parse_url(url)
+        .map(|(repo, n)| ("--gitlab", repo, n))
+        .or_else(|| rednib_infra::github::parse_url(url).map(|(repo, n)| ("--github", repo, n)))
+}
 fn repository_arg(args: &[String]) -> Option<String> {
     match args.first().map(String::as_str) {
         Some("--github" | "--gitlab") => args.get(2).cloned(),
         Some("open" | "follow") => args
             .get(1)
-            .and_then(|url| rednib_infra::github::parse_url(url))
-            .map(|(repo, _)| repo),
+            .and_then(|url| change_url(url))
+            .map(|(_, repo, _)| repo),
         _ => None,
     }
 }
