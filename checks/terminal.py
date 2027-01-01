@@ -391,6 +391,48 @@ def cached_inbox(binary, home):
         os.write(fd, b"q")
 
 
+def gitlab_fixture(home):
+    config(home, "[workspace]\ngitlab='sam'\ngitlab_project='studio/tools/editor'\n")
+    cli = home / "glab"
+    cli.write_text("""#!/bin/sh
+[ "$*" = "api --hostname gitlab.com graphql --input -" ] || exit 1
+/bin/cat >/dev/null
+/bin/cat "$HOME/page.json"
+""")
+    cli.chmod(0o700)
+    rows = []
+    for i, title in enumerate(["Preserve the cursor when switching files", "Retry interrupted downloads",
+                               "Handle an empty response body"]):
+        rows.append(dict(id=f"gid://gitlab/MergeRequest/{100+i}", iid=str(42-i),
+                         title=title, draft=i == 1, sourceBranch="fix/cursor", targetBranch="main",
+                         author={"username": ["lee", "pat", "alex"][i]}, approved=False,
+                         createdAt="2026-05-12T00:00:00Z", updatedAt="2026-05-14T00:00:00Z",
+                         description="Remember each file’s position when returning from another tab.",
+                         reviewers={"nodes": []}, assignees={"nodes": []},
+                         headPipeline={"status": "SUCCESS"}, userPermissions={"createNote": True}))
+    data = dict(currentUser=dict(id="gid://gitlab/User/7", username="sam"),
+                project=dict(id="gid://gitlab/Project/9", fullPath="studio/tools/editor",
+                             mergeRequests=dict(pageInfo={"hasNextPage": False}, nodes=rows)))
+    (home / "page.json").write_text(json.dumps({"data": data}))
+
+
+def gitlab_inbox(binary, home):
+    gitlab_fixture(home)
+    with session([binary], home) as (fd, _, data):
+        data = completed(fd, data, lambda d: "MR" in header(d, target=3))
+        assert "!42" in header(data, target=4)
+        data += step(fd, DOWN)
+        assert "editor  !41" in header(data, target=3)
+        data += step(fd, b"\r")
+        assert "editor  !41" in header(data, target=3)
+        os.write(fd, b"q")
+    (home / "page.json").unlink()
+    with session([binary, "--gitlab", "sam", "studio/tools/editor"], home) as (fd, _, data):
+        data = completed(fd, data, lambda d: "Stale" in header(d, target=2))
+        assert "!42" in header(data, target=3)
+        os.write(fd, b"q")
+
+
 def isolated_config(binary, home):
     file = config(home, "[workspaces.one]\ngithub='sam'\n[workspaces.two]\ngithub='ren'\n")
     helper = home / "gh"
@@ -1613,6 +1655,8 @@ if __name__ == "__main__":
         cached_inbox(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:
         isolated_config(binary, Path(home))
+    with tempfile.TemporaryDirectory() as home:
+        gitlab_inbox(binary, Path(home))
     artifacts = subprocess.check_output([
         "cargo", "test", "--locked", "--no-run", "--bin", "rednib", "--message-format=json"
     ])

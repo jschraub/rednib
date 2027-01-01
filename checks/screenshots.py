@@ -9,7 +9,7 @@ import unicodedata
 
 from PIL import Image, ImageDraw, ImageFont
 
-from terminal import DOWN, FRAME, receive, session, step
+from terminal import DOWN, FRAME, receive, session, step, gitlab_fixture, completed, header
 
 
 WIDTH, HEIGHT = 120, 36
@@ -145,10 +145,23 @@ def capture(binary):
     return images
 
 
-def screenshots(binary, verify):
-    images = capture(binary)
+def gitlab(binary):
+    screen = Screen()
+    with tempfile.TemporaryDirectory() as home:
+        gitlab_fixture(Path(home))
+        with session([binary.resolve(), "--config", ".config/rednib/config.toml"], Path(home)) as (fd, _, data):
+            if "unknown field" not in header(data, target=2):
+                data = completed(fd, data, lambda d: "editor  !42" in header(d, target=3))
+            screen.update(data)
+            os.write(fd, b"q")
+    return {"gitlab": screen.image()}
+
+
+def screenshots(binary, verify, scene=None):
+    scene = scene or capture
+    images = scene(binary)
     if verify:
-        repeat = capture(binary)
+        repeat = scene(binary)
         for name, image in images.items():
             if image.tobytes() != repeat[name].tobytes():
                 raise RuntimeError(f"Unstable capture: {name}")
@@ -169,10 +182,12 @@ if __name__ == "__main__":
     parser.add_argument("--before", type=Path, help="also capture this base revision binary")
     parser.add_argument("--out", type=Path, default=Path("target/screenshots"))
     parser.add_argument("--verify", action="store_true", help="require two pixel-identical runs")
+    parser.add_argument("--gitlab", action="store_true", help="show a simulated GitLab project inbox")
     args = parser.parse_args()
-    images = screenshots(args.binary, args.verify)
+    scene = gitlab if args.gitlab else capture
+    images = screenshots(args.binary, args.verify, scene)
     if args.before:
-        before = screenshots(args.before, args.verify)
+        before = screenshots(args.before, args.verify, scene)
         save(before, args.out / "before")
         save(images, args.out / "after")
         changed = [name for name in images if images[name].tobytes() != before[name].tobytes()]

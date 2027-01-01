@@ -98,8 +98,12 @@ impl Event {
             Detail::Minimal => "RedNib needs attention".into(),
             Detail::Restricted => format!("{workspace}: {self:?}"),
             Detail::Full => format!(
-                "{workspace}: {self:?} / {} #{} @{} {}",
-                p.repo, p.number, p.author, p.title
+                "{workspace}: {self:?} / {} {}{} @{} {}",
+                p.repo,
+                if p.gitlab.is_some() { '!' } else { '#' },
+                p.number,
+                p.author,
+                p.title
             ),
         }
         .chars()

@@ -25,6 +25,7 @@ enum Page {
 }
 #[derive(Clone)]
 struct Source {
+    gitlab: bool,
     reads: rednib_infra::github::ReadSession,
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     section: Section,
@@ -48,6 +49,21 @@ struct ViewPosition {
 }
 
 impl Source {
+    fn advice(&self, e: Failure) -> &'static str {
+        if !self.gitlab {
+            return e.advice();
+        }
+        match e {
+            Failure::MissingTool => "Install glab to connect to GitLab.com",
+            Failure::Credentials => "Check the GitLab token variable",
+            Failure::Mismatch => "GitLab account or project changed",
+            Failure::Rejected => "Check glab auth status for GitLab.com",
+            Failure::Denied => "Check GitLab project access",
+            Failure::Limited => "GitLab rate limit. Retry later.",
+            Failure::Invalid => "Incomplete GitLab response",
+            Failure::Offline => "GitLab unavailable. Check glab auth status and connectivity",
+        }
+    }
     fn position(&self) -> ViewPosition {
         ViewPosition {
             section: self.section.key(),
@@ -56,6 +72,7 @@ impl Source {
         }
     }
     fn navigation(&self, c: &mut Controls) {
+        c.gitlab = self.gitlab;
         let filtered = !self.views.current.query.is_empty();
         (c.inbox_label, c.inbox_back) = match self.repo.as_deref() {
             None => ("Repositories", None),
@@ -64,6 +81,7 @@ impl Source {
             Some(_) if self.hidden => ("Hidden", Some("hidden")),
             Some(_) if self.section == Section::Mine => ("Mine", Some("inbox")),
             Some(_) if self.section == Section::History => ("History", Some("inbox")),
+            Some(_) if self.gitlab => ("Merge requests", None),
             Some(_) => ("Inbox", Some("repositories")),
         };
     }
@@ -89,6 +107,19 @@ impl Source {
                     return None;
                 }
                 let mut row = p.row(time);
+                if let Some(access) = p.gitlab {
+                    let label = |v| match v {
+                        Some(true) => "yes",
+                        Some(false) => "no",
+                        None => "unknown",
+                    };
+                    row.description = format!(
+                        "Comment: {} / Approve: {}\n{}",
+                        label(access.create_note),
+                        label(access.can_approve),
+                        row.description
+                    );
+                }
                 let meta = row.inbox_row.as_mut()?;
                 meta.compact = view.compact;
                 meta.show_repo = self.repo.as_deref() == Some("monitored");
@@ -163,6 +194,32 @@ impl Source {
         rows.into_iter().map(|r| r.1).collect()
     }
     fn read(&self, previous: Vec<Pull>) -> Result<Page, Failure> {
+        if self.gitlab {
+            let token = self.config.gitlab_token_env.as_deref();
+            if token.is_some()
+                && !self
+                    .config
+                    .gitlab
+                    .as_deref()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(&self.login))
+            {
+                return Err(Failure::Mismatch);
+            }
+            let (uid, pulls) = rednib_infra::gitlab::inbox(
+                &self.login,
+                self.uid,
+                self.repo.as_deref().ok_or(Failure::Invalid)?,
+                token,
+                &self.cancelled,
+            )?;
+            return Ok(Page::Pulls(
+                uid,
+                Discovery {
+                    pulls,
+                    ..Default::default()
+                },
+            ));
+        }
         let mut api = crate::authenticate(&self.reads, &self.login, &self.credential)?;
         api.cancel_when(self.cancelled.clone());
         if self.uid.is_some_and(|id| id != api.account.id) {
@@ -420,8 +477,21 @@ impl Live {
             args = vec!["--github".into(), login.clone()];
         }
         if args.is_empty()
+            && let Some(w) = c.resolved.as_ref().map(|s| &s.workspace)
+            && let Some(login) = &w.gitlab
+        {
+            args = vec![
+                "--gitlab".into(),
+                login.clone(),
+                w.gitlab_project.clone().ok_or(io::Error::other(
+                    "Set gitlab_project or use --gitlab LOGIN GROUP/PROJECT",
+                ))?,
+            ];
+        }
+        let gitlab = args.first().is_some_and(|v| v == "--gitlab");
+        if args.is_empty()
             || args == ["--demo"]
-            || (cfg!(test) && std::env::var_os("REDNIB_TEST_PORT").is_none())
+            || (cfg!(test) && !gitlab && std::env::var_os("REDNIB_TEST_PORT").is_none())
         {
             return Ok(None);
         }
@@ -430,7 +500,11 @@ impl Live {
                 "Cannot connect: check configuration and select --workspace NAME",
             ));
         }
-        if !(2..=3).contains(&args.len())
+        if gitlab {
+            if args.len() != 3 || !name(&args[1]) || !rednib_infra::gitlab::project(&args[2]) {
+                return Err(io::Error::other("Expected --gitlab LOGIN GROUP/PROJECT"));
+            }
+        } else if !(2..=3).contains(&args.len())
             || args[0] != "--github"
             || !name(&args[1])
             || args.get(2).is_some_and(|s| !repository(s))
@@ -448,7 +522,12 @@ impl Live {
         let dir = settings::location("XDG_STATE_HOME", ".local/state")
             .ok_or(io::Error::other("Missing state directory"))?
             .join(id);
-        let cache = Cache::open(&dir, &args[1])?;
+        let cache_login = if gitlab {
+            format!("gitlab:{}", args[1])
+        } else {
+            args[1].clone()
+        };
+        let cache = Cache::open(&dir, &cache_login)?;
         let identity = cache.identity().map_err(io::Error::other)?;
         let config = c
             .resolved
@@ -477,6 +556,7 @@ impl Live {
             }
         }
         let source = Source {
+            gitlab,
             reads: Default::default(),
             cancelled: Default::default(),
             section: Section::Inbox,
@@ -487,7 +567,11 @@ impl Live {
             marks: Default::default(),
             credential: config.credential_for(&args[1]),
             config,
-            workspace,
+            workspace: if gitlab {
+                format!("{workspace} / GitLab")
+            } else {
+                workspace
+            },
             uid: identity.as_ref().map(|v| v.0),
             login: args[1].clone(),
             repo,
@@ -576,6 +660,9 @@ impl Live {
             return Some("Loading repositories...".into());
         }
         let Some(updated) = self.updated else {
+            if self.source.gitlab {
+                return Some("Loading merge requests...".into());
+            }
             return Some("Loading pull requests...".into());
         };
         let age = now().saturating_sub(updated).max(0);
@@ -1057,6 +1144,10 @@ impl Live {
         c.notice = note;
     }
     pub fn after_input(&mut self, app: &mut App, c: &mut Controls) {
+        if self.source.gitlab && app.state.review.take().is_some() {
+            app.state.preview_hidden = false;
+            c.notice = "Merge request preview / pinned diff unavailable".into();
+        }
         if let Some((group, collapsed)) = c.picker.pending.take()
             && self.cache.set_group_collapsed(&group, collapsed).is_err()
         {
@@ -1405,11 +1496,11 @@ impl Live {
             match self.cache.bind_identity(*uid) {
                 Ok(true) => (),
                 Ok(false) => {
-                    c.notice = Failure::Mismatch.advice().into();
+                    c.notice = self.source.advice(Failure::Mismatch).into();
                     return true;
                 }
                 Err(_) => {
-                    c.notice = "Cannot save GitHub account identity / Retry".into();
+                    c.notice = "Cannot save account identity / Retry".into();
                     return true;
                 }
             }
@@ -1507,7 +1598,7 @@ impl Live {
                     } else {
                         "No cache"
                     },
-                    e.advice()
+                    self.source.advice(e)
                 );
                 return true;
             }
@@ -1517,6 +1608,189 @@ impl Live {
         }
         true
     }
+}
+
+#[test]
+fn gitlab_inbox_keeps_cached_rows_separate_from_github() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(root) = std::env::var_os("REDNIB_GITLAB_FIXTURE") else {
+        let home = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", home.path())
+            .env("REDNIB_GITLAB_FIXTURE", home.path())
+            .env("REDNIB_TEST_PORT", "1")
+            .envs(std::env::vars_os().filter(|(k, _)| k == "LLVM_PROFILE_FILE"));
+        assert!(
+            child
+                .args([
+                    "--exact",
+                    "live::gitlab_inbox_keeps_cached_rows_separate_from_github"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let fake = root.join("glab");
+    let config = root.join("config.toml");
+    std::fs::write(
+        &config,
+        "[workspace]\ngitlab='sam'\ngitlab_project='team/api'",
+    )
+    .unwrap();
+    std::fs::write(&fake,r#"#!/bin/sh
+/bin/cat >/dev/null
+echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"project":{"id":"gid://gitlab/Project/8","fullPath":"team/api","mergeRequests":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"gid://gitlab/MergeRequest/31","iid":"12","title":"Fix input","draft":true,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","sourceBranch":"fix","targetBranch":"main","reviewers":{"nodes":[]},"assignees":{"nodes":[]},"userPermissions":{"canApprove":false,"createNote":true}}]}}}}'
+"#).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut c = Controls::default();
+    c.config = Some(config);
+    c.reload();
+    let mut app = App::load(&rednib_infra::Demo);
+    let wait = |live: &mut Live, app: &mut App, c: &mut Controls| {
+        let start = std::time::Instant::now();
+        while !live.consume_refresh(app, c) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(3));
+            std::thread::yield_now();
+        }
+    };
+    let args = vec!["--gitlab".to_owned(), "sam".into(), "team/api".into()];
+    assert!(Live::start(&mut app, &mut c, args[..2].to_vec()).is_err());
+    let mut live = Live::start(&mut app, &mut c, vec![]).unwrap().unwrap();
+    assert!(live.refresh_status().unwrap().contains("merge requests"));
+    wait(&mut live, &mut app, &mut c);
+    assert!(
+        c.gitlab && c.workspace.contains("GitLab"),
+        "{}",
+        c.workspace
+    );
+    assert_eq!(app.changes.len(), 1);
+    assert_eq!(app.changes[0].number, Some(12));
+    assert_eq!(app.changes[0].excerpt, "fix -> main / head unknown");
+    assert!(
+        Event::Direct
+            .message(Detail::Full, "default", &live.pulls[0])
+            .contains("!12")
+    );
+    live.after_input(&mut app, &mut c);
+    let mut missing = live.pulls[0].clone();
+    missing.gitlab = Some(Default::default());
+    assert!(
+        live.source.rows(&[missing], &live.decisions)[0]
+            .description
+            .contains("Approve: unknown")
+    );
+    for (uid, expected) in [
+        (8, "account or project changed"),
+        (u64::MAX, "Cannot save account"),
+    ] {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(Page::Pulls(uid, Default::default()))).unwrap();
+        live.pending = Some(rx);
+        wait(&mut live, &mut app, &mut c);
+        assert!(c.notice.contains(expected));
+        assert_eq!(app.changes[0].id, 31);
+    }
+    assert!(
+        app.changes[0]
+            .description
+            .contains("Comment: yes / Approve: no")
+    );
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+    terminal
+        .draw(|f| crate::ui::draw(f, &app, &mut c, &mut crate::mouse::Hits::default()))
+        .unwrap();
+    let text = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect::<String>();
+    assert!(text.contains("MR") && text.contains("!12") && text.contains("Fix input"));
+    let _ = app.dispatch(rednib_core::Action::Open);
+    live.after_input(&mut app, &mut c);
+    assert!(app.state.review.is_none() && c.notice.contains("preview"));
+    for failure in [
+        Failure::MissingTool,
+        Failure::Credentials,
+        Failure::Mismatch,
+        Failure::Rejected,
+        Failure::Denied,
+        Failure::Limited,
+        Failure::Invalid,
+        Failure::Offline,
+    ] {
+        assert!(!live.source.advice(failure).contains("GitHub"));
+    }
+    live.source.config.gitlab_token_env = Some("TOKEN".into());
+    live.source.login = "different".into();
+    assert!(matches!(live.source.read(vec![]), Err(Failure::Mismatch)));
+    let dir = settings::location("XDG_STATE_HOME", ".local/state")
+        .unwrap()
+        .join("default");
+    assert!(
+        Cache::open(&dir, "sam")
+            .unwrap()
+            .load("team/api")
+            .unwrap()
+            .is_none()
+    );
+    drop(live);
+    std::fs::write(fake, "#!/bin/sh\necho private >&2\nexit 1\n").unwrap();
+    let mut cached = Live::start(&mut app, &mut c, args).unwrap().unwrap();
+    assert_eq!(app.changes[0].id, 31);
+    assert!(cached.refresh_status().unwrap().contains("cached"));
+    wait(&mut cached, &mut app, &mut c);
+    assert!(c.workspace.contains("Stale") && !c.workspace.contains("private"));
+    assert_eq!(app.changes[0].id, 31);
+    drop(cached);
+    let mut github = Live::start(
+        &mut app,
+        &mut c,
+        vec!["--github".into(), "sam".into(), "team/api".into()],
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!c.gitlab && app.changes.is_empty());
+    assert!(github.refresh_status().unwrap().contains("pull requests"));
+    assert!(github.source.advice(Failure::Offline).contains("GitHub"));
+    let (tx, rx) = mpsc::channel();
+    let pull = Pull {
+        id: 31,
+        number: 12,
+        repo: "team/api".into(),
+        title: "GitHub only".into(),
+        revision: "a".repeat(40),
+        ..Default::default()
+    };
+    tx.send(Ok(Page::Pulls(
+        7,
+        Discovery {
+            pulls: vec![pull],
+            ..Default::default()
+        },
+    )))
+    .unwrap();
+    github.pending = Some(rx);
+    wait(&mut github, &mut app, &mut c);
+    assert_eq!(app.changes[0].title, "GitHub only");
+    assert!(app.changes[0].excerpt.ends_with(&"a".repeat(40)));
+    assert_eq!(
+        Cache::open(&dir, "gitlab:sam")
+            .unwrap()
+            .load("team/api")
+            .unwrap()
+            .unwrap()
+            .pulls[0]
+            .title,
+        "Fix input"
+    );
 }
 
 fn repository_rows(repos: &[Repo], pins: &std::collections::BTreeSet<u64>) -> Vec<Change> {
@@ -1602,6 +1876,7 @@ fn refresh_during_composition_keeps_the_pinned_view() {
         ..Default::default()
     };
     let source = Source {
+        gitlab: false,
         reads: Default::default(),
         cancelled: Default::default(),
         section: Section::Inbox,

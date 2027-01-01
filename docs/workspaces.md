@@ -9,6 +9,28 @@ This specification describes planned behavior. The CLI, TUI and future GUI share
 3. Let reviewers specify only what differs from the defaults.
 4. Require a concrete use case before adding a configuration mechanism. Check whether existing preferences, skills or Markdown guidance already cover it.
 
+## Browse a GitLab.com project
+
+Run `rednib --gitlab LOGIN GROUP/SUBGROUP/PROJECT` with an existing `glab`
+sign-in. To start in the same project automatically, use:
+
+```toml
+[workspace]
+gitlab = "sam"
+gitlab_project = "studio/tools/editor"
+# gitlab_token_env = "PERSONAL_GITLAB_TOKEN"
+```
+
+`gitlab_token_env` names an environment variable for the configured login.
+Omit it to use the installed CLI account. RedNib checks the account and
+project on each page and keeps the last complete snapshot during an outage.
+GitLab and GitHub use separate caches for the same login and project.
+When both are configured, GitHub opens by default. Use `--gitlab` to switch.
+
+This first GitLab inbox previews open merge requests. `!42` means merge
+request 42 in this project. Comment and approval permissions describe the
+last refresh. Pinned diffs and publication are unavailable in this view.
+
 ## Select a workspace
 
 Every repository entry belongs to a workspace and uses one connection. A workspace can contain multiple GitHub and GitLab accounts. Each workspace keeps its credentials, review criteria, sessions, drafts, agent conversations, findings, history, caches and worktrees separate, even for the same repository. Published feedback comes from the host.
