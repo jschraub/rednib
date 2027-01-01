@@ -8,6 +8,8 @@ Keep one unfinished session per workspace, reviewer identity and proposed change
 
 Opening an unfinished review restores the file, selection, scroll position, layout, expanded context, panels and conversation. Support multiple tabs, keyboard switching and optional tab restoration. Closing a view preserves progress. Pausing deliberately sets work aside. Inbox alerts remain independent.
 
+In `--demo`, Ctrl+P → Review questions shows unfinished requests after a crash, including the follow-up and selected references. Opening the panel never repeats a request. Press `r` to restart it or `x` to discard the request and keep prior answers. Both actions invalidate any response still pending in another terminal.
+
 From an in-progress session, enter **Ready to submit** to preview feedback. **Mark all reviewed and submit** marks all files and hunks in the pinned review and enters this preview at any time. Preserve annotations and show outstanding work separately from the public payload. Only explicit confirmation starts submission.
 
 - A fully confirmed [review submission](submission.md) ends the session. Posting an individual comment or reply immediately leaves the session open. A later review links back to this one.

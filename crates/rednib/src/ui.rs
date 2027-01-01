@@ -2234,7 +2234,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             (
                 " Review questions · Demo ",
                 controls.questions.text(),
-                "[Enter] Ask now  [Space] Select  [g] Source  [Up/Down] Question  [Esc] Back",
+                controls.questions.footer(),
                 &mut controls.questions.scroll,
             )
         };
