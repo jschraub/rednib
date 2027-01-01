@@ -228,8 +228,28 @@ fn probe(
     SignIn::Unknown
 }
 
+// A concurrent fork can inherit the writable script descriptor until exec.
+// Run the write-and-execute fixture alone to avoid ETXTBSY on Linux.
+#[cfg(test)]
+fn in_probe_process(test: &str) -> bool {
+    if std::env::var_os("REDNIB_PROBE_TEST").is_some() {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("REDNIB_PROBE_TEST", "1")
+        .args(["--exact", test])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && log.contains("1 passed"), "{log}");
+    false
+}
+
 #[test]
 fn readiness_bounds_output_and_waits_for_both_eof_and_success() {
+    if !in_probe_process("managed::readiness_bounds_output_and_waits_for_both_eof_and_success") {
+        return;
+    }
     use std::{os::unix::fs::PermissionsExt, time::Duration};
     let home = tempfile::tempdir().unwrap();
     let binary = home.path().join("opencode");
@@ -268,6 +288,9 @@ fn readiness_bounds_output_and_waits_for_both_eof_and_success() {
 
 #[test]
 fn abandoned_probe_closes_the_helpers_inherited_stdout() {
+    if !in_probe_process("managed::abandoned_probe_closes_the_helpers_inherited_stdout") {
+        return;
+    }
     use std::{
         os::unix::fs::PermissionsExt,
         time::{Duration, Instant},
