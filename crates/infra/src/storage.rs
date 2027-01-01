@@ -141,6 +141,39 @@ fn recovery_plan(dir: &Path, repo: Option<&str>, purge: bool, plan: &mut Plan) -
     }
     Ok(())
 }
+// A GitLab namespace can contain both projects and further subgroups.
+// Only the reserved leaf belongs to the cache. Never purge a namespace.
+fn projects(login: &Path, owner: &Path, gitlab: bool) -> io::Result<Vec<(String, PathBuf)>> {
+    let mut found = vec![];
+    let mut pending = vec![owner.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for child in children(&dir)? {
+            if gitlab && child.file_name().unwrap() != ":project" {
+                if child.is_dir()
+                    && child
+                        .file_name()
+                        .unwrap()
+                        .to_str()
+                        .is_some_and(github::name)
+                {
+                    pending.push(child);
+                }
+                continue;
+            }
+            let path = if gitlab { &dir } else { &child };
+            let name = path
+                .strip_prefix(login)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if crate::gitlab::project(&name) {
+                found.push((name, child));
+            }
+        }
+    }
+    Ok(found)
+}
+
 fn inventory(dir: &Path, repo: Option<&str>, now: i64, purge: Option<bool>) -> io::Result<Plan> {
     crate::backup::ready(dir)?;
     let mut plan = Plan::default();
@@ -186,16 +219,22 @@ fn inventory(dir: &Path, repo: Option<&str>, now: i64, purge: Option<bool>) -> i
     }
     for kind in ["offline", "git"] {
         for login in children(&dir.join(kind))? {
+            let account = login.file_name().unwrap().to_string_lossy();
+            let gitlab = account.strip_prefix("gitlab:");
+            let store_for = |name: &str| {
+                let root = dir.parent().ok_or(Error::other("Invalid workspace"))?;
+                let workspace = dir
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or(Error::other("Invalid workspace"))?;
+                match gitlab {
+                    Some(user) => crate::repository::Store::gitlab(root, workspace, user, name),
+                    None => crate::repository::Store::new(root, workspace, &account, name),
+                }
+            };
             for owner in children(&login)? {
-                for project in children(&owner)? {
-                    let name = format!(
-                        "{}/{}",
-                        owner.file_name().unwrap().to_string_lossy(),
-                        project.file_name().unwrap().to_string_lossy()
-                    );
-                    if !github::repository(&name)
-                        || repo.is_some_and(|r| !r.eq_ignore_ascii_case(&name))
-                    {
+                for (name, project) in projects(&login, &owner, gitlab.is_some())? {
+                    if repo.is_some_and(|r| !r.eq_ignore_ascii_case(&name)) {
                         continue;
                     }
                     let bytes = size(&project)?;
@@ -228,16 +267,7 @@ fn inventory(dir: &Path, repo: Option<&str>, now: i64, purge: Option<bool>) -> i
                             }
                         } else {
                             plan.git += bytes;
-                            let login = login.file_name().unwrap().to_string_lossy();
-                            let store = crate::repository::Store::new(
-                                dir.parent().unwrap(),
-                                dir.file_name()
-                                    .unwrap()
-                                    .to_str()
-                                    .ok_or(Error::other("Invalid workspace"))?,
-                                &login,
-                                &name,
-                            )?;
+                            let store = store_for(&name)?;
                             if !project.join("mutation.lock").is_file()
                                 && !project.join("last.json").is_file()
                             {
@@ -260,14 +290,7 @@ fn inventory(dir: &Path, repo: Option<&str>, now: i64, purge: Option<bool>) -> i
                     plan.git += bytes;
                     let checkouts = children(&project.join("checkouts"))?;
                     if !checkouts.is_empty() {
-                        let store = crate::repository::Store::new(
-                            dir.parent().ok_or(Error::other("Invalid workspace"))?,
-                            dir.file_name()
-                                .and_then(|s| s.to_str())
-                                .ok_or(Error::other("Invalid workspace"))?,
-                            &login.file_name().unwrap().to_string_lossy(),
-                            &name,
-                        )?;
+                        let store = store_for(&name)?;
                         for path in checkouts.into_iter().filter(|p| p.is_dir()) {
                             let id = path.file_name().unwrap().to_string_lossy();
                             let meta = path.with_extension("json");
@@ -331,6 +354,32 @@ pub fn maintain(dir: &Path, repo: Option<&str>, now: i64, apply: bool) -> io::Re
         }
     }
     Ok(plan)
+}
+#[test]
+fn nested_gitlab_inventory_preserves_sibling_namespaces() {
+    use crate::repository::Store;
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("work");
+    let gl = Store::gitlab(home.path(), "work", "sam", "org/team/app").unwrap();
+    let gh = Store::new(home.path(), "work", "sam", "org/team").unwrap();
+    for store in [&gl, &gh] {
+        fs::create_dir_all(&store.root).unwrap();
+        fs::write(store.root.join("mutation.lock"), "x").unwrap();
+    }
+    let foreign = gl.root.parent().unwrap().join("notes");
+    fs::write(&foreign, "personal").unwrap();
+    let plan = inventory(&dir, Some("org/team"), 0, Some(false)).unwrap();
+    assert_eq!(plan.paths, std::slice::from_ref(&gh.root));
+    let unrelated = gh.root.with_file_name("other project");
+    fs::create_dir(&unrelated).unwrap();
+    let plan = inventory(&dir, None, 0, Some(false)).unwrap();
+    assert_eq!(plan.git, 2);
+    assert!(plan.paths.contains(&gl.root));
+    fs::create_dir_all(gl.root.join("checkouts/dirty")).unwrap();
+    assert!(!inventory(&dir, None, 0, None).unwrap().blocked.is_empty());
+    fs::remove_dir_all(gl.root.join("checkouts")).unwrap();
+    purge(home.path(), Some("work"), None, 0, false, true).unwrap();
+    assert!(!gl.root.exists() && !gh.root.exists() && foreign.exists() && unrelated.exists());
 }
 #[test]
 fn discard_retention_and_isolation() {
