@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from terminal import session, command, receive, step, paste, header, DOWN, FRAME, palette_action
@@ -140,14 +141,27 @@ def workflow(test):
         scenario(test, mode)
 
 
-def scenario(test, mode):
-    with HTTPServer(("127.0.0.1", 0), Host) as host, tempfile.TemporaryDirectory() as home:
+@contextmanager
+def recording_host(mode):
+    with HTTPServer(("127.0.0.1", 0), Host) as host:
         host.writes = []
         host.compares = []
         host.reads = host.pages = 0
         host.mode = mode
         host.accepted, host.release = threading.Event(), threading.Event()
-        threading.Thread(target=host.serve_forever, daemon=True).start()
+        # The default half-second shutdown poll adds up across isolated scenarios.
+        worker = threading.Thread(target=host.serve_forever, kwargs={"poll_interval": 0.02})
+        worker.start()
+        try:
+            yield host
+        finally:
+            host.release.set()
+            host.shutdown()
+            worker.join()
+
+
+def scenario(test, mode):
+    with tempfile.TemporaryDirectory() as home, recording_host(mode) as host:
         args = [test, "--ignored", "--exact", "manual_review", "--nocapture"]
         with session(args, home, port=host.server_port, crash=mode=="crash") as (fd, process, initial):
             host.process = process
@@ -285,7 +299,6 @@ def scenario(test, mode):
                 updated = frame + receive(fd, b"FreshResult")
                 assert "Refreshing" not in header(updated, width=72, target=2)
                 process.terminate()
-        host.shutdown()
         assert host.pages
         if mode in ("push", "pending", *replies, *corrections):
             count = {"partial": 3, "quota": 1, "cancel": 1, "denied": 1}.get(mode, 0)

@@ -1,7 +1,12 @@
 name: Unit coverage
 on: pull_request
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 permissions:
   contents: read
+env:
+  CARGO_INCREMENTAL: '0'
 jobs:
   changed-lines:
     runs-on: ubuntu-latest
@@ -13,6 +18,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
+      # Instrumented artifacts live in a separate target directory and PR cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          workspaces: ". -> target/coverage"
       - run: python3 -m unittest discover -s checks -p test_coverage.py
       - run: python3 checks/coverage.py "$BASE"
         env:
