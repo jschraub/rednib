@@ -2418,7 +2418,11 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                     let state = match a.decision {
                         Decision::NeedsReview => "Needs review",
                         Decision::Investigating => "Investigating",
-                        Decision::Dismissed => "Handled · Dismissed",
+                        Decision::Dismissed => match a.scope {
+                            rednib_core::assessment::Scope::Occurrence => "Handled · Dismissed",
+                            rednib_core::assessment::Scope::Session => "Dismissed · Session",
+                            rednib_core::assessment::Scope::Change => "Dismissed · Change",
+                        },
                         Decision::Accepted => "Handled · Accepted",
                     };
                     let mut labels = vec![state];
@@ -2457,6 +2461,9 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                         ));
                         if app.state.review.is_some() {
                             lines.push(hotkeys("[c] Write a review draft  [p] Private note"));
+                            lines.push(hotkeys(
+                                "Dismiss repeats on these pins: [D] Session  [X] Change",
+                            ));
                         }
                         lines.push(hotkeys("[Space] Select for a bulk decision"));
                         for action in [

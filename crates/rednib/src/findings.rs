@@ -346,6 +346,8 @@ impl Panel {
                 request_wording: key == Char('a'),
             },
             Char('d') => Action::Dismiss,
+            Char('D') => Action::DismissSimilar(rednib_core::assessment::Scope::Session),
+            Char('X') => Action::DismissSimilar(rednib_core::assessment::Scope::Change),
             Char('i') => Action::Investigate,
             Char('r') => Action::Reopen,
             Char('b') => Action::ToggleBlocking,
@@ -383,8 +385,18 @@ impl Panel {
             *decisions = db
                 .update(s, |work, _, _| {
                     for f in &targets {
-                        work.assessments
-                            .update(&pins, f, decisions.get(f), action)?;
+                        if work
+                            .assessments
+                            .at(&pins)
+                            .map(|d| d.get(f))
+                            .unwrap_or_default()
+                            != decisions.get(f)
+                        {
+                            return Err("Finding changed in another terminal / reopen Findings");
+                        }
+                    }
+                    for f in &targets {
+                        work.assessments.update(&pins, f, action);
                     }
                     Ok(work.assessments.at(&pins).unwrap().clone())
                 })
@@ -398,7 +410,10 @@ impl Panel {
         if self.advance
             && matches!(
                 action,
-                Action::Accept { .. } | Action::Dismiss | Action::Investigate
+                Action::Accept { .. }
+                    | Action::Dismiss
+                    | Action::DismissSimilar(_)
+                    | Action::Investigate
             )
         {
             self.selected = (self.selected + 1) % count;
@@ -706,8 +721,10 @@ impl Controls {
         use KeyCode::*;
         // Deliberate assessment in an open diff is review work. Reading a
         // finding or browsing the inbox must never create a local session.
-        if matches!(key, Char('a' | 'd' | 's' | 'i' | 'b' | 'r' | 'u'))
-            && self.findings.demo
+        if matches!(
+            key,
+            Char('a' | 'd' | 'D' | 'X' | 's' | 'i' | 'b' | 'r' | 'u')
+        ) && self.findings.demo
             && self.findings.launch.is_none()
             && !self.findings.overview
             && !self.findings.details
@@ -814,6 +831,7 @@ impl Controls {
                 self.notice.clear();
             }
             _ if p.launch.is_some() => (),
+            Char('D' | 'X') if app.state.review.is_none() => (),
             Char('c' | 'p')
                 if !p.details
                     && app.state.review.is_some()
@@ -1257,6 +1275,70 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
     assert!(controls.findings.marked_findings.is_empty());
     let screen = draw(&mut controls);
     assert!(screen.contains("Likely duplicate") && screen.contains("Contrary evidence"));
+    press(&mut controls, 'D');
+    assert!(draw(&mut controls).contains("Dismissed · Session"));
+    assert!(
+        !controls
+            .findings
+            .assessment("default", first, 2)
+            .outstanding()
+    );
+    assert!(
+        controls
+            .findings
+            .assessment("default", first, 3)
+            .outstanding()
+    );
+    let pins = controls.findings.runs[run].report.pins.clone();
+    assert!(
+        controls
+            .local
+            .active
+            .as_ref()
+            .unwrap()
+            .work
+            .assessments
+            .for_next_session()
+            .at(&pins)
+            .is_none()
+    );
+    press(&mut controls, 'X');
+    assert!(draw(&mut controls).contains("Dismissed · Change"));
+    let mut peer = rednib_infra::sessions::Journal::open(&home.path().join("scopes")).unwrap();
+    let mut prior = peer
+        .start("demo", first, open.state.review.as_ref().unwrap())
+        .unwrap();
+    prior.work.assessments = controls
+        .local
+        .active
+        .as_ref()
+        .unwrap()
+        .work
+        .assessments
+        .clone();
+    peer.finish(&mut prior, false).unwrap();
+    let next = peer
+        .start("demo", first, open.state.review.as_ref().unwrap())
+        .unwrap();
+    let inherited = next.work.assessments.at(&pins).unwrap();
+    assert_eq!(inherited.originals().count(), 1);
+    assert!(
+        !inherited
+            .get(&controls.findings.runs[run].report.findings[2])
+            .outstanding()
+    );
+    let foreign = peer
+        .start("other", first, open.state.review.as_ref().unwrap())
+        .unwrap();
+    assert!(foreign.work.assessments.at(&pins).is_none());
+    press(&mut controls, 'u');
+    press(&mut controls, 'u');
+    assert!(
+        controls
+            .findings
+            .assessment("default", first, 2)
+            .outstanding()
+    );
     press(&mut controls, 'g');
     assert_eq!(controls.findings.marked_findings, BTreeSet::from([0, 2]));
     press(&mut controls, 'l');
