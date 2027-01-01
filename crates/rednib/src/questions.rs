@@ -39,14 +39,51 @@ struct Question {
     request: Option<Answer>,
 }
 impl Question {
-    fn state(&self) -> &'static str {
+    fn group(&self) -> usize {
         if self.due.is_some() {
-            "Investigating"
+            1
         } else if self.answers.is_empty() {
-            "Pending"
+            0
         } else {
-            "Answered"
+            2
         }
+    }
+    fn state(&self) -> &'static str {
+        ["Pending", "Investigating", "Answered"][self.group()]
+    }
+}
+impl crate::Controls {
+    pub fn question_key(&mut self, app: &mut rednib_app::App, key: KeyCode) {
+        let p = &mut self.questions;
+        if p.origin.is_none() && p.follow_up.is_none() && matches!(key, KeyCode::Char('e' | 'R')) {
+            let q = &p.rows[p.cursor];
+            if q.due.is_some() {
+                return;
+            }
+            p.open = false;
+            let Some(s) = self
+                .local
+                .active
+                .as_ref()
+                .filter(|s| s.work.items.get(q.index) == Some(&q.item))
+            else {
+                self.notice = "Question changed / reopen Review questions".into();
+                return;
+            };
+            if s.work.unfinished.iter().any(|(id, _)| *id == Some(q.index)) {
+                self.notice = "Finish the existing draft before editing this question".into();
+                return;
+            }
+            let mut item = q.item.clone();
+            if key == KeyCode::Char('R') {
+                item.destination = Destination::Note;
+                self.notice =
+                    "Remove from questions / Ctrl+S keep as a private note / Ctrl+D cancel".into();
+            }
+            self.local.editor = Some(crate::editor::Editor::new(item, Some(q.index)));
+            return;
+        }
+        p.navigate(app, key);
     }
 }
 impl Panel {
@@ -235,6 +272,11 @@ impl Panel {
                 }
             }
             PageDown => return self.scroll.move_by(5),
+            Tab => {
+                let index = self.rows[current].index;
+                self.rows.sort_by_key(Question::group);
+                self.cursor = self.rows.iter().position(|q| q.index == index).unwrap();
+            }
             PageUp => return self.scroll.move_by(-5),
             Up | Down | Char('J' | 'K') => {
                 self.invalid = false;
@@ -315,6 +357,16 @@ impl Panel {
         if q.marked {
             text.push_str("Selected for this batch\n");
         }
+        if self.rows.len() > 1 {
+            let mut counts = [0; 3];
+            for row in &self.rows {
+                counts[row.group()] += 1;
+            }
+            text.push_str(&format!(
+                "Pending {}   In progress {}   Answered {}   [Tab] Group by status\n",
+                counts[0], counts[1], counts[2]
+            ));
+        }
         if self.invalid {
             text.insert_str(
                 0,
@@ -343,6 +395,11 @@ impl Panel {
             text.insert_str(0, &format!("Follow-up: {input}▏\n\n"));
         }
         text.push_str("Enter asks selected questions independently, or just this one.\n[l] Toggle reference   [f] Follow up   [o] Second opinion   [Shift+J/K] Reorder");
+        if q.due.is_none() {
+            text.push_str(
+                "\n[e] Edit   [Shift+R] Remove from questions and keep as a private note",
+            );
+        }
         text
     }
 }
@@ -437,7 +494,45 @@ fn ask_now_saves_only_the_selected_instruction_and_retains_followups() {
     assert!(!p.poll(later()));
     p.ask_saved("default", &saved, 99);
     assert!(!p.poll(later()));
+    p.key(Char('J'));
+    p.key(Tab);
+    assert!(p.text().contains("Group by status") && p.text().contains("First question"));
+    c.question_key(&mut app, Char('e'));
+    let editor = c.local.editor.take().unwrap();
+    assert_eq!(editor.index, Some(0));
+    c.questions.show("default", &saved);
+    c.local
+        .active
+        .as_mut()
+        .unwrap()
+        .work
+        .unfinished
+        .push((Some(1), editor.item.clone()));
+    c.question_key(&mut app, Char('R'));
+    assert!(c.notice.contains("existing draft"));
+    c.local.active.as_mut().unwrap().work.unfinished.clear();
+    c.questions.show("default", &saved);
+    c.question_key(&mut app, Char('R'));
+    assert_eq!(
+        c.local.editor.as_ref().unwrap().item.destination,
+        Destination::Note
+    );
+    c.edit_key(KeyEvent::new(Char('s'), KeyModifiers::CONTROL));
+    assert_eq!(saved.work.items.len(), 2);
+    assert_eq!(
+        super::questions::saved(c.local.active.as_ref().unwrap()).count(),
+        1
+    );
+    c.questions.show("default", &saved);
+    c.question_key(&mut app, Char('e'));
+    assert!(c.notice.contains("changed"));
+    let p = &mut c.questions;
+    p.show("default", c.local.active.as_ref().unwrap());
+    assert!(!p.text().contains("Group by status"));
     p.key(Enter);
+    c.question_key(&mut app, Char('e'));
+    assert!(c.questions.open);
+    let p = &mut c.questions;
     p.rows[0].due = Some(Instant::now());
     c.local.active.as_mut().unwrap().id += 1;
     assert!(c.poll_findings(&app));
