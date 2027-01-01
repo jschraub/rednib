@@ -1,4 +1,6 @@
 //! Local capability discovery only. No prompts, authentication or provider calls.
+#[cfg(all(test, target_os = "linux"))]
+mod fixture;
 use super::{Probe, Review, UnixStream, executable, metadata};
 use std::{path::Path, time::Duration};
 
