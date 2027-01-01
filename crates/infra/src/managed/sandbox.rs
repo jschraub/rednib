@@ -47,24 +47,35 @@ impl Launch {
         let (feed, tx, cancel) = Feed::channel(&approved);
         let mut report = feed.report.clone();
         std::thread::spawn(move || {
-            let result = super::retry::execute(
-                &self.review,
-                &self.skills,
+            // Dropping the sender interrupts backoff and prevents any further
+            // attempt when a blocked probe finally returns.
+            let (stop, worker_cancel) = std::sync::mpsc::channel();
+            let result = bounded(
                 deadline,
-                &cancel,
-                &mut inspect,
-                |_, until, _| {
-                    approved
-                        .material(&self.workspace, &self.source)
-                        .map_err(|_| Interruption::Blocked)?;
-                    spawn(until).map(|c| Pending(Some(c)))
+                || !matches!(cancel.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+                move || {
+                    let child = super::retry::execute(
+                        &self.review,
+                        &self.skills,
+                        deadline,
+                        &worker_cancel,
+                        &mut inspect,
+                        |_, until, _| {
+                            approved
+                                .material(&self.workspace, &self.source)
+                                .map_err(|_| Interruption::Blocked)?;
+                            spawn(until).map(|c| Pending(Some(c)))
+                        },
+                    )?;
+                    Ok((self, approved, child, inspect))
                 },
             );
+            drop(stop);
             let reason = match result {
                 Err(reason) => format!("Launch stopped: {reason:?}"),
-                Ok(mut child) => {
+                Ok((launch, approved, mut child, inspect)) => {
                     let child = child.0.take().unwrap();
-                    if self
+                    if launch
                         .connect(approved, child, deadline, inspect, (tx.clone(), cancel))
                         .is_ok()
                     {
@@ -117,16 +128,18 @@ impl Launch {
                 {
                     return Err("Agent handshake interrupted");
                 }
-                let evidence = inspect();
-                let payload = payload(
-                    approval,
-                    &self.workspace,
-                    &self.source,
-                    &self.review,
-                    &evidence,
-                    &self.skills,
-                )
-                .map_err(|_| "Review requirements changed / check readiness")?;
+                let selected = approval
+                    .material(&self.workspace, &self.source)
+                    .map_err(|_| "Review requirements changed / check readiness")?;
+                let instructions = bounded(deadline, stopped, move || {
+                    super::preflight(&self.review, &inspect(), &self.skills)
+                        .map_err(|_| Interruption::Blocked)
+                })
+                .map_err(|reason| match reason {
+                    Interruption::Blocked => "Review requirements changed / check readiness",
+                    _ => "Launch interrupted",
+                })?;
+                let payload = review_body(instructions, selected);
                 if stopped() {
                     return Err("Launch interrupted");
                 }
@@ -137,6 +150,43 @@ impl Launch {
             },
         );
         Ok(())
+    }
+}
+
+// An OS call cannot be forcibly unwound. Keep the pipes and the only
+// reporting channel outside the callback. Drop late results (including
+// Pending children) without ever handing them to the next launch stage.
+fn bounded<T: Send + 'static>(
+    deadline: Instant,
+    cancelled: impl Fn() -> bool,
+    run: impl FnOnce() -> Result<T, Interruption> + Send + 'static,
+) -> Result<T, Interruption> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let remaining = || {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Interruption::Deadline);
+        }
+        if cancelled() {
+            return Err(Interruption::Cancelled);
+        }
+        Ok(left)
+    };
+    remaining()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(run());
+    });
+    loop {
+        let left = remaining()?;
+        match rx.recv_timeout(left.min(std::time::Duration::from_millis(5))) {
+            Ok(value) => {
+                remaining()?;
+                return value;
+            }
+            Err(RecvTimeoutError::Disconnected) => return Err(Interruption::Unknown),
+            Err(RecvTimeoutError::Timeout) => (),
+        }
     }
 }
 pub struct Sent(Approval);
@@ -282,7 +332,14 @@ fn payload(
 ) -> Result<serde_json::Value, Vec<&'static str>> {
     let selected = approved.material(workspace, source).map_err(|e| vec![e])?;
     let instructions = super::preflight(review, evidence, skills)?;
-    Ok(serde_json::json!({"instructions":instructions.text,"material":selected}))
+    Ok(review_body(instructions, selected))
+}
+
+fn review_body(
+    instructions: super::Instructions,
+    selected: &[rednib_core::context::Material],
+) -> serde_json::Value {
+    serde_json::json!({"instructions":instructions.text,"material":selected})
 }
 
 pub fn isolated_command() -> Command {
@@ -396,6 +453,84 @@ mod tests {
                 .spawn()
                 .map_err(|_| Unknown)
         };
+        assert_eq!(
+            bounded::<()>(until(), || false, || panic!("failed inspection")),
+            Err(Unknown)
+        );
+        assert_eq!(
+            bounded::<()>(Instant::now(), || false, || panic!()),
+            Err(Deadline)
+        );
+        // Hold each callback past the deadline. The reviewer must receive a
+        // terminal report before the callback can return, even after handshake.
+        for phase in ["inspection", "creation", "recheck", "cancel"] {
+            let (entered, wait) = std::sync::mpsc::channel();
+            let (resume, paused) = std::sync::mpsc::channel();
+            let paused = Arc::new(std::sync::Mutex::new(paused));
+            let block = move || {
+                entered.send(()).unwrap();
+                paused
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(4))
+                    .unwrap();
+            };
+            let observe = block.clone();
+            let mut initial = true;
+            let deadline = if phase == "cancel" {
+                until()
+            } else {
+                Instant::now() + Duration::from_millis(350)
+            };
+            let (started, launches) = std::sync::mpsc::channel();
+            let feed = launch().execute(
+                approval(),
+                deadline,
+                move || {
+                    if (initial && matches!(phase, "inspection" | "cancel"))
+                        || (!initial && phase == "recheck")
+                    {
+                        observe()
+                    }
+                    initial = false;
+                    ready()
+                },
+                move |_| {
+                    started.send(()).unwrap();
+                    let child = spawn("echo isolated; exec sleep 10")?;
+                    if phase == "creation" {
+                        block()
+                    }
+                    Ok(child)
+                },
+            );
+            wait.recv_timeout(Duration::from_secs(1)).unwrap();
+            if phase == "cancel" {
+                feed.stop.send(()).unwrap()
+            }
+            let report = feed.updates.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(report.status, Status::Incomplete);
+            assert!(report.limitations.iter().any(|v| v.to_lowercase().contains(
+                if phase == "cancel" {
+                    "cancelled"
+                } else {
+                    "deadline"
+                }
+            )));
+            resume.send(()).unwrap();
+            assert_eq!(
+                launches.recv_timeout(Duration::from_secs(1)),
+                if matches!(phase, "inspection" | "cancel") {
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+                } else {
+                    Ok(())
+                }
+            );
+            assert!(matches!(
+                feed.updates.recv_timeout(Duration::from_secs(1)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            ));
+        }
         let mut wrong = launch();
         wrong.workspace = "foreign".into();
         assert!(
@@ -554,6 +689,33 @@ mod tests {
             .is_err()
         );
         assert!(sink.is_empty());
+        let mut wrong = launch();
+        wrong.workspace = "different".into();
+        let feed = wrong
+            .start(
+                approval(),
+                spawn("echo isolated; exec sleep 10"),
+                Instant::now() + Duration::from_secs(3),
+                ready,
+            )
+            .unwrap();
+        assert!(report(feed).limitations[0].contains("requirements changed"));
+        supply(
+            approval(),
+            "work",
+            &source,
+            &Review::default(),
+            &ready(),
+            home.path(),
+            &mut sink,
+        )
+        .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&sink).unwrap();
+        assert_eq!(body["instructions"], serde_json::json!([]));
+        assert_eq!(
+            body["material"],
+            serde_json::json!(approval().material("work", &source).unwrap())
+        );
         let deadline = Instant::now() + Duration::from_secs(1);
         let blocked = large
             .start(
