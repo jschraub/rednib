@@ -155,6 +155,7 @@ fn required_guidance_stays_beneath_the_declared_skill_root() {
 
 pub struct Instructions {
     pub text: Vec<String>,
+    pub model: String,
 }
 
 /// Call again at every launch. Never return partial instructions when any gate fails.
@@ -168,10 +169,12 @@ pub fn preflight(
     let text = read_guidance(review, skills, &mut missing);
     blockers.extend(missing.iter().map(Requirement::reason));
     blockers.dedup();
-    if blockers.is_empty() {
-        Ok(Instructions { text })
-    } else {
-        Err(blockers)
+    match &evidence.verified_model {
+        Some(model) if blockers.is_empty() => Ok(Instructions {
+            text,
+            model: model.clone(),
+        }),
+        _ => Err(blockers),
     }
 }
 
@@ -316,6 +319,24 @@ fn probe(
     pair: std::io::Result<(UnixStream, UnixStream)>,
     stop: &Probe,
 ) -> SignIn {
+    metadata(
+        binary,
+        &["auth", "list", "--format", "json", "--standalone"],
+        timeout,
+        pair,
+        stop,
+    )
+    .as_deref()
+    .map_or(SignIn::Unknown, account)
+}
+
+fn metadata(
+    binary: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+    pair: std::io::Result<(UnixStream, UnixStream)>,
+    stop: &Probe,
+) -> Option<Vec<u8>> {
     use std::os::fd::OwnedFd;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -325,10 +346,10 @@ fn probe(
         reader.set_nonblocking(true)?;
         Ok((reader, writer))
     }) else {
-        return SignIn::Unknown;
+        return None;
     };
     let mut cmd = Command::new(binary);
-    cmd.args(["auth", "list", "--format", "json", "--standalone"])
+    cmd.args(args)
         .process_group(0)
         .current_dir("/")
         .env_clear()
@@ -352,11 +373,9 @@ fn probe(
     // reads before the probe and guidance reads after it hold no guard.
     let _running = stop.running.lock().unwrap();
     if stop.cancelled.load(std::sync::atomic::Ordering::Acquire) {
-        return SignIn::Unknown;
+        return None;
     }
-    let Ok(child) = cmd.spawn() else {
-        return SignIn::Unknown;
-    };
+    let child = cmd.spawn().ok()?;
     drop(cmd);
     finish_probe(child, reader, timeout, stop)
 }
@@ -366,7 +385,7 @@ fn finish_probe(
     mut reader: UnixStream,
     timeout: std::time::Duration,
     stop: &Probe,
-) -> SignIn {
+) -> Option<Vec<u8>> {
     use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
     use std::time::{Duration, Instant};
     let group = Pid::from_child(&child);
@@ -385,7 +404,7 @@ fn finish_probe(
                         finished = true;
                         break;
                     }
-                    Err(rustix::io::Errno::CHILD) => return SignIn::Unknown,
+                    Err(rustix::io::Errno::CHILD) => return None,
                     _ => (),
                 }
             }
@@ -414,9 +433,9 @@ fn finish_probe(
             && rustix::process::test_kill_process_group(group) == Err(rustix::io::Errno::SRCH));
     if finished && cleaned && success && !stop.cancelled.load(std::sync::atomic::Ordering::Acquire)
     {
-        account(&bytes)
+        Some(bytes)
     } else {
-        SignIn::Unknown
+        None
     }
 }
 
@@ -538,7 +557,7 @@ fn lost_probe_ownership_rejects_otherwise_valid_metadata() {
             std::time::Duration::from_secs(1),
             &Probe::default()
         ),
-        SignIn::Unknown
+        None
     );
 }
 
@@ -692,6 +711,95 @@ impl Probe {
         drop(self.running.lock().unwrap());
     }
 }
+fn model_status(binary: Option<&Path>, requested: &str, stop: &Probe) -> String {
+    if !requested
+        .strip_prefix("openai/")
+        .is_some_and(crate::github::name)
+    {
+        return "Unsupported review model / expected openai/model".into();
+    }
+    let bytes = binary.and_then(|path| {
+        metadata(
+            path,
+            &["models", "--standalone"],
+            std::time::Duration::from_secs(5),
+            UnixStream::pair(),
+            stop,
+        )
+    });
+    let unavailable = "OpenCode model list unavailable";
+    let Some(list) = bytes
+        .as_deref()
+        .and_then(|raw| std::str::from_utf8(raw).ok())
+    else {
+        return unavailable.into();
+    };
+    let mut found = false;
+    for entry in list.lines() {
+        if !entry.split_once('/').is_some_and(|(provider, id)| {
+            crate::github::name(provider)
+                && !id.is_empty()
+                && !id.contains([' ', '\t', '\0', '\x1b'])
+        }) {
+            return unavailable.into();
+        }
+        if entry == requested {
+            if found {
+                return "Ambiguous review model / check OpenCode settings".into();
+            }
+            found = true;
+        }
+    }
+    if found {
+        format!("Review model · {requested} listed / access unverified")
+    } else if list.is_empty() {
+        unavailable.into()
+    } else {
+        format!("Review model · {requested} missing / check OpenCode settings")
+    }
+}
+
+#[test]
+fn review_model_discovery_is_exact_and_never_grants_access() {
+    if !in_probe_process("managed::review_model_discovery_is_exact_and_never_grants_access") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let binary = home.path().join("opencode");
+    let stop = Probe::default();
+    let requested = "openai/review";
+    let check = |models: &str| {
+        fs::write(
+            &binary,
+            format!("#!/bin/sh\n[ \"$*\" = 'models --standalone' ] || exit 1\n{models}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        model_status(Some(&binary), requested, &stop)
+    };
+    for invalid in ["other/review", "openai/", "openai/private\ntext", "review"] {
+        assert!(model_status(None, invalid, &stop).starts_with("Unsupported"));
+    }
+    for (script, expected) in [
+        ("echo openai/review", "listed / access unverified"),
+        ("echo other/review; echo openai/review-small", "missing"),
+        ("echo openai/review; echo openai/review", "Ambiguous"),
+        ("echo openai/review; echo private", "unavailable"),
+        ("echo openai/review; exit 1", "unavailable"),
+        ("printf '\\377'", "unavailable"),
+        ("exit 0", "unavailable"),
+    ] {
+        let result = check(script);
+        assert!(
+            result.contains(expected) && !result.contains("private"),
+            "{result}"
+        );
+    }
+    stop.cancel();
+    assert!(check("echo openai/review").contains("unavailable"));
+}
+
 pub fn installed_status(review: &Review, stop: &Probe) -> String {
     let binary = std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
@@ -706,7 +814,7 @@ pub fn installed_status(review: &Review, stop: &Probe) -> String {
         sign_in: binary
             .as_deref()
             .map_or(SignIn::Unknown, |b| sign_in(b, stop)),
-        model_verified: false,
+        verified_model: None,
         policy_verified: false,
         isolation_verified: false,
         renewal_verified: false,
@@ -716,6 +824,9 @@ pub fn installed_status(review: &Review, stop: &Probe) -> String {
     let mut missing = Vec::new();
     read_guidance(review, &skills_root(), &mut missing);
     let mut lines = vec!["Manual review available / No inference requested\n".to_owned()];
+    if let Some(requested) = review.model.as_deref() {
+        lines.push(model_status(binary.as_deref(), requested, stop));
+    }
     lines.extend(missing.iter().map(Requirement::detail));
     lines.extend(evidence.blockers(review).into_iter().map(String::from));
     lines.join("\n")
@@ -764,7 +875,7 @@ fn recheck_before_each_release() {
     let mut evidence = Evidence {
         installed: true,
         sign_in: SignIn::Subscription,
-        model_verified: true,
+        verified_model: Some("test/fixture".into()),
         policy_verified: true,
         isolation_verified: true,
         renewal_verified: true,

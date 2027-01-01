@@ -42,7 +42,7 @@ impl Launch {
         approved: Approval,
         deadline: Instant,
         mut inspect: impl FnMut() -> Evidence + Send + 'static,
-        mut prepare: impl FnMut(Instant) -> Result<Command, Interruption> + Send + 'static,
+        mut prepare: impl FnMut(Instant, &str) -> Result<Command, Interruption> + Send + 'static,
     ) -> Feed {
         let (feed, tx, cancel) = Feed::channel(&approved);
         let mut report = feed.report.clone();
@@ -54,24 +54,33 @@ impl Launch {
                 deadline,
                 || !matches!(cancel.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
                 move || {
+                    // Pin the first verified default through retries and the
+                    // final check. A later change requires a new launch.
+                    let mut pinned = None;
                     let mut command = super::retry::execute(
                         &self.review,
                         &self.skills,
                         deadline,
                         &worker_cancel,
                         &mut inspect,
-                        |_, until, _| {
+                        |instructions, until, _| {
                             approved
                                 .material(&self.workspace, &self.source)
                                 .map_err(|_| Interruption::Blocked)?;
-                            prepare(until)
+                            let model = pinned.get_or_insert_with(|| instructions.model.clone());
+                            if *model != instructions.model {
+                                return Err(Interruption::Blocked);
+                            }
+                            prepare(until, model)
                         },
                     )?;
                     // retry::execute checks cancellation and the deadline
                     // again after preparation. No adapter code runs between
                     // spawning and installing the cleanup guard.
                     let child = command.spawn().map_err(|_| Interruption::Unknown)?;
-                    Ok((self, approved, Pending(Some(child)), inspect))
+                    let mut launch = self;
+                    launch.review.model = pinned;
+                    Ok((launch, approved, Pending(Some(child)), inspect))
                 },
             );
             drop(stop);
@@ -430,7 +439,7 @@ mod tests {
         let ready = || Evidence {
             installed: true,
             sign_in: SignIn::Subscription,
-            model_verified: true,
+            verified_model: Some("test/fixture".into()),
             policy_verified: true,
             isolation_verified: true,
             renewal_verified: true,
@@ -499,7 +508,7 @@ mod tests {
                     initial = false;
                     ready()
                 },
-                move |_| {
+                move |_, _| {
                     started.send(()).unwrap();
                     let command = prepare("echo isolated; exec sleep 10")?;
                     if phase == "creation" {
@@ -538,33 +547,34 @@ mod tests {
         let mut wrong = launch();
         wrong.workspace = "foreign".into();
         assert!(
-            last(wrong.execute(approval(), until(), ready, |_| panic!())).limitations[0]
+            last(wrong.execute(approval(), until(), ready, |_, _| panic!())).limitations[0]
                 .contains("Blocked")
         );
-        let feed = launch().execute(approval(), until(), ready, |_| {
+        let feed = launch().execute(approval(), until(), ready, |_, _| {
             Ok(Command::new("/bin/true"))
         });
         assert!(last(feed).limitations[0].contains("pipe"));
-        let feed = launch().execute(approval(), until(), ready, |_| {
+        let feed = launch().execute(approval(), until(), ready, |_, _| {
             Ok(Command::new("/missing/rednib-fixture"))
         });
         assert!(last(feed).limitations[0].contains("Unknown"));
         let mut default = launch();
         default.review.max_retries = None;
         assert!(
-            last(default.execute(approval(), until(), ready, move |_| Err(busy))).limitations[0]
+            last(default.execute(approval(), until(), ready, move |_, _| Err(busy))).limitations[0]
                 .contains("Transient")
         );
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = calls.clone();
-        let feed = launch().execute(approval(), until(), ready, move |_| {
+        let feed = launch().execute(approval(), until(), ready, move |_, _| {
             seen.fetch_add(1, Ordering::SeqCst);
             prepare("echo isolated; cat >/dev/null; echo retry; exit 1")
         });
         assert_eq!(last(feed).status, Status::Incomplete);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         let mut attempt = 0;
-        let feed=launch().execute(approval(),until(),ready,move|_|{
+        let feed=launch().execute(approval(),until(),ready,move|_,model|{
+            assert_eq!(model,"test/fixture");
             attempt+=1;
             if attempt==1{return Err(busy)}
             prepare(r#"echo isolated; cat >/dev/null; echo '{"type":"text","part":{"text":"{\"findings\":[]}"}}'"#)
@@ -585,16 +595,48 @@ mod tests {
                     ..ready()
                 }
             },
-            move |_| Err(busy),
+            move |_, _| Err(busy),
         );
         assert!(last(feed).limitations[0].contains("Authentication"));
+        for retry in [true, false] {
+            let mut first = true;
+            let mut prepared = false;
+            let feed = launch().execute(
+                approval(),
+                until(),
+                move || {
+                    let mut e = ready();
+                    if !first {
+                        e.verified_model = Some("test/replacement".into())
+                    }
+                    first = false;
+                    e
+                },
+                move |_, model| {
+                    assert_eq!(model, "test/fixture");
+                    assert!(!prepared);
+                    prepared = true;
+                    if retry {
+                        return Err(busy);
+                    }
+                    prepare("echo isolated; cat >/dev/null")
+                },
+            );
+            let result = last(feed);
+            assert_eq!(result.status, Status::Incomplete);
+            assert!(result.limitations[0].contains(if retry {
+                "Blocked"
+            } else {
+                "requirements changed"
+            }));
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let (resume, paused) = std::sync::mpsc::channel();
         let (reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
         reader
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
-        let feed = launch().execute(approval(), until(), ready, move |_| {
+        let feed = launch().execute(approval(), until(), ready, move |_, _| {
             let mut command = prepare("echo started >&2; echo isolated")?;
             command.stderr(std::os::fd::OwnedFd::from(writer.try_clone().unwrap()));
             tx.send(()).unwrap();
@@ -631,7 +673,7 @@ mod tests {
         let ready = || Evidence {
             installed: true,
             sign_in: SignIn::Subscription,
-            model_verified: true,
+            verified_model: Some("test/fixture".into()),
             policy_verified: true,
             isolation_verified: true,
             renewal_verified: true,
@@ -701,6 +743,27 @@ mod tests {
             .is_err()
         );
         assert!(sink.is_empty());
+        let mut requested = Review {
+            model: Some("test/fixture".into()),
+            ..Default::default()
+        };
+        assert!(super::super::preflight(&requested, &ready(), home.path()).is_ok());
+        for name in ["other/fixture", "test/other", "test/fixture-extra", ""] {
+            requested.model = Some(name.into());
+            assert!(
+                supply(
+                    approval(),
+                    "work",
+                    &source,
+                    &requested,
+                    &ready(),
+                    home.path(),
+                    &mut sink
+                )
+                .is_err()
+            );
+            assert!(sink.is_empty());
+        }
         let mut wrong = launch();
         wrong.workspace = "different".into();
         let feed = wrong
@@ -1053,7 +1116,7 @@ mod tests {
         let mut evidence = Evidence {
             installed: true,
             sign_in: SignIn::Subscription,
-            model_verified: true,
+            verified_model: Some("test/fixture".into()),
             policy_verified: true,
             isolation_verified: false,
             renewal_verified: true,

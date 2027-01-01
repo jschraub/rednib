@@ -518,6 +518,43 @@ mod tests {
     }
 
     #[test]
+    fn review_model_uses_profile_workspace_and_repository_precedence() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("config.toml");
+        fs::write(&file,"[review]\nprofile='backend'\n[profiles.backend]\nmodel='openai/profile'\n[workspace.review]\nmodel='openai/work'\n[workspace.overrides.'org/api'.review]\nmodel='openai/repo'").unwrap();
+        let cfg = resolve(&file, None, Some("org/api")).unwrap();
+        let mut setup = rednib_core::criteria::Setup::default();
+        let repo = cfg.criteria("org/api", &setup).unwrap();
+        assert_eq!(repo.review.model.as_deref(), Some("openai/repo"));
+        assert_eq!(repo.sources["model"], "repository");
+        assert_eq!(
+            cfg.criteria("org/other", &setup)
+                .unwrap()
+                .review
+                .model
+                .as_deref(),
+            Some("openai/work")
+        );
+        setup.review.profile = Some("backend".into());
+        assert_eq!(
+            cfg.criteria("org/api", &setup)
+                .unwrap()
+                .review
+                .model
+                .as_deref(),
+            Some("openai/profile")
+        );
+        setup.review.model = Some("openai/local".into());
+        assert_eq!(
+            cfg.criteria("org/api", &setup)
+                .unwrap()
+                .review
+                .model
+                .as_deref(),
+            Some("openai/local")
+        );
+    }
+    #[test]
     fn selected_profile_replaces_earlier_profile_without_leaking_fields() {
         use rednib_core::criteria::*;
         let d = tempfile::tempdir().unwrap();

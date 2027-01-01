@@ -45,7 +45,9 @@ pub enum SignIn {
 pub struct Evidence {
     pub installed: bool,
     pub sign_in: SignIn,
-    pub model_verified: bool,
+    /// Exact provider/model independently verified for this execution.
+    /// A model catalog entry alone is insufficient.
+    pub verified_model: Option<String>,
     pub policy_verified: bool,
     pub isolation_verified: bool,
     pub renewal_verified: bool,
@@ -76,7 +78,19 @@ impl Evidence {
             failures.push(reason)
         }
         for (valid, message) in [
-            (self.model_verified, "OpenAI provider and model unverified"),
+            (
+                self.verified_model.as_deref().is_some_and(|actual| {
+                    !actual.chars().any(|c| c.is_control() || c.is_whitespace())
+                        && actual.split_once('/').is_some_and(|(provider, id)| {
+                            !provider.is_empty() && !id.is_empty() && !id.contains('/')
+                        })
+                        && review
+                            .model
+                            .as_deref()
+                            .is_none_or(|requested| requested == actual)
+                }),
+                "OpenAI provider and model unverified",
+            ),
             (
                 self.policy_verified,
                 "Inherited permissions or organization policy unverified",

@@ -1071,7 +1071,8 @@ fn standalone_findings_reach_the_panel_during_manual_review() {
         .unwrap();
     let home = tempfile::tempdir().unwrap();
     let root = home.path().to_owned();
-    let prepare = move |_| {
+    let prepare = move |_, model: &str| {
+        assert_eq!(model, "test/fixture");
         let mut command = sandbox::isolated_command();
         command
             .args([
@@ -1088,7 +1089,7 @@ fn standalone_findings_reach_the_panel_during_manual_review() {
     let fixture = || Evidence {
         installed: true,
         sign_in: SignIn::Subscription,
-        model_verified: true,
+        verified_model: Some("test/fixture".into()),
         policy_verified: true,
         isolation_verified: true,
         renewal_verified: true,
