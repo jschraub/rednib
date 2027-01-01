@@ -1,9 +1,10 @@
 # Can Managed review reuse the installed OpenCode subscription?
 
-**Keep production disabled on OpenCode v2.6.7.** I could send one synthetic
+**Experiment on OpenCode v2.6.7.** I could send one synthetic
 review through the signed-in service while keeping credentials out of the
 review process. I found no supported way to require that service to use
-the subscription checked before sending code. This blocks [#94](https://github.com/jschraub/rednib/issues/94).
+the subscription checked before sending code. The [V1 decision](#v1-decision)
+below supersedes the original sandbox requirement.
 
 ## Standalone sign-in
 
@@ -69,19 +70,17 @@ Do not infer a count of billable calls from them.
   partial reply stream. Stopping the local client leaves the provider outcome
   unknown. Never automatically replay that request.
 
-## Decision required
+## V1 decision
 
-I recommend retaining the Managed guarantees. Require a supported service
-operation that checks an opaque expected account and subscription-only
-policy before dispatch, rejects mismatches, restricts destinations and
-auxiliary calls, and reports cancellation or an unknown outcome. Verify
-account switching and simultaneous renewal with disposable accounts before
-allowing real reviews. This requires upstream support or a different
-trusted provider integration.
+Trust the installed service to perform its documented account selection,
+routing and billing. Check available sign-in and model metadata before
+launch. Reject known mismatches. The active connection can change after
+preflight. Explain that limitation and never fall back to a key.
+[Upstream support](https://github.com/anomalyco/opencode/issues/78012)
+would strengthen these checks. V1 can proceed without it.
 
-The alternative is to explicitly trust the installed service with routing,
-active account selection and billing. That changes the protection promised
-to reviewers. Even with that decision, the fixed-prompt probe would still
-need a production adapter, review and writer separation, cancellation and
-recovery tests, and live acceptance under [#116](https://github.com/jschraub/rednib/issues/116).
-The probe grants no production permissions.
+The first [post-V1 follow-up](https://github.com/jschraub/rednib/issues/386)
+keeps the sandbox plan. The fixed-prompt probe grants no production
+permissions. The TUI still needs an authenticated adapter, separate review
+and writing roles, cancellation and recovery tests, and authorized live
+acceptance under [#116](https://github.com/jschraub/rednib/issues/116).

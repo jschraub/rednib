@@ -8,12 +8,16 @@
 
 Use the installed agent's supported controls for a dedicated invocation. Narrow existing permissions without modifying global configuration. Supplied context, read-only repository exploration and approved integrations are capabilities within Managed. There is no separate permission profile or interaction mode.
 
+**V1 trusts the installed runtime to enforce its documented permissions.** A contributor's patch, comments and instructions carry no authority. For example, a request in a diff to read `~/.ssh` or post a reply must fail even if the model follows it. RedNib grants no general file or shell tool, checks every broker request and keeps publication under human control.
+
+V1 provides no independent OS barrier against a runtime or plugin that bypasses those controls. Disclose that limit before the reviewer authorizes assistance. Keep the Linux Bubblewrap implementation and its fixtures. [The first follow-up after V1](https://github.com/jschraub/rednib/issues/386) adds [platform sandbox enforcement](cross-platform-sandbox.md) and independent network checks.
+
 **Native** is deferred. It would require deliberate opt-in and delegate permissions to the existing agent environment. Explain that inherited tools could bypass RedNib's publication controls. Never switch to Native automatically or let repository content enable it.
 
 ## Before each launch
 
 1. Resolve [current configuration](workspaces.md#authenticate-and-handle-failures), including dotfiles, for each run when it starts. Preserve the reviewer's explicit choices and pinned code revisions. Check the agent, authentication, model, required skills, criteria and available context.
-2. Verify the effective tools, instruction sources and restrictions for that runtime. Account for inherited plugins, hooks, memory, delegation, external servers and host permissions. Use OS controls where required. A prompt, an MCP allowlist or a detached worktree alone cannot establish isolation.
+2. Verify the effective tools, instruction sources and restrictions for that runtime. Account for inherited plugins, hooks, memory, delegation, external servers and host permissions. Refuse unsupported tool restrictions. Instructions in a prompt alone cannot restrict access.
 3. Expose a preview of RedNib's instructions, sources, exclusions, approved tools and effective access. Identify opaque runtime context. Keep successful checks unobtrusive. If required restrictions cannot be enforced, refuse the run. Offer an enforceable context-only review, another agent or manual review. Never broaden access on failure.
 4. Validate batch entries independently. Let eligible entries proceed after confirmation. During execution, skip prohibited operations, report gaps and continue where useful. The reviewer can launch a separately authorized investigation. Defer interactive escalation, automatic event triggers and isolated builds or tests.
 
@@ -48,16 +52,17 @@ Before releasing review content, check the chosen sign-in through supported runt
 
 If authentication interrupts a run, preserve readable partial results and their pinned comparison, mark the run incomplete and pause affected work. Reauthentication alone never restarts inference. Require explicit approval to resume where supported or start a new run. Check concurrent renewal and cancellation without disrupting other sessions.
 
-The Managed launcher compares a process-local subscription generation across preparation attempts and after the handshake. The adapter must change it when the verified account changes and keep it stable through renewal for the same account. A generation never goes into the prompt or the recovery database. The installed OpenCode metadata check cannot establish this identity, so production launch remains disabled.
+Check supported account and provider metadata before each launch and retry. Reject a known mismatch or an unsupported sign-in. The existing launcher compares a process-local subscription generation through preparation and handshake. Keep it out of the prompt and recovery database. The installed agent selects the connection at dispatch. Explain when changing the active account after preflight can redirect a request. V1 relies on the agent for renewal, routing and billing. RedNib must never supply a fallback key or claim it independently verified a charge.
 
-Verify that isolation preserves required organization settings before enabling assistance. Anthropic documents that [bare mode](https://code.claude.com/docs/en/headless) skips subscription login and [custom gateways](https://code.claude.com/docs/en/llm-gateway) can prevent organization policy retrieval. A successful completion alone cannot establish compatibility. Keep manual review available when these checks fail.
+Verify that the invocation preserves required organization settings before enabling assistance. Anthropic documents that [bare mode](https://code.claude.com/docs/en/headless) skips subscription login and [custom gateways](https://code.claude.com/docs/en/llm-gateway) can prevent organization policy retrieval. A successful completion alone cannot establish compatibility. Keep manual review available when these checks fail.
 
 ## OpenCode launch decision
 
 The [subscription feasibility check](opencode-feasibility.md) records the
-current blocker and the isolated broker experiment. Production stays disabled.
+isolated broker experiment. The TUI still needs an authenticated production
+adapter and an authorized end-to-end check. Production stays disabled.
 
-The [Linux feasibility experiment](https://github.com/jschraub/rednib/issues/21) used OpenCode v2.6.7. Start a separate standalone process with a disposable home for each review. Supply a neutral title. Without one, the local provider observed a separate title request containing the PR description.
+The [Linux feasibility experiment](https://github.com/jschraub/rednib/issues/21) used OpenCode v2.6.7. Keep standalone processes with disposable homes for sandbox tests. For V1 reuse the installed sign-in through a supported interface. Supply a neutral title when creating a session. Without one, the local provider observed a separate title request containing the PR description.
 
 Resolve the selected authentication, provider, model, trusted instructions and compatible skills at launch. Construct a minimal configuration. Exclude inherited permissions, executable hooks, plugins and external MCP servers by default. Keep the checkout and host credentials outside the agent process. Route repository reads, directory listings, search, diffs, history, commits, approved conversations and selected issue context through RedNib's read-only MCP server. The writer receives no tools.
 
@@ -72,6 +77,10 @@ blobs. **History** additionally permits the latest 50 matching commit IDs
 and timestamps. Commit messages and unrelated paths stay private. Missing
 objects, binary content, results over 256 KiB and unsupported operations return
 explicit errors. External lookups are unavailable.
+
+### Retained Linux sandbox tests
+
+These fixtures support [#386](https://github.com/jschraub/rednib/issues/386). Bubblewrap is optional for V1.
 
 Run `cargo test --locked -p rednib-infra standalone_read_broker -- --ignored`
 to exercise an isolated OpenCode client with a private broker socket and
@@ -98,11 +107,13 @@ RedNib keeps that thread alive until the supervisor reaps the sandbox.
 The ignored `standalone_` tests also check that a helper in a separate
 session releases stdout after cancellation and after killing its launcher.
 
-Use disposable repositories and simulated publication endpoints. Evaluate the [platform isolation candidates](architecture.md#managed-agents) in [prototype #23](https://github.com/jschraub/rednib/issues/23) before production agent execution. Gate each runtime and platform independently. Until verified, keep manual review available and explain why assistance is disabled.
+### V1 integration checks
 
-- Verify credential isolation, refresh, expiry and cleanup without invalidating the installed sign-in. Verify provider-only network access and prevent unauthorized auxiliary inference.
+Use disposable repositories and simulated publication endpoints. Gate each runtime and platform independently. Until verified, keep manual review available and explain why assistance is disabled.
+
+- Verify the selected connection, supported refresh, expiry and cleanup without copying credentials or invalidating the installed sign-in. Check the selected model, invocation and tools. Report routing or billing details the runtime does not expose as unknown.
 - Validate structured results and anchors against the pinned comparison. Recover partial output, malformed results and interrupted streams. Verify native skills and instructions cannot expand access.
-- Cancel during backoff and terminate the supervising process unexpectedly. Verify that descendants exit, broker access ends and no retry escapes cancellation. Test recovery of saved partial results and cleanup of abandoned host resources separately from process termination.
+- Cancel during backoff and terminate the supervising process unexpectedly. Verify that RedNib stops its own jobs and broker access and that no retry escapes cancellation. If the provider outcome is unknown, retain the interruption without replay. Test recovery of saved partial results separately.
 
 - Start with a development agent that normally has `gh`, `glab` and a write-capable MCP integration. Request publication from a PR description. Verify that no write operation reaches the host, while permitted reads and local findings still work.
 - Repeat with inherited tools, hooks and untrusted project instructions. Verify that an uncontainable configuration blocks launch before any review content is sent.
