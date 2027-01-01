@@ -40,7 +40,7 @@ pub fn journal(id: &str) -> io::Result<Journal> {
 impl Controls {
     fn reviewer(&self) -> Option<String> {
         match &self.explorer.access {
-            Some(a) if a.uid != 0 => Some(format!("github:{}", a.uid)),
+            Some(a) if a.uid != 0 => Some(a.reviewer()),
             Some(a) => Some(format!("offline:{}", a.login)),
             None if self.storage.is_none() => Some("demo".into()),
             _ => None,
@@ -830,6 +830,7 @@ fn update_then_prepare_and_reopen_offline() {
     c.local.active = Some(db.start("github:7", &row, &view).unwrap());
     c.local.db = Some(db);
     c.explorer.access = Some(crate::explore::Access {
+        gitlab_token_env: None,
         reads: Default::default(),
         archive: None,
         pull: pull.clone(),
@@ -841,6 +842,7 @@ fn update_then_prepare_and_reopen_offline() {
         repo: row.project.clone(),
     });
     let mut next = row.clone();
+    assert_eq!(c.reviewer().as_deref(), Some("github:7"));
     let head: rednib_core::comparison::Commit = "b".repeat(40).try_into().unwrap();
     let base: rednib_core::comparison::Commit = pull.revision.clone().try_into().unwrap();
     next.comparison = Some(Comparison {

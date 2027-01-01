@@ -131,6 +131,7 @@ fn independent(dir: &Path) -> io::Result<u64> {
 }
 #[derive(Clone, Debug)]
 pub struct Store {
+    host: &'static str,
     pub(crate) root: PathBuf,
     pub(crate) offline: PathBuf,
     pub repo: String,
@@ -299,10 +300,32 @@ impl Store {
             return Err(io::Error::other("Invalid repository scope"));
         }
         Ok(Self {
+            host: "github.com",
             root: root.join(workspace).join("git").join(login).join(repo),
             offline: root.join(workspace).join("offline").join(login).join(repo),
             repo: repo.into(),
         })
+    }
+    pub fn gitlab(root: &Path, workspace: &str, login: &str, repo: &str) -> io::Result<Self> {
+        if !crate::gitlab::project(repo)
+            || !crate::github::name(login)
+            || !crate::github::name(workspace)
+        {
+            return Err(io::Error::other("Invalid GitLab project scope"));
+        }
+        // Neither colon can occur in a validated account or project component.
+        let scope = PathBuf::from(format!("gitlab:{login}"))
+            .join(repo)
+            .join(":project");
+        Ok(Self {
+            host: "gitlab.com",
+            root: root.join(workspace).join("git").join(&scope),
+            offline: root.join(workspace).join("offline").join(scope),
+            repo: repo.into(),
+        })
+    }
+    pub fn is_gitlab(&self) -> bool {
+        self.host == "gitlab.com"
     }
     pub(crate) fn lock(&self) -> io::Result<Mutation> {
         fs::create_dir_all(&self.root)?;
@@ -357,12 +380,14 @@ impl Store {
                 "Unknown transfer size; confirm possible full fallback",
             ));
         }
-        let remote = if ssh {
-            format!("git@github.com:{}.git", self.repo)
+        self.stage(pins, &self.remote(ssh), full, stop)
+    }
+    fn remote(&self, ssh: bool) -> String {
+        if ssh {
+            format!("git@{}:{}.git", self.host, self.repo)
         } else {
-            format!("https://github.com/{}.git", self.repo)
-        };
-        self.stage(pins, &remote, full, stop)
+            format!("https://{}/{}.git", self.host, self.repo)
+        }
     }
     fn matches(&self, path: &Path) -> bool {
         if !path.join(".git").exists() {
@@ -385,9 +410,9 @@ impl Store {
                 return false;
             };
             [
-                "https://github.com/",
-                "git@github.com:",
-                "ssh://git@github.com/",
+                format!("https://{}/", self.host),
+                format!("git@{}:", self.host),
+                format!("ssh://git@{}/", self.host),
             ]
             .iter()
             .any(|prefix| {
@@ -425,7 +450,7 @@ impl Store {
         let path = path.canonicalize()?;
         if !self.matches(&path) {
             return Err(io::Error::other(
-                "Local mapping does not match GitHub repository",
+                "Local mapping does not match repository host and path",
             ));
         }
         let url = reqwest::Url::from_directory_path(path)
@@ -546,6 +571,25 @@ pub(crate) mod tests {
                 target: id,
             },
         )
+    }
+    #[test]
+    fn gitlab_cache_requires_a_matching_remote_and_survives_clone_removal() {
+        let (root, dev, github, pins) = fixture();
+        let store = Store::gitlab(root.path(), "work", "sam", "org/ui").unwrap();
+        assert!(Store::gitlab(root.path(), "work", "sam", "org/../ui").is_err());
+        assert_ne!(store.root, github.root);
+        assert_ne!(store.offline, github.offline);
+        assert_eq!(store.remote(false), "https://gitlab.com/org/ui.git");
+        let cancelled = Arc::new(AtomicBool::new(true));
+        assert!(store.fetch(&pins, false, true, true, &cancelled).is_err());
+        assert_eq!(github.remote(true), "git@github.com:org/ui.git");
+        output(&dev, &["remote", "add", "origin", &github.remote(false)]).unwrap();
+        assert!(!store.matches(&dev));
+        output(&dev, &["remote", "set-url", "origin", &store.remote(true)]).unwrap();
+        assert!(!github.matches(&dev));
+        store.seed(&pins, &dev, &Stop::default()).unwrap();
+        fs::remove_dir_all(dev).unwrap();
+        assert_eq!(store.read(&pins.head, "file", 50).unwrap(), b"original\n");
     }
     #[test]
     fn seed_survives_deletion_and_leaves_dirty_index_alone() {

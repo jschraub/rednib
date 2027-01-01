@@ -1293,10 +1293,14 @@ impl Live {
     }
     fn enter(&mut self, p: Pull, c: &mut Controls) {
         self.opened = Some(p.id);
-        if !self.source.gitlab
-            && let Some(uid) = self.source.uid
+        let open = if self.source.gitlab {
+            rednib_infra::repository::Store::gitlab
+        } else {
+            rednib_infra::repository::Store::new
+        };
+        if let Some(uid) = self.source.uid
             && let Some(root) = settings::location("XDG_STATE_HOME", ".local/state")
-            && let Ok(store) = rednib_infra::repository::Store::new(
+            && let Ok(store) = open(
                 &root,
                 c.storage.as_deref().unwrap_or("default"),
                 &self.source.login,
@@ -1304,6 +1308,7 @@ impl Live {
             )
         {
             c.explorer.access = Some(crate::explore::Access {
+                gitlab_token_env: self.source.config.gitlab_token_env.clone(),
                 reads: self.source.reads.clone(),
                 pull: p.clone(),
                 archive: None,
@@ -1505,7 +1510,7 @@ impl Live {
                     if let Some(a) = &c.explorer.access
                         && let Some(storage) = &c.storage
                         && let Ok(mut db) = crate::local::journal(storage)
-                        && let Ok(Some(id)) = db.unfinished(&format!("github:{}", a.uid), row)
+                        && let Ok(Some(id)) = db.unfinished(&a.reviewer(), row)
                         && let Ok(session) = db.claim(id, false)
                     {
                         c.notice = format!("Resumed review {id}");
@@ -1862,6 +1867,7 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
     live.after_input(&mut app, &mut c);
     assert!(app.state.review.is_none() && c.notice.contains("preview"));
     let original = std::fs::read_to_string(&fake).unwrap();
+    c.storage = Some("default".into());
     let pull = &mut live.pulls[0];
     pull.base_revision = "a".repeat(40);
     pull.target_revision = "b".repeat(40);
@@ -1891,7 +1897,9 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
             .unwrap()
             .contains("RedNibDiff")
     );
-    assert!(c.explorer.access.is_none());
+    let access = c.explorer.access.as_ref().unwrap();
+    assert_eq!(access.reviewer(), "gitlab:7");
+    assert!(access.publication_client().is_err());
     assert_eq!(app.changes[0].files[0].path, "lib.rs");
     let number = app.changes[0].number.take();
     terminal
@@ -1942,6 +1950,7 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
             .unwrap()
             .starts_with("https://gitlab.com/team/api/-/blob/")
     );
+    check_gitlab_updates(&mut c, &mut app, &fake, &original, &page);
     let mut moved = live.pulls.clone();
     moved[0].target_revision = "d".repeat(40);
     live.accept_metadata(moved, &app, &mut c);
@@ -2156,6 +2165,36 @@ esac"#);
     }
     assert!(app.changes[0].comparison.is_some(), "{}", c.notice);
     assert!(app.changes[0].files[0].lines.is_empty());
+    let access = c.explorer.access.as_ref().unwrap();
+    assert_eq!(access.reviewer(), "github:7");
+    assert!(access.connect(Default::default()).is_ok());
+    let comparison = app.changes[0].comparison.clone().unwrap();
+    assert!(
+        access
+            .source(&comparison.pins.head, "file", Default::default(), 40)
+            .is_err()
+    );
+    assert!(
+        access
+            .prepare(
+                comparison,
+                vec!["changed".into(), "--confirm".into()],
+                Default::default()
+            )
+            .is_err()
+    );
+    c.explorer
+        .action(
+            &mut app.changes[0],
+            app.state.review.as_mut().unwrap(),
+            "revisions",
+        )
+        .unwrap();
+    let started = std::time::Instant::now();
+    while c.explorer.poll(&mut app).is_none() {
+        assert!(started.elapsed().as_secs() < 4);
+        std::thread::yield_now();
+    }
     assert!(app.changes[0].excerpt.ends_with(&"a".repeat(40)));
     drop(github);
     let args = [
@@ -2187,6 +2226,147 @@ esac"#);
             .title,
         "Fix input"
     );
+}
+
+#[cfg(test)]
+fn check_gitlab_updates(
+    c: &mut Controls,
+    app: &mut App,
+    fake: &std::path::Path,
+    original: &str,
+    page: &str,
+) {
+    let access = c.explorer.access.clone().unwrap();
+    let pinned = app.changes[0].comparison.clone().unwrap();
+    access
+        .prepare(pinned.clone(), vec![], Default::default())
+        .unwrap();
+    let mut saved = Controls::default();
+    saved.storage = Some("default".into());
+    let changed = vec!["changed".into(), "--confirm".into()];
+    std::fs::write(fake, "#!/bin/sh\nexit 1").unwrap();
+    let mut added = pinned.clone();
+    added.files[0].status = "added".into();
+    assert!(
+        access
+            .prepare(added, changed.clone(), Default::default())
+            .is_err()
+    );
+    assert!(
+        access
+            .prepare(pinned.clone(), changed.clone(), Default::default())
+            .is_err()
+    );
+    assert!(
+        access
+            .prepare(
+                pinned.clone(),
+                vec!["before".into(), "--confirm".into()],
+                Default::default()
+            )
+            .is_err()
+    );
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    assert!(
+        access
+            .prepare(pinned.clone(), changed.clone(), stopped)
+            .is_err()
+    );
+    std::fs::write(fake,r#"#!/bin/sh
+body=$(/bin/cat)
+printf '%s\n' "$body" >> "$HOME/blobs"
+echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"project":{"id":"gid://gitlab/Project/8","fullPath":"team/api","repository":{"blobs":{"nodes":[{"path":"lib.rs","rawSize":"3","rawTextBlob":"abc"}]}}}}}'
+"#).unwrap();
+    access
+        .prepare(pinned.clone(), changed, Default::default())
+        .unwrap();
+    let bodies = std::fs::read_to_string(fake.with_file_name("blobs")).unwrap();
+    assert_eq!(bodies.lines().count(), 2);
+    assert!(bodies.contains(pinned.pins.base.id()) && bodies.contains(pinned.pins.head.id()));
+    let mut offline = App::load(&rednib_infra::Demo);
+    let args = [
+        "offline",
+        "gitlab:sam",
+        "team/api",
+        "12",
+        pinned.pins.head.id(),
+    ]
+    .map(String::from);
+    crate::explore::reopen(&args, &mut offline, &mut saved).unwrap();
+    assert_eq!(offline.changes[0].comparison.as_ref(), Some(&pinned));
+    assert!(saved.gitlab && saved.explorer.gitlab);
+    assert_eq!(
+        saved
+            .explorer
+            .access
+            .as_ref()
+            .unwrap()
+            .source(&pinned.pins.head, "lib.rs", Default::default(), 10)
+            .unwrap(),
+        b"abc"
+    );
+    let mut wrong = args.clone();
+    wrong[1] = "sam".into();
+    assert!(crate::explore::reopen(&wrong, &mut offline, &mut saved).is_err());
+    assert!(
+        c.explorer
+            .action(
+                &mut app.changes[0],
+                app.state.review.as_mut().unwrap(),
+                "delta"
+            )
+            .is_err()
+    );
+    let inbox=original.replace("\"targetBranch\":\"main\"",&format!(r#""targetBranch":"main","diffHeadSha":"{}","diffRefs":{{"baseSha":"{}","startSha":"{}","headSha":"{}"}}"#,pinned.pins.head.id(),pinned.pins.base.id(),pinned.pins.target.id(),pinned.pins.head.id()));
+    let script = inbox.replace(
+        "/bin/cat >/dev/null",
+        &format!(
+            r#"case "$(/bin/cat)" in
+*RedNibDiff*) printf '%s\n' '{page}'; exit 0;;
+esac"#
+        ),
+    );
+    let mut run = |script: &str, expected: &str| {
+        std::fs::write(fake, script).unwrap();
+        c.explorer.pending = None;
+        c.explorer
+            .action(
+                &mut app.changes[0],
+                app.state.review.as_mut().unwrap(),
+                "revisions",
+            )
+            .unwrap();
+        let start = std::time::Instant::now();
+        let note = loop {
+            if let Some(note) = c.explorer.poll(app) {
+                break note;
+            }
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::yield_now();
+        };
+        assert!(note.contains(expected), "{note}");
+        assert_eq!(app.changes[0].comparison.as_ref(), Some(&pinned));
+    };
+    run("#!/bin/sh\nexit 1", "Cannot verify");
+    run(
+        &script.replace("MergeRequest/31", "MergeRequest/32"),
+        "identity changed",
+    );
+    run(&inbox, "unavailable");
+    run(&script, "Current");
+    run(&script.replace("\"main\"", "\"release\""), "Retargeted");
+    run(
+        &script
+            .replace(pinned.pins.head.id(), &"d".repeat(40))
+            .replace("lib.rs", "vendor/lib.rs"),
+        "ancestry unknown",
+    );
+    assert!(
+        c.explorer.pending.as_ref().unwrap().0.files[0]
+            .lines
+            .is_empty()
+    );
+    c.explorer.pending = None;
 }
 
 fn repository_rows(repos: &[Repo], pins: &std::collections::BTreeSet<u64>) -> Vec<Change> {

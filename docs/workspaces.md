@@ -66,7 +66,19 @@ hosted diff without a Git checkout. Each page must match the account,
 project, merge request, target branch and base/start/head commit IDs
 from the inbox. If a revision moves, refresh and reopen. Esc returns to
 the inbox. Collapsed and oversized patches remain unavailable. This
-view supports browsing. GitLab publication is still unavailable.
+view supports local review. GitLab publication is still unavailable.
+
+Use **Check new revisions** to inspect a newer comparison before applying
+an update. Full-file reads use the original path at the pinned base and
+the new path at the pinned head. GitLab.com Git caches are separate from
+GitHub caches. Git uses its own SSH or HTTPS authentication. A fork commit
+unavailable through the target project remains unavailable.
+
+Save a patch snapshot with **Save offline snapshot**. To include source,
+choose **Save changed files offline** in the review. Reopen it with
+`rednib offline gitlab:sam studio/tools/editor 42 HEAD_SHA` using the full
+pinned head ID. GitLab snapshots retain changed files. Whole-tree
+preparation remains unavailable.
 
 ## Select a workspace
 
