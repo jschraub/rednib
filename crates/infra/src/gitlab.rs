@@ -13,6 +13,18 @@ pub fn project(path: &str) -> bool {
     path.contains('/') && path.len() <= 1024 && path.split('/').all(name)
 }
 
+pub fn parse_url(url: &str) -> Option<(String, u64)> {
+    let path = url.strip_prefix("https://gitlab.com/")?;
+    let (path, iid) = path
+        .strip_suffix('/')
+        .unwrap_or(path)
+        .rsplit_once("/-/merge_requests/")?;
+    if !project(path) || !iid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((path.into(), number(iid).ok()?))
+}
+
 #[derive(Deserialize)]
 struct User {
     username: String,
@@ -28,6 +40,7 @@ struct Pipeline {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Merge {
+    state: String,
     id: String,
     iid: String,
     title: String,
@@ -97,10 +110,20 @@ fn id(value: &str, kind: &str) -> Result<u64, Failure> {
     )
 }
 
-fn page(mut cli: Command, path: &str, cursor: Option<&str>) -> Result<Response, Failure> {
+fn page(
+    mut cli: Command,
+    path: &str,
+    cursor: Option<&str>,
+    target: Option<u64>,
+) -> Result<Response, Failure> {
     let body = serde_json::json!({
         "query": include_str!("gitlab.graphql"),
-        "variables": {"project": path, "after": cursor}
+        "variables": {
+            "project": path,
+            "after": cursor,
+            "iids": target.map(|n| [n.to_string()]),
+            "state": if target.is_some() { "all" } else { "opened" }
+        }
     });
     let mut child = cli
         .current_dir("/")
@@ -136,16 +159,20 @@ pub fn inbox(
     login: &str,
     uid: Option<u64>,
     path: &str,
+    target: Option<u64>,
     token_env: Option<&str>,
     stop: &AtomicBool,
 ) -> Result<(u64, Vec<Pull>), Failure> {
-    read_inbox(login, uid, path, token_env, stop, || Command::new("glab"))
+    read_inbox(login, uid, path, target, token_env, stop, || {
+        Command::new("glab")
+    })
 }
 
 fn read_inbox(
     login: &str,
     uid: Option<u64>,
     path: &str,
+    target: Option<u64>,
     token_env: Option<&str>,
     stop: &AtomicBool,
     command: impl Fn() -> Command,
@@ -158,7 +185,7 @@ fn read_inbox(
                 .ok_or(Failure::Credentials)
         })
         .transpose()?;
-    collect(login, uid, path, stop, |cursor| {
+    let result = collect(login, uid, path, stop, |cursor| {
         let mut cli = command();
         cli.env_clear().envs(std::env::vars_os().filter(|(key, _)| {
             matches!(
@@ -177,8 +204,14 @@ fn read_inbox(
         if let Some(value) = &token {
             cli.env("GITLAB_TOKEN", value);
         }
-        page(cli, path, cursor)
-    })
+        page(cli, path, cursor, target)
+    })?;
+    match (target, result.1.as_slice()) {
+        (Some(_), []) => Err(Failure::Denied),
+        (Some(n), [mr]) if mr.number == n => Ok(result),
+        (None, rows) if rows.iter().all(|p| p.outcome.is_none()) => Ok(result),
+        _ => Err(Failure::Invalid),
+    }
 }
 
 fn collect(
@@ -231,6 +264,11 @@ fn collect(
                 return Err(Failure::Invalid);
             }
             pulls.push(Pull {
+                outcome: match mr.state.as_str() {
+                    "opened" => None,
+                    "merged" | "closed" | "locked" => Some(mr.state),
+                    _ => return Err(Failure::Invalid),
+                },
                 id,
                 number,
                 repo_id,
@@ -277,7 +315,7 @@ mod tests {
             "project":{"id":"gid://gitlab/Project/8","fullPath":PATH,"mergeRequests":{
                 "pageInfo":{"hasNextPage":more,"endCursor":"cursor"},
                 "nodes":[{"id":format!("gid://gitlab/MergeRequest/{}",100+n),"iid":n.to_string(),
-                    "title":"Check input","draft":true,"sourceBranch":"fix","targetBranch":"main",
+                    "title":"Check input","state":"opened","draft":true,"sourceBranch":"fix","targetBranch":"main",
                     "createdAt":"2026-11-01T12:00:00Z","updatedAt":"2026-11-02T12:00:00Z",
                     "reviewers":{"nodes":[{"username":"sam"}]},"assignees":{"nodes":[]},
                     "author":{"username":"ren"},"approved":false,"headPipeline":{"status":"RUNNING"},
@@ -415,7 +453,7 @@ mod tests {
             c.args(["-c", script, "glab"]);
             c
         };
-        let response=page(fake(r#"[ "$*" = "api --hostname gitlab.com graphql --input -" ] && grep -q 'query RedNibInbox' && echo '{"data":null}'"#),PATH,None).unwrap();
+        let response=page(fake(r#"[ "$*" = "api --hostname gitlab.com graphql --input -" ] && grep -q 'query RedNibInbox' && echo '{"data":null}'"#),PATH,None,None).unwrap();
         assert!(response.data.is_none());
         for (status, error) in [
             (401, Failure::Rejected),
@@ -429,6 +467,7 @@ mod tests {
                         "cat >/dev/null; echo private-{status} >&2; exit 1"
                     )),
                     PATH,
+                    None,
                     None
                 )
                 .err(),
@@ -436,11 +475,11 @@ mod tests {
             );
         }
         assert_eq!(
-            page(Command::new("/missing/glab"), PATH, None).err(),
+            page(Command::new("/missing/glab"), PATH, None, None).err(),
             Some(Failure::MissingTool)
         );
         assert_eq!(
-            page(fake("cat >/dev/null; echo private"), PATH, None).err(),
+            page(fake("cat >/dev/null; echo private"), PATH, None, None).err(),
             Some(Failure::Invalid)
         );
         assert_eq!(
@@ -448,6 +487,7 @@ mod tests {
                 "sam",
                 None,
                 PATH,
+                None,
                 Some("REDNIB_MISSING_TOKEN_TEST"),
                 &AtomicBool::new(false)
             ),
@@ -458,11 +498,60 @@ mod tests {
             (None, r#"[ -z "$GITLAB_TOKEN" ]"#),
         ] {
             let script = format!("cat >/dev/null; {check} && echo '{}'", fixture(1, false));
-            let (user, rows) = read_inbox("sam", None, PATH, env, &AtomicBool::new(false), || {
-                fake(&script)
-            })
+            let (user, rows) = read_inbox(
+                "sam",
+                None,
+                PATH,
+                None,
+                env,
+                &AtomicBool::new(false),
+                || fake(&script),
+            )
             .unwrap();
             assert_eq!((user, rows.len()), (7, 1));
         }
+    }
+    #[test]
+    fn links_request_only_the_expected_iid() {
+        assert_eq!(
+            parse_url("https://gitlab.com/team/sub/api/-/merge_requests/12/"),
+            Some((PATH.into(), 12))
+        );
+        for bad in [
+            "https://gitlab.com.evil/team/api/-/merge_requests/12",
+            "https://gitlab.com/a/../api/-/merge_requests/1",
+            "https://gitlab.com/team/api/-/merge_requests/+1",
+            "https://gitlab.com/team/api/-/merge_requests/0",
+            "https://gitlab.com/team/api/-/merge_requests/1?x",
+            "https://gitlab.com/team/api",
+        ] {
+            assert_eq!(parse_url(bad), None)
+        }
+        let read = |value: &Value| {
+            read_inbox(
+                "sam",
+                Some(7),
+                PATH,
+                Some(12),
+                None,
+                &AtomicBool::new(false),
+                || {
+                    let mut c = Command::new("/bin/sh");
+                    c.arg("-c").arg(format!(
+                        r#"grep -F '"iids":["12"]' | grep -Fq '"state":"all"' && echo '{value}'"#
+                    ));
+                    c
+                },
+            )
+        };
+        let mut v = fixture(12, false);
+        let nodes = "/data/project/mergeRequests/nodes";
+        v.pointer_mut(nodes).unwrap()[0]["state"] = json!("merged");
+        assert_eq!(read(&v).unwrap().1[0].outcome.as_deref(), Some("merged"));
+        assert_eq!(read(&fixture(13, false)), Err(Failure::Invalid));
+        v.pointer_mut(nodes).unwrap()[0]["state"] = json!("unexpected");
+        assert_eq!(read(&v), Err(Failure::Invalid));
+        *v.pointer_mut(nodes).unwrap() = json!([]);
+        assert_eq!(read(&v), Err(Failure::Denied));
     }
 }

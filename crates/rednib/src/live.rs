@@ -76,7 +76,14 @@ impl Source {
         let filtered = !self.views.current.query.is_empty();
         (c.inbox_label, c.inbox_back) = match self.repo.as_deref() {
             None => ("Repositories", None),
-            Some(_) if self.target.is_some() => ("Linked pull request", Some("repository")),
+            Some(_) if self.target.is_some() => (
+                if self.gitlab {
+                    "Linked merge request"
+                } else {
+                    "Linked pull request"
+                },
+                Some("repository"),
+            ),
             Some(_) if filtered => ("Filtered", Some("filter")),
             Some(_) if self.hidden => ("Hidden", Some("hidden")),
             Some(_) if self.section == Section::Mine => ("Mine", Some("inbox")),
@@ -209,6 +216,7 @@ impl Source {
                 &self.login,
                 self.uid,
                 self.repo.as_deref().ok_or(Failure::Invalid)?,
+                self.target,
                 token,
                 &self.cancelled,
             )?;
@@ -445,12 +453,12 @@ impl Live {
             .first()
             .is_some_and(|s| matches!(s.as_str(), "open" | "follow"))
         {
-            let (repo, number) = args
-                .get(1)
-                .and_then(|url| rednib_infra::github::parse_url(url))
-                .ok_or(io::Error::other(
-                    "Expected https://github.com/OWNER/REPO/pull/NUMBER",
-                ))?;
+            let (host, repo, number) =
+                args.get(1)
+                    .and_then(|url| crate::change_url(url))
+                    .ok_or(io::Error::other(
+                        "Expected a GitHub pull request or GitLab merge request URL",
+                    ))?;
             let workspace = &c
                 .resolved
                 .as_ref()
@@ -459,16 +467,19 @@ impl Live {
                 ))?
                 .workspace;
             let login = match &args[2..] {
-                [] => workspace
-                    .github
-                    .clone()
-                    .ok_or(io::Error::other("Specify --github LOGIN"))?,
-                [flag, login] if flag == "--github" => login.clone(),
-                _ => return Err(io::Error::other("Use open URL [--github LOGIN]")),
+                [] => if host == "--gitlab" {
+                    &workspace.gitlab
+                } else {
+                    &workspace.github
+                }
+                .clone()
+                .ok_or_else(|| io::Error::other(format!("Specify {host} LOGIN")))?,
+                [flag, login] if flag == host => login.clone(),
+                _ => return Err(io::Error::other(format!("Use open URL [{host} LOGIN]"))),
             };
             follow_on_open = args[0] == "follow";
             target = Some(number);
-            args = vec!["--github".into(), login, repo];
+            args = vec![host.into(), login, repo];
         }
         if args.is_empty()
             && let Some(resolved) = &c.resolved
@@ -1540,7 +1551,9 @@ impl Live {
                         self.action("follow", app, c);
                         self.follow_on_open = false;
                     }
-                    if app.state.selected.is_some() {
+                    if self.source.gitlab {
+                        app.state.preview_hidden = false;
+                    } else if app.state.selected.is_some() {
                         let _ = app.dispatch(rednib_core::Action::Open);
                         self.after_input(app, c);
                     }
@@ -1645,7 +1658,7 @@ fn gitlab_inbox_keeps_cached_rows_separate_from_github() {
     .unwrap();
     std::fs::write(&fake,r#"#!/bin/sh
 /bin/cat >/dev/null
-echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"project":{"id":"gid://gitlab/Project/8","fullPath":"team/api","mergeRequests":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"gid://gitlab/MergeRequest/31","iid":"12","title":"Fix input","draft":true,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","sourceBranch":"fix","targetBranch":"main","reviewers":{"nodes":[]},"assignees":{"nodes":[]},"userPermissions":{"canApprove":false,"createNote":true}}]}}}}'
+echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"project":{"id":"gid://gitlab/Project/8","fullPath":"team/api","mergeRequests":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"gid://gitlab/MergeRequest/31","iid":"12","state":"opened","title":"Fix input","draft":true,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","sourceBranch":"fix","targetBranch":"main","reviewers":{"nodes":[]},"assignees":{"nodes":[]},"userPermissions":{"canApprove":false,"createNote":true}}]}}}}'
 "#).unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut c = Controls::default();
@@ -1742,6 +1755,40 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
             .is_none()
     );
     drop(live);
+    let link = "https://gitlab.com/team/api/-/merge_requests/12";
+    for invalid in [
+        vec!["open", "bad"],
+        vec!["open", link, "--github", "sam"],
+        vec!["open", "https://github.com/team/api/pull/12"],
+    ] {
+        assert!(
+            Live::start(
+                &mut app,
+                &mut c,
+                invalid.into_iter().map(String::from).collect()
+            )
+            .is_err()
+        );
+    }
+    for verb in ["open", "follow"] {
+        let mut launch = vec![verb.into(), link.into()];
+        if verb == "follow" {
+            launch.extend(["--gitlab".into(), "sam".into()]);
+        }
+        let mut linked = Live::start(&mut app, &mut c, launch).unwrap().unwrap();
+        wait(&mut linked, &mut app, &mut c);
+        assert_eq!(c.inbox_label, "Linked merge request");
+        assert!(!app.state.preview_hidden && app.state.review.is_none());
+        assert_eq!(app.changes[0].number, Some(12));
+        assert_eq!(
+            linked.decisions.get(&31).is_some_and(|d| d.followed),
+            verb == "follow"
+        );
+        assert_eq!(c.inbox_back, Some("repository"));
+        linked.action("repository", &mut app, &mut c);
+        assert_eq!(c.inbox_label, "Merge requests");
+        wait(&mut linked, &mut app, &mut c);
+    }
     std::fs::write(fake, "#!/bin/sh\necho private >&2\nexit 1\n").unwrap();
     let mut cached = Live::start(&mut app, &mut c, args).unwrap().unwrap();
     assert_eq!(app.changes[0].id, 31);
@@ -1781,6 +1828,26 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
     wait(&mut github, &mut app, &mut c);
     assert_eq!(app.changes[0].title, "GitHub only");
     assert!(app.changes[0].excerpt.ends_with(&"a".repeat(40)));
+    drop(github);
+    let args = [
+        "open",
+        "https://github.com/team/api/pull/12",
+        "--github",
+        "sam",
+    ];
+    let mut linked = Live::start(
+        &mut app,
+        &mut c,
+        args.into_iter().map(String::from).collect(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(c.inbox_label, "Linked pull request");
+    let (tx, rx) = mpsc::channel();
+    tx.send(Ok(Page::Pulls(7, Discovery::default()))).unwrap();
+    linked.pending = Some(rx);
+    wait(&mut linked, &mut app, &mut c);
+    assert!(app.state.review.is_none() && app.changes.is_empty());
     assert_eq!(
         Cache::open(&dir, "gitlab:sam")
             .unwrap()

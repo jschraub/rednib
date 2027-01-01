@@ -396,15 +396,18 @@ def gitlab_fixture(home):
     cli = home / "glab"
     cli.write_text("""#!/bin/sh
 [ "$*" = "api --hostname gitlab.com graphql --input -" ] || exit 1
-/bin/cat >/dev/null
-/bin/cat "$HOME/page.json"
+if /usr/bin/grep -Fq '"iids":["41"]' ; then
+    /bin/cat "$HOME/link.json"
+else
+    /bin/cat "$HOME/page.json"
+fi
 """)
     cli.chmod(0o700)
     rows = []
     for i, title in enumerate(["Preserve the cursor when switching files", "Retry interrupted downloads",
                                "Handle an empty response body"]):
         rows.append(dict(id=f"gid://gitlab/MergeRequest/{100+i}", iid=str(42-i),
-                         title=title, draft=i == 1, sourceBranch="fix/cursor", targetBranch="main",
+                         title=title, state="opened", draft=i == 1, sourceBranch="fix/cursor", targetBranch="main",
                          author={"username": ["lee", "pat", "alex"][i]}, approved=False,
                          createdAt="2026-05-12T00:00:00Z", updatedAt="2026-05-14T00:00:00Z",
                          description="Remember each file’s position when returning from another tab.",
@@ -414,6 +417,8 @@ def gitlab_fixture(home):
                 project=dict(id="gid://gitlab/Project/9", fullPath="studio/tools/editor",
                              mergeRequests=dict(pageInfo={"hasNextPage": False}, nodes=rows)))
     (home / "page.json").write_text(json.dumps({"data": data}))
+    data["project"]["mergeRequests"]["nodes"] = [dict(rows[1], state="merged")]
+    (home / "link.json").write_text(json.dumps({"data": data}))
 
 
 def gitlab_inbox(binary, home):
@@ -425,6 +430,16 @@ def gitlab_inbox(binary, home):
         assert "editor  !41" in header(data, target=3)
         data += step(fd, b"\r")
         assert "editor  !41" in header(data, target=3)
+        os.write(fd, b"q")
+    link = "https://gitlab.com/studio/tools/editor/-/merge_requests/41"
+    with session([binary, "open", link], home) as (fd, _, data):
+        data = completed(fd, data, lambda d: "merged" in header(d, target=5))
+        assert "Linked merge request" in header(data)
+        assert "editor  !41" in header(data, target=3)
+        assert "!42" not in header(data, target=4)
+        data += step(fd, b"\x1b")
+        data = completed(fd, data, lambda d: "!42" in header(d, target=4))
+        assert "Merge requests" in header(data)
         os.write(fd, b"q")
     (home / "page.json").unlink()
     with session([binary, "--gitlab", "sam", "studio/tools/editor"], home) as (fd, _, data):

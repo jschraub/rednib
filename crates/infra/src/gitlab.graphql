@@ -1,11 +1,11 @@
-query RedNibInbox($project: ID!, $after: String) {
+query RedNibInbox($project: ID!, $after: String, $iids: [String!], $state: MergeRequestState!) {
   currentUser { id username }
   project(fullPath: $project) {
     id fullPath
-    mergeRequests(state: opened, first: 25, after: $after) {
+    mergeRequests(state: $state, iids: $iids, first: 25, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        id iid title description draft createdAt updatedAt
+        id iid state title description draft createdAt updatedAt
         sourceBranch targetBranch diffHeadSha
         author { username }
         reviewers(first: 100) { nodes { username } }

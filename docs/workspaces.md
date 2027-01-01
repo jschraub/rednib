@@ -27,6 +27,13 @@ project on each page and keeps the last complete snapshot during an outage.
 GitLab and GitHub use separate caches for the same login and project.
 When both are configured, GitHub opens by default. Use `--gitlab` to switch.
 
+`rednib open https://gitlab.com/studio/tools/editor/-/merge_requests/41`
+previews one merge request, including a closed or merged one. Append
+`--gitlab LOGIN` to select the account explicitly. Esc returns to the
+project inbox. Use `follow` in place of `open` to save a local follow
+without changing GitLab subscriptions. The link leaves the cached list of
+open merge requests intact.
+
 This first GitLab inbox previews open merge requests. `!42` means merge
 request 42 in this project. Comment and approval permissions describe the
 last refresh. Pinned diffs and publication are unavailable in this view.
