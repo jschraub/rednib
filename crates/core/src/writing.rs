@@ -8,7 +8,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize)]
 pub enum Style {
     #[default]
     Direct,
@@ -31,6 +31,7 @@ impl Style {
 }
 
 /// The complete input to the demo writer. No session, source or tool handles.
+#[derive(Serialize)]
 pub struct Request<'a> {
     pub evidence: &'a Finding,
     pub style: Style,
