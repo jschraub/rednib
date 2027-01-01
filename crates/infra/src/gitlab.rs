@@ -296,7 +296,8 @@ mod tests {
             count += 1;
             match cursor {
                 None => parse(fixture(1, true)),
-                Some("cursor") => {
+                Some(cursor) => {
+                    assert_eq!(cursor, "cursor");
                     let mut v = fixture(2, false);
                     let m = &mut v["data"]["project"]["mergeRequests"]["nodes"][0];
                     for key in ["userPermissions", "headPipeline", "author", "approved"] {
@@ -304,7 +305,6 @@ mod tests {
                     }
                     parse(v)
                 }
-                _ => panic!(),
             }
         })
         .unwrap();
