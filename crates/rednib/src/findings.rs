@@ -81,23 +81,6 @@ pub struct Panel {
     pub more: bool,
 }
 impl Panel {
-    pub fn recover(
-        &mut self,
-        root: &std::path::Path,
-        label: &str,
-        app: &App,
-    ) -> std::io::Result<()> {
-        let db = rednib_infra::managed::recovery::Recovery::open(root, label)?;
-        self.runs = db.restore(&app.changes)?;
-        self.recovery = Some(db);
-        Ok(())
-    }
-    pub(crate) fn checkpoint(&self) -> std::io::Result<()> {
-        if let Some(db) = &self.recovery {
-            db.save(&self.runs, self.queued.iter().map(|j| &j.approval))?;
-        }
-        Ok(())
-    }
     pub fn queue_action_available(&self, action: QueueAction, workspace: &str, c: &Change) -> bool {
         use QueueAction::*;
         let waiting = self.queued(workspace, c);
@@ -202,6 +185,23 @@ impl Panel {
     }
     pub fn eligible(&self) -> usize {
         self.proposed.len()
+    }
+    pub fn recover(
+        &mut self,
+        root: &std::path::Path,
+        label: &str,
+        app: &App,
+    ) -> std::io::Result<()> {
+        let db = rednib_infra::managed::recovery::Recovery::open(root, label)?;
+        self.runs = db.restore(&app.changes)?;
+        self.recovery = Some(db);
+        Ok(())
+    }
+    pub(crate) fn checkpoint(&self) -> std::io::Result<()> {
+        if let Some(db) = &self.recovery {
+            db.save(&self.runs, self.queued.iter().map(|j| &j.approval))?;
+        }
+        Ok(())
     }
     fn active_count(&self) -> usize {
         self.runs
