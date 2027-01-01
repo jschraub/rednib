@@ -696,6 +696,8 @@ struct Team {
 }
 #[derive(Deserialize)]
 struct Remote {
+    // An unavailable or malformed optional extension must not drop the PR.
+    stack: Option<serde_json::Value>,
     state: String,
     merged_at: Option<String>,
     #[serde(default)]
@@ -714,11 +716,40 @@ struct Remote {
     requested_reviewers: Vec<Person>,
     assignees: Vec<Person>,
 }
+fn membership(raw: serde_json::Value) -> Option<rednib_core::inbox::Membership> {
+    #[derive(Deserialize)]
+    struct Native {
+        id: u64,
+        number: u64,
+        position: u32,
+        size: u32,
+        base: Ref,
+    }
+    let s: Native = serde_json::from_value(raw).ok()?;
+    if s.id == 0
+        || s.number == 0
+        || s.position == 0
+        || s.position > s.size
+        || s.base.branch.is_empty()
+        || s.base.branch.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(rednib_core::inbox::Membership {
+        id: s.id,
+        number: s.number,
+        position: s.position,
+        size: s.size,
+        base: s.base.branch,
+        revision: s.base.sha.try_into().ok()?,
+    })
+}
 impl Remote {
     fn convert(self, login: &str) -> Result<Pull, Failure> {
         let repo = self.base.repo.ok_or(Failure::Invalid)?;
         let me = |u: &Person| u.login.eq_ignore_ascii_case(login);
         Ok(Pull {
+            stack: self.stack.and_then(membership),
             outcome: if self.merged_at.is_some() {
                 Some("merged".into())
             } else if self.state == "closed" {
@@ -954,6 +985,70 @@ mod tests {
         assert_eq!(api.repositories().unwrap().len(), 2);
         let api = fake("sam", vec![WHO, first, "broken"]).unwrap();
         assert_eq!(api.repositories().unwrap_err(), Failure::Invalid);
+    }
+    #[test]
+    fn native_membership_survives_cache_and_partial_visibility() {
+        let mut row = serde_json::json!({
+            "id":91,"number":9,"state":"open","user":{"login":"ren"},"title":"Keep focus",
+            "draft":false,"created_at":"","updated_at":"","head":{"sha":"a".repeat(40),"ref":"topic"},
+            "base":{"sha":"b".repeat(40),"ref":"parent","repo":{"id":1,"full_name":"org/ui"}},
+            "assignees":[],"labels":[],"requested_reviewers":[],
+            "stack":{"id":313,"number":42,"position":2,"size":3,"base":{"ref":"main","sha":"c".repeat(40)}}
+        });
+        let list = serde_json::json!([row]).to_string();
+        let single = row.to_string();
+        let api = fake("sam", vec![WHO, &list, &single]).unwrap();
+        let pulls = api.pulls("org/ui").unwrap();
+        assert_eq!(pulls[0], api.pull("org/ui", 9).unwrap());
+        let home = tempfile::tempdir().unwrap();
+        let mut cache = crate::cache::Cache::open(home.path(), "sam").unwrap();
+        cache.coordinate("org/ui", 1).unwrap();
+        cache.commit(7, "org/ui", &pulls, 1).unwrap();
+        let cached = cache.load("org/ui").unwrap().unwrap();
+        let pull = &cached.pulls[0];
+        let member = pull.row(1).inbox_row.unwrap().stack.unwrap();
+        assert_eq!(
+            (member.id, member.number, member.position, member.size),
+            (313, 42, 2, 3)
+        );
+        assert_eq!(member.base, "main");
+        assert_eq!(member.revision.id(), "c".repeat(40));
+        assert_eq!(pull.target, "parent");
+        assert_eq!(pull.target_revision, "b".repeat(40));
+        let valid = row["stack"].clone();
+        for (key, value) in [
+            ("id", 0),
+            ("number", 0),
+            ("position", 0),
+            ("position", 4),
+            ("size", 0),
+        ] {
+            row["stack"] = valid.clone();
+            row["stack"][key] = value.into();
+            assert!(membership(row["stack"].clone()).is_none());
+        }
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!(null),
+            serde_json::json!("unknown"),
+        ] {
+            row["stack"] = bad;
+            let pull = serde_json::from_value::<Remote>(row.clone())
+                .unwrap()
+                .convert("sam")
+                .unwrap();
+            assert!(pull.stack.is_none());
+            assert_eq!(pull.number, 9);
+        }
+        for (name, sha) in [
+            ("", "a".repeat(40)),
+            ("bad\nref", "a".repeat(40)),
+            ("main", "short".into()),
+        ] {
+            let mut invalid = valid.clone();
+            invalid["base"] = serde_json::json!({"ref":name,"sha":sha});
+            assert!(membership(invalid).is_none());
+        }
     }
     #[test]
     fn simulated_connected_inbox() {
