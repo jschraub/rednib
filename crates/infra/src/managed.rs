@@ -16,52 +16,141 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Only accept ordinary instruction text. Native executable skills need separate verification.
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, openat, statat};
+
+/// Open relative to the inspected directory. A replacement between checking
+/// and reading must neither redirect to a symlink nor block on a pipe.
 fn markdown(path: &Path) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
+    if !matches!(path.extension()?.to_str()?, "md" | "markdown") {
+        return None;
+    }
+    markdown_at(rustix::fs::CWD, path)
+}
+fn markdown_at(dir: impl std::os::fd::AsFd, path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let before = statat(&dir, path, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile {
+        return None;
+    }
+    let file = fs::File::from(
+        openat(
+            &dir,
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?,
+    );
+    let meta = file.metadata().ok()?;
     if !meta.is_file()
         || meta.len() > 65536
-        || !matches!(path.extension()?.to_str()?, "md" | "markdown")
+        || meta.mode() & 0o111 != 0
+        || meta.ino() != before.st_ino
+        || meta.dev() != before.st_dev as u64
     {
         return None;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o111 != 0 {
-            return None;
-        }
-    }
     let mut text = String::new();
-    fs::File::open(path)
-        .ok()?
-        .take(65537)
-        .read_to_string(&mut text)
-        .ok()?;
+    (&file).take(65537).read_to_string(&mut text).ok()?;
+    unchanged(&meta, &file.metadata().ok()?)?;
     (!text.trim().is_empty() && text.len() <= 65536 && !text.contains('\0')).then_some(text)
 }
 
+fn unchanged(before: &fs::Metadata, after: &fs::Metadata) -> Option<()> {
+    use std::os::unix::fs::MetadataExt;
+    (before.len() == after.len()
+        && before.modified().ok()? == after.modified().ok()?
+        && before.mode() == after.mode())
+    .then_some(())
+}
+
 fn instruction_only(root: &Path, name: &str) -> Option<String> {
-    let dir = if crate::github::name(name) {
-        root.join(name)
+    use std::path::Component;
+    if !root.is_absolute() {
+        return None;
+    }
+    let relative = if crate::github::name(name) {
+        Path::new(name)
     } else {
-        PathBuf::from(name)
+        let path = Path::new(name).strip_prefix(root).ok()?;
+        if path.ends_with("SKILL.md") {
+            path.parent()?
+        } else {
+            path
+        }
     };
-    if !dir.is_absolute()
-        || !dir
-            .canonicalize()
-            .ok()?
-            .starts_with(root.canonicalize().ok()?)
-        || !fs::symlink_metadata(&dir).ok()?.is_dir()
-    {
+    if relative.as_os_str().is_empty() {
         return None;
     }
-    let mut files = dir.read_dir().ok()?;
-    let entry = files.next()?.ok()?;
-    if files.next().is_some() || entry.file_name() != "SKILL.md" {
-        return None;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut dir = rustix::fs::open(root, flags, Mode::empty()).ok()?;
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            return None;
+        };
+        dir = openat(&dir, part, flags | OFlags::NOFOLLOW, Mode::empty()).ok()?;
     }
-    markdown(&entry.path())
+    let check = || {
+        let mut found = false;
+        for entry in Dir::read_from(&dir).ok()? {
+            match entry.ok()?.file_name().to_bytes() {
+                b"." | b".." => (),
+                b"SKILL.md" => found = true,
+                _ => return None,
+            }
+        }
+        found.then_some(())
+    };
+    check()?;
+    let text = markdown_at(&dir, Path::new("SKILL.md"))?;
+    check()?;
+    Some(text)
+}
+
+#[test]
+fn required_guidance_stays_beneath_the_declared_skill_root() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let folder = root.join("team/review");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("SKILL.md");
+    fs::write(&file, "review instructions").unwrap();
+    let original = file.metadata().unwrap();
+    let read = |path: &Path| instruction_only(root, path.to_str().unwrap());
+    assert_eq!(read(&folder).as_deref(), Some("review instructions"));
+    assert_eq!(read(&file), read(&folder));
+    assert!(read(&root.join("SKILL.md")).is_none());
+    let config = root.join("config.toml");
+    fs::write(&config, "[review]\nskills=['./team/review/SKILL.md']").unwrap();
+    let resolved = crate::config::resolve(&config, None, Some("org/api")).unwrap();
+    let mut blockers = Vec::new();
+    assert_eq!(
+        read_guidance(&resolved.settings.review, root, &mut blockers),
+        ["review instructions"]
+    );
+    assert!(blockers.is_empty());
+    assert!(instruction_only(Path::new("relative"), "review").is_none());
+    assert!(read(&root.join("team/../team/review")).is_none());
+    symlink(root.join("team"), root.join("alias")).unwrap();
+    assert!(read(&root.join("alias/review")).is_none());
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(unchanged(&original, &file.metadata().unwrap()).is_none());
+    fs::write(&file, "changed").unwrap();
+    assert!(unchanged(&original, &file.metadata().unwrap()).is_none());
+    assert!(read(&folder).is_none());
+    fs::remove_file(&file).unwrap();
+    let criteria = root.join("criteria.md");
+    symlink(&criteria, &file).unwrap();
+    for value in ["", "rules\0private", &"x".repeat(65537), "approved"] {
+        fs::write(&criteria, value).unwrap();
+        assert_eq!(markdown(&criteria).is_some(), value == "approved");
+        assert!(read(&folder).is_none());
+    }
+    assert!(markdown(&root.join("script.sh")).is_none());
+    fs::remove_file(&file).unwrap();
+    rustix::fs::mkfifoat(rustix::fs::CWD, &file, Mode::RUSR).unwrap();
+    assert!(read(&folder).is_none());
 }
 
 pub struct Instructions {
