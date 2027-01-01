@@ -28,23 +28,32 @@ pub struct Access {
     pub repo: String,
 }
 impl Access {
+    fn read_host<T>(
+        &self,
+        stop: Arc<AtomicBool>,
+        read: impl FnOnce(
+            &dyn rednib_app::hosts::ReviewHost<Failure = rednib_infra::github::Failure>,
+        ) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if self.archive.is_some() {
+            return Err("Offline review".into());
+        }
+        let provider = rednib_infra::hosts::registered(self.store.host())?;
+        let github = || crate::authenticate(&self.reads, &self.login, &self.credential);
+        let host = (provider.connect)(rednib_infra::hosts::Connection {
+            login: &self.login,
+            uid: self.uid,
+            token_env: self.gitlab_token_env.as_deref(),
+            github: &github,
+            stop,
+        });
+        read(host.as_ref())
+    }
     pub(crate) fn discussions(
         &self,
         stop: Arc<AtomicBool>,
     ) -> Result<rednib_core::discussion::Discussion, String> {
-        if self.store.is_gitlab() {
-            return rednib_infra::gitlab::discussion(
-                &self.login,
-                self.uid,
-                &self.pull,
-                self.gitlab_token_env.as_deref(),
-                &stop,
-            )
-            .map_err(|_| "Check GitLab access and the pinned merge request version".into());
-        }
-        self.connect(stop)?
-            .discussion(&self.repo, self.pull.number, self.pull.id)
-            .map_err(|e| e.advice().into())
+        self.read_host(stop, |host| host.discussions(&self.pull))
     }
     pub fn reviewer(&self) -> String {
         format!(
@@ -72,36 +81,7 @@ impl Access {
         {
             return Ok(bytes);
         }
-        if self.store.is_gitlab() {
-            return rednib_infra::gitlab::source(
-                &self.login,
-                self.uid,
-                &self.pull,
-                self.gitlab_token_env.as_deref(),
-                revision,
-                path,
-                limit,
-            )
-            .map_err(|_| {
-                "GitLab source unavailable / check revision, size and fork access".into()
-            });
-        }
-        let api = self.connect(stop)?;
-        let listing = api.tree(&self.repo, revision).map_err(|e| e.advice())?;
-        let entry = listing
-            .tree
-            .iter()
-            .find(|e| e.path == path)
-            .ok_or(if listing.truncated {
-                "Partial tree: path unavailable"
-            } else {
-                "Path absent from this revision"
-            })?;
-        if entry.size.is_some_and(|n| n > limit) {
-            return Err("Large blob withheld: use full! for up to 20 MB".into());
-        }
-        api.blob(&self.repo, entry, limit)
-            .map_err(|e| e.advice().into())
+        self.read_host(stop, |host| host.source(&self.pull, revision, path, limit))
     }
     pub(crate) fn connect(&self, stop: Arc<AtomicBool>) -> Result<Github, String> {
         self.verified(&self.reads, stop)
@@ -971,7 +951,7 @@ impl Access {
             if !has("--confirm") {
                 return Err("Unknown transfer size / add --confirm to prepare source".into());
             }
-            if self.store.is_gitlab() {
+            if !rednib_infra::hosts::registered(self.store.host())?.full_tree {
                 if has(kind) {
                     return Err("GitLab: choose changed files for offline source".into());
                 }
