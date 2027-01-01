@@ -324,8 +324,17 @@ impl Journal {
         let id = if let Some(id) = existing {
             id
         } else {
+            let previous=tx.query_row("SELECT id,json_extract(work,'$.assessments') FROM reviews WHERE reviewer=? AND repo=? AND proposal=? AND state='completed' ORDER BY id DESC LIMIT 1",key,|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?))).optional().map_err(Error::other)?;
+            let assessments = previous
+                .as_ref()
+                .and_then(|(_, json)| json.as_deref())
+                .map(serde_json::from_str::<rednib_core::assessment::History>)
+                .transpose()?
+                .unwrap_or_default()
+                .for_next_session();
             let work = Work {
-                previous:tx.query_row("SELECT max(id) FROM reviews WHERE reviewer=? AND repo=? AND proposal=? AND state='completed'",key,|r|r.get(0)).map_err(Error::other)?,
+                previous: previous.map(|(id, _)| id),
+                assessments,
                 view: view.clone(),
                 ..Default::default()
             };
@@ -554,6 +563,20 @@ mod tests {
         let mut first = db.start("sam", &fixture(), &Review::default()).unwrap();
         db.finish(&mut first, false).unwrap();
         assert!(db.save(&mut first).is_err());
+        db.db
+            .execute(
+                "UPDATE reviews SET work=json_set(work,'$.assessments',json('{}')) WHERE id=?",
+                [first.id],
+            )
+            .unwrap();
+        assert!(db.start("sam", &fixture(), &Review::default()).is_err());
+        assert!(db.unfinished("sam", &fixture()).unwrap().is_none());
+        db.db
+            .execute(
+                "UPDATE reviews SET work=json_remove(work,'$.assessments') WHERE id=?",
+                [first.id],
+            )
+            .unwrap();
         let mut later = db.start("sam", &fixture(), &Review::default()).unwrap();
         assert_eq!(later.work.previous, Some(first.id));
         db.finish(&mut later, true).unwrap();
