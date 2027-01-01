@@ -27,6 +27,10 @@ fn start(token: &str, sign: char) -> Option<usize> {
         .map(|n| n as usize)
 }
 impl Diff {
+    pub fn hunk_start(header: &str) -> Option<(usize, usize)> {
+        let mut parts = header.strip_prefix("@@ ")?.split_whitespace();
+        Some((start(parts.next()?, '-')?, start(parts.next()?, '+')?))
+    }
     pub fn context(
         &mut self,
         side: Side,
@@ -71,12 +75,8 @@ impl Diff {
         let (mut old, mut new, mut hunk, mut row) = (0, 0, 0, 0);
         let mut removed = std::collections::VecDeque::<usize>::new();
         for raw in patch.lines() {
-            if let Some(header) = raw.strip_prefix("@@ ") {
-                let mut parts = header.split_whitespace();
-                let (Some(a), Some(b)) = (
-                    parts.next().and_then(|v| start(v, '-')),
-                    parts.next().and_then(|v| start(v, '+')),
-                ) else {
+            if raw.starts_with("@@ ") {
+                let Some((a, b)) = Self::hunk_start(raw) else {
                     break;
                 };
                 old = a;

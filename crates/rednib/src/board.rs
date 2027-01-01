@@ -11,8 +11,53 @@ pub enum After {
     Next,
     Host,
 }
+
+#[test]
+fn local_positions_never_authorize_publication() {
+    use rednib_core::comparison::{Comparison, Pins};
+    let mut c = Controls::default();
+    let mut change = Change::default();
+    let mut view = Review::default();
+    assert!(
+        c.board_action(&mut change, &mut view, "positions")
+            .unwrap()
+            .is_err()
+    );
+    let rev: rednib_core::comparison::Commit = "a".repeat(40).try_into().unwrap();
+    change.comparison = Some(Comparison {
+        pins: Pins {
+            base: rev.clone(),
+            target: rev.clone(),
+            head: rev,
+        },
+        files: vec![],
+        truncated: false,
+    });
+    c.gitlab = true;
+    c.local.active = Some(Session {
+        id: 1,
+        version: 1,
+        source: change.clone(),
+        work: Default::default(),
+    });
+    c.board.fresh = true;
+    c.board_action(&mut change, &mut view, "positions")
+        .unwrap()
+        .unwrap();
+    assert!(c.board_text("").contains("local preview only"));
+    assert!(c.confirm().is_err());
+    c.board_action(&mut change, &mut view, "receipts")
+        .unwrap()
+        .unwrap();
+    assert!(c.board_text("").contains("Publication receipts"));
+    c.board_action(&mut change, &mut view, "threads")
+        .unwrap()
+        .unwrap();
+    assert!(c.board_text("").contains("No cached discussions"));
+}
 #[derive(Default)]
 pub struct Board {
+    positions: bool,
     rendered: Option<(i64, i64, Preview)>,
     pub after: After,
     pub waiting: bool,
@@ -58,6 +103,7 @@ impl Controls {
             return Some(self.retry_record(arg));
         }
         if action == "receipts" {
+            self.board.positions = false;
             self.board.visible = true;
             self.board.preview = false;
             self.board.receipts = true;
@@ -95,6 +141,20 @@ impl Controls {
         }
         if matches!(name, "exclude" | "include" | "fallback") {
             return Some(self.select_item(name, arg));
+        }
+        if action == "positions" {
+            if !self.gitlab || self.local.active.is_none() || c.comparison.is_none() {
+                return Some(Err("Open a local GitLab review first".into()));
+            }
+            self.board.load = None;
+            self.board.fresh = false;
+            self.board.rendered = None;
+            self.board.visible = true;
+            self.board.preview = true;
+            self.board.positions = true;
+            self.board.receipts = false;
+            self.board.scroll = 0;
+            return Some(Ok("Local positions / no host request".into()));
         }
         if matches!(action, "submit" | "preview" | "mark all and submit") {
             return Some(self.preview_review(c, v, action.starts_with("mark")));
@@ -427,6 +487,7 @@ impl Controls {
         self.board.preview = false;
         self.board.scroll = 0;
         self.board.unresolved = unresolved;
+        self.board.positions = false;
         self.board.fresh = false;
         self.board.receipts = false;
         if let Some(a) = self.explorer.access.clone()
@@ -501,6 +562,12 @@ impl Controls {
     }
     pub fn board_text(&mut self, divider: &str) -> String {
         self.board.rendered = None;
+        if self.board.positions
+            && let Some(s) = &self.local.active
+            && let Some(diff) = &s.source.comparison
+        {
+            return rednib_infra::gitlab::positions::preview(diff, &s.work);
+        }
         if self.sending() {
             return "Submitting / Esc stops subsequent operations. Published feedback stays public."
                 .into();

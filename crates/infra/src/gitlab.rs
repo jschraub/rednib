@@ -4,6 +4,7 @@ use rednib_core::inbox::{MergePermissions, Pull};
 use serde::Deserialize;
 mod diff;
 mod monitor;
+pub mod positions;
 mod source;
 pub use diff::comparison;
 pub use monitor::{monitored, project_inbox};

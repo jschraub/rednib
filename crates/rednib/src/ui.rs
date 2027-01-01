@@ -2191,13 +2191,13 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             hits.add(command_rect, Target::Shortcut(Palette));
         }
         clear_overlay(frame, body);
-        let block = rule(Borders::ALL, theme).title(hotkeys(
-            if controls.board.preview && controls.board.fresh {
-                " [Esc] Back / [F8] Confirm GitHub action "
-            } else {
-                " GitHub / [Esc] Back "
-            },
-        ));
+        let block = rule(Borders::ALL, theme).title(hotkeys(if controls.gitlab {
+            " GitLab / [Esc] Back "
+        } else if controls.board.preview && controls.board.fresh {
+            " [Esc] Back / [F8] Confirm GitHub action "
+        } else {
+            " GitHub / [Esc] Back "
+        }));
         let inner = block.inner(body);
         frame.render_widget(block, body);
         let bar = if theme == Theme::Ascii { "-" } else { "─" };
@@ -3193,6 +3193,31 @@ mod tests {
             .collect();
         let (_, after) = screen.split_once("Question").unwrap();
         assert!(after.split_once("@response").unwrap().0.contains("────"));
+        c.board.preview = true;
+        c.board.fresh = true;
+        term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+            .unwrap();
+        assert!(
+            term.backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+                .contains("Confirm GitHub action")
+        );
+        c.gitlab = true;
+        term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+            .unwrap();
+        assert!(
+            term.backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+                .contains("GitLab /")
+        );
     }
 
     #[test]
