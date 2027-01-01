@@ -47,6 +47,19 @@ Show pending and failed CI by default. Support deprioritizing either, hiding cha
 
 ## Start agent reviews from the inbox
 
+In `--demo`, select rows with Space and press `A`. Press `d` to cycle
+through shared depths and repository defaults. Press `p` to start paused.
+Enter confirms eligible rows. Search Ctrl+P for **agent queue** to pause,
+resume or move the highlighted review to the front or back. Search for
+**cancel** to stop one review or the entire batch. Completed findings stay
+readable with `O`.
+
+The demo uses `demo/PROJECT` for repository overrides. Set `max_reviews`
+at the top level (default 3), `workspace.max_reviews` and
+`agent_limits.opencode` to positive integers. The lowest applicable limit
+wins within this process. Each launch rechecks configuration, required
+guidance and the pinned comparison. Skipped rows need fresh confirmation.
+
 Select multiple changes and use each repository's defaults or apply shared overrides. Before confirmation, show eligible changes and explain exclusions such as missing authentication or unavailable agents. Start only the confirmed runs. Review results as they arrive and publish each review individually.
 
 ## Search and customize views

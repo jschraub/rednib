@@ -592,8 +592,8 @@ fn inbox(
         .take(list.height.into())
         .enumerate()
     {
-        let mut marker = if controls.findings.queued(workspace, c) {
-            "Queued".into()
+        let mut marker = if let Some(label) = controls.findings.waiting_label(workspace, c) {
+            label
         } else {
             controls
                 .findings
@@ -2300,7 +2300,7 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
             if p.eligible() == 0 {
                 "[Esc] Back"
             } else {
-                "[Enter] Start reviews  [Esc] Cancel"
+                "[Enter] Start reviews  [d] Depth  [p] Pause on start  [Esc] Cancel"
             }
         } else {
             "[Enter] Start  [c] Review context  [Esc] Cancel"

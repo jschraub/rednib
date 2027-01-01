@@ -1,3 +1,4 @@
+use crate::findings::QueueAction;
 use crate::keys::Keymap;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rednib_app::App;
@@ -15,6 +16,7 @@ pub enum Command {
     Context,
     Readiness,
     StartAgent,
+    AgentQueue(QueueAction),
     Findings,
     Overview,
     LeftPane,
@@ -110,7 +112,7 @@ impl Binding {
                 | "reading" | "full before" | "full after",
             ) => "Diff",
             Explore(_) | Details | Setup | Context | Readiness | StartAgent | Findings
-            | Overview => "Review",
+            | Overview | AgentQueue(_) => "Review",
             Startup | Review(Action::Quit) | Palette | Help | Reload | Inspect | Queue | Mouse => {
                 "General"
             }
@@ -140,6 +142,15 @@ impl Binding {
                 "Confirm a simulated run in demo mode. Live assistance requires verified isolation and billing."
             }
             Findings => "Inspect findings as they arrive, including evidence and coverage.",
+            AgentQueue(action) => match action {
+                QueueAction::Pause => "Finish active reviews and hold waiting reviews.",
+                QueueAction::Resume => "Recheck waiting reviews and fill available slots.",
+                QueueAction::First | QueueAction::Last => {
+                    "Change the highlighted PR's position in the waiting queue."
+                }
+                QueueAction::Cancel => "Stop the highlighted review. Keep partial results.",
+                QueueAction::CancelAll => "Stop all simulated reviews. Keep partial results.",
+            },
             Overview => "See agent activity, patch coverage, omissions and outstanding findings.",
             Setup => "Preview criteria and edit the private brief without starting an agent.",
             Review(Action::Open) => "Open the selected item.",
@@ -261,6 +272,17 @@ impl Binding {
             return Some("Open Repositories first");
         }
         match self.command {
+            Command::AgentQueue(action)
+                if !app.state.index(&app.changes).is_some_and(|i| {
+                    controls.findings.queue_action_available(
+                        action,
+                        controls.storage.as_deref().unwrap_or("default"),
+                        &app.changes[i],
+                    )
+                }) =>
+            {
+                Some("No matching agent review")
+            }
             Command::MarkReview | Command::ClearReviews
                 if !controls.findings.demo
                     || pane.is_some()
@@ -627,6 +649,12 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
             "O",
         ),
         (Overview,"Review overview","agent progress coverage omitted statistics status",""),
+        (AgentQueue(QueueAction::Pause),"Pause agent queue","batch hold",""),
+        (AgentQueue(QueueAction::Resume),"Resume agent queue","batch continue",""),
+        (AgentQueue(QueueAction::First),"Move review to front","agent queue prioritize next",""),
+        (AgentQueue(QueueAction::Last),"Move review to back","agent queue defer last",""),
+        (AgentQueue(QueueAction::Cancel),"Cancel agent review","stop queued running",""),
+        (AgentQueue(QueueAction::CancelAll),"Cancel all agent reviews","stop batch queue",""),
         (LeftPane, "Previous pane", "before files", "Left"),
         (Review(Left), "Files", "focus left", "e Tab"),
         (Review(Right), "Code", "focus right diff", "Right"),
@@ -1142,7 +1170,9 @@ impl Controls {
                 {
                     return false;
                 }
-                if b.command == Command::Monitored && b.disabled(app, self).is_some() {
+                if matches!(b.command, Command::Monitored | Command::AgentQueue(_))
+                    && b.disabled(app, self).is_some()
+                {
                     return false;
                 }
                 if self.inbox_label != "Repositories"
@@ -1268,6 +1298,7 @@ impl Controls {
             Command::Explore(action) => self.submitted = Some(action.into()),
             Command::Setup => self.open_setup(app),
             Command::StartAgent => self.prepare_agent(app),
+            Command::AgentQueue(action) => self.queue_action(app, action),
             Command::Findings => self.show_findings(app),
             Command::Overview => {
                 self.findings.overview = true;

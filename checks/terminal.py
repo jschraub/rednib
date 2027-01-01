@@ -857,6 +857,27 @@ draft_editor = ["/bin/sh", "-c", 'echo external > "$1"', "editor"]
     assert b"external" in subprocess.check_output([binary, "export", "1"], env={"HOME": str(home)})
 
 
+def paused_agent_review(binary, home):
+    skill = home / ".config/opencode/skills/review"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("Review error handling.")
+    config(home, "[workspace.overrides.'demo/editor'.review]\nskills=['review']")
+    with session([binary, "--demo"], home) as (fd, _, data):
+        headers[fd] = bytearray(data)
+        def row(y):
+            return header(headers[fd], target=y).split("│")[0].rstrip()
+        for key in (b" ", DOWN, b" ", b"A", b"d", b"p", b"\r"):
+            step(fd, key)
+        assert "Paused" in row(3) and "Paused" in row(4)
+        (skill / "tool.sh").write_text("exit 1")
+        palette_action(fd, b"resume agent queue")
+        assert "Skipped" in row(3) and "Reviewing" in row(4), (row(3),row(4))
+        palette_action(fd, b"cancel agent review")
+        assert "Incomplete" in row(4), row(4)
+        del headers[fd]
+        os.write(fd, b"q")
+
+
 def batch_agent_review(binary, home):
     with session([binary, "--demo"], home) as (fd, _, data):
         headers[fd] = bytearray(data)
@@ -1256,7 +1277,7 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    for test_case in [annotation_hints, batch_agent_review, inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
+    for test_case in [annotation_hints, paused_agent_review, batch_agent_review, inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:

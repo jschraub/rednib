@@ -4,10 +4,12 @@ use rednib_app::App;
 use rednib_core::{
     Change,
     context::Approval,
+    criteria::{Depth, Review},
     findings::{Report, Status},
 };
 use rednib_infra::{
     Demo,
+    config::Resolved,
     managed::results::{Feed, simulate},
 };
 use std::{
@@ -15,12 +17,35 @@ use std::{
     sync::mpsc::TryRecvError,
 };
 
-const MAX_RUNNING: usize = 3;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueAction {
+    Pause,
+    Resume,
+    First,
+    Last,
+    Cancel,
+    CancelAll,
+}
+
+fn limit(config: &Resolved) -> usize {
+    // The demo process has one workspace and one supported agent.
+    let global = config.settings.max_reviews.map_or(3, usize::from);
+    let workspace = config.workspace.max_reviews.map_or(global, usize::from);
+    let agent = config
+        .settings
+        .agent_limits
+        .get("opencode")
+        .map_or(global, |v| v.get());
+    global.min(workspace).min(agent)
+}
+
 struct Job {
     workspace: String,
     project: String,
     id: u64,
     approval: Approval,
+    review: Review,
+    account: Option<String>,
 }
 impl Job {
     fn matches(&self, workspace: &str, c: &Change) -> bool {
@@ -42,11 +67,92 @@ pub struct Panel {
     pending: Option<Approval>,
     pub marks: BTreeSet<(String, u64)>,
     pub batch: bool,
+    pub paused: bool,
+    depth: Option<Depth>,
     proposed: Vec<Job>,
     queued: VecDeque<Job>,
+    skipped: BTreeSet<(String, String, u64)>,
     runs: Vec<Feed>,
 }
 impl Panel {
+    pub fn queue_action_available(&self, action: QueueAction, workspace: &str, c: &Change) -> bool {
+        use QueueAction::*;
+        let waiting = self.queued(workspace, c);
+        let owns_queue = self
+            .queued
+            .front()
+            .is_some_and(|job| job.workspace == workspace);
+        self.demo
+            && match action {
+                Pause => !self.paused && owns_queue,
+                Resume => self.paused && owns_queue,
+                First | Last => waiting && self.queued.len() > 1,
+                Cancel => {
+                    waiting
+                        || self
+                            .current(workspace, c)
+                            .is_some_and(|r| r.report.status == Status::Running)
+                }
+                CancelAll => {
+                    owns_queue
+                        || self
+                            .runs
+                            .iter()
+                            .any(|r| r.workspace == workspace && r.report.status == Status::Running)
+                }
+            }
+    }
+    fn adjust(&mut self, action: QueueAction, workspace: &str, c: &Change) {
+        use QueueAction::*;
+        match action {
+            Pause => self.paused = true,
+            Resume => self.paused = false,
+            First | Last => {
+                if let Some(index) = self.queued.iter().position(|j| j.matches(workspace, c)) {
+                    let job = self.queued.remove(index).unwrap();
+                    if action == First {
+                        self.queued.push_front(job)
+                    } else {
+                        self.queued.push_back(job)
+                    }
+                }
+            }
+            Cancel | CancelAll => {
+                self.queued.retain(|j| {
+                    j.workspace != workspace || (action != CancelAll && !j.matches(workspace, c))
+                });
+                for r in &mut self.runs {
+                    if r.workspace == workspace
+                        && r.report.status == Status::Running
+                        && (action == CancelAll || (r.project == c.project && r.id == c.id))
+                    {
+                        // Drop only the simulated producer's receiver. Retain every
+                        // validated finding already delivered to this panel.
+                        r.updates = std::sync::mpsc::channel().1;
+                        r.report.status = Status::Incomplete;
+                        r.report.limitations.push("Cancelled by reviewer".into());
+                    }
+                }
+                self.paused &= !self.queued.is_empty();
+            }
+        }
+    }
+    pub fn waiting_label(&self, workspace: &str, c: &Change) -> Option<String> {
+        if self
+            .skipped
+            .contains(&(workspace.into(), c.project.clone(), c.id))
+        {
+            return Some("Skipped".into());
+        }
+        let index = self.queued.iter().position(|j| j.matches(workspace, c))?;
+        Some(if self.paused {
+            format!("Paused · {}", index + 1)
+        } else if self.queued.len() > 1 {
+            format!("Queued · {}", index + 1)
+        } else {
+            "Queued".into()
+        })
+    }
     pub fn marked(&self, c: &Change) -> bool {
         self.marks.contains(&(c.project.clone(), c.id))
     }
@@ -141,49 +247,87 @@ impl Overview {
     }
 }
 impl Controls {
-    fn batch_approval(&self, c: &Change) -> Result<Approval, String> {
-        let change = Demo::pinned(c).ok_or("Comparison unavailable")?;
-        let config = self.resolved.as_ref().ok_or("Check configuration")?;
+    pub fn queue_action(&mut self, app: &App, action: QueueAction) {
+        if let Some(i) = app.state.index(&app.changes) {
+            let workspace = self.storage.as_deref().unwrap_or("default");
+            if self
+                .findings
+                .queue_action_available(action, workspace, &app.changes[i])
+            {
+                self.findings.adjust(action, workspace, &app.changes[i]);
+                self.launch_queued(app);
+            }
+        }
+    }
+    fn batch_approval(&self, c: &Change, config: &Resolved) -> Result<Job, String> {
+        let pinned;
+        let change = if c.comparison.is_some() {
+            c
+        } else {
+            pinned = Demo::pinned(c).ok_or("Comparison unavailable")?;
+            &pinned
+        };
         let work = Default::default();
-        let effective = config.criteria(&change.project, &Default::default())?;
-        let preview = rednib_core::context::Preview::new(
-            self.storage.as_deref().unwrap_or("default"),
-            &change,
-            &work,
-            &effective.review,
-        );
+        let mut review = config
+            .criteria(&format!("demo/{}", change.project), &Default::default())?
+            .review;
+        if let Some(depth) = self.findings.depth {
+            review.depth = Some(depth);
+        }
+        if review.agent.as_deref().is_some_and(|a| a != "opencode") {
+            return Err("Unsupported agent".into());
+        }
+        rednib_infra::managed::check_guidance(&review)?;
+        let workspace = self.storage.as_deref().unwrap_or("default");
+        let preview = rednib_core::context::Preview::new(workspace, change, &work, &review);
         let approval = preview.approve()?;
         if approval.patch_paths().next().is_none() {
             return Err("No eligible patches".into());
         }
-        Ok(approval)
+        Ok(Job {
+            workspace: workspace.into(),
+            project: c.project.clone(),
+            id: c.id,
+            approval,
+            review,
+            account: config.workspace.github.clone(),
+        })
     }
     fn prepare_batch(&mut self, app: &App) {
-        let workspace = self.storage.as_deref().unwrap_or("default");
+        let Some(config) = &self.resolved else {
+            self.notice = "Check configuration first".into();
+            return;
+        };
+        let depth = self
+            .findings
+            .depth
+            .map_or("Repository defaults".into(), |d| {
+                format!("Shared depth: {d:?}")
+            });
+        let state = if self.findings.paused {
+            "Start paused"
+        } else {
+            "Start immediately"
+        };
         let mut lines = vec![
-            "Simulated reviews only. Up to three run at once.".into(),
-            "Each uses its repository defaults, title, description and selected patches.".into(),
-            "Private notes, drafts and previous findings are excluded.".into(),
+            format!("Simulated reviews · Limit {} · {state}", limit(config)),
+            format!("{depth} · Title, description and selected patches"),
+            "Excludes notes, drafts and previous findings.".into(),
             String::new(),
             "PR       Repository      Patches   Title".into(),
         ];
         let mut jobs = vec![];
         for c in app.changes.iter().filter(|c| self.findings.marked(c)) {
             let label = format!("#{:<8}{:<16}", c.id, c.project);
-            match self.batch_approval(c) {
-                Ok(approval) => {
+            match self.batch_approval(c, config) {
+                Ok(job) => {
                     lines.push(format!(
                         "{label}{} of {}    {}",
-                        approval.patch_paths().count(),
+                        job.approval.patch_paths().count(),
                         c.files.len(),
                         c.title
                     ));
-                    jobs.push(Job {
-                        workspace: workspace.into(),
-                        project: c.project.clone(),
-                        id: c.id,
-                        approval,
-                    });
+                    jobs.push(job);
                 }
                 Err(reason) => lines.push(format!("{label}Skipped: {reason}")),
             }
@@ -208,20 +352,39 @@ impl Controls {
         self.findings.show();
     }
     pub fn launch_queued(&mut self, app: &App) {
+        if self.findings.paused || self.findings.queued.is_empty() {
+            return;
+        }
         let workspace = self.storage.as_deref().unwrap_or("default");
-        while self.findings.active_count() < MAX_RUNNING
+        let config = self.config.as_deref().and_then(|file| {
+            rednib_infra::config::resolve(file, self.selected.as_deref(), None).ok()
+        });
+        while self.findings.active_count() < config.as_ref().map_or(3, limit)
+            && self
+                .findings
+                .queued
+                .front()
+                .is_some_and(|job| job.workspace == workspace)
             && let Some(job) = self.findings.queued.pop_front()
         {
             if self.findings.demo
+                && let Some(config) = &config
                 && let Some(c) = app.changes.iter().find(|c| job.matches(workspace, c))
-                && self.batch_approval(c).is_ok_and(|a| a == job.approval)
+                && self.batch_approval(c, config).is_ok_and(|fresh| {
+                    fresh.approval == job.approval
+                        && fresh.review == job.review
+                        && fresh.account == job.account
+                })
             {
                 self.findings.follow(simulate(job.approval));
             } else {
                 self.notice = format!(
-                    "Skipped {} #{}: comparison or settings changed",
+                    "Skipped {} #{}: comparison, account or settings changed",
                     job.project, job.id
                 );
+                self.findings
+                    .skipped
+                    .insert((job.workspace, job.project, job.id));
             }
         }
     }
@@ -257,6 +420,8 @@ impl Controls {
             return;
         }
         if app.state.review.is_none() && !self.findings.marks.is_empty() {
+            self.findings.depth = None;
+            self.findings.paused = false;
             self.prepare_batch(app);
             return;
         }
@@ -340,7 +505,24 @@ impl Controls {
             F(3) => p.full = !p.full,
             Enter if p.overview => self.show_findings(app),
             _ if p.overview => (),
+            Char('d') if p.batch => {
+                p.depth = match p.depth {
+                    None => Some(Depth::Quick),
+                    Some(Depth::Quick) => Some(Depth::Standard),
+                    Some(Depth::Standard) => Some(Depth::Thorough),
+                    Some(Depth::Thorough) => None,
+                };
+                self.prepare_batch(app);
+            }
+            Char('p') if p.batch => {
+                p.paused = !p.paused;
+                self.prepare_batch(app);
+            }
             Enter if p.batch && p.demo && !p.proposed.is_empty() => {
+                for job in &p.proposed {
+                    p.skipped
+                        .remove(&(job.workspace.clone(), job.project.clone(), job.id));
+                }
                 p.queued.extend(p.proposed.drain(..));
                 p.marks.clear();
                 p.batch = false;
@@ -370,6 +552,8 @@ impl Controls {
                 }
                 p.selected = 0;
                 p.details = false;
+                p.skipped
+                    .remove(&(workspace.into(), c.project.clone(), c.id));
                 p.follow(simulate(a));
                 self.notice.clear();
             }
@@ -492,6 +676,206 @@ fn standalone_findings_reach_the_panel_during_manual_review() {
         .map(|cell| cell.symbol())
         .collect();
     assert!(text.contains("Check restored position"));
+}
+
+#[test]
+fn ten_jobs_recheck_guidance_identity_and_pins_without_stealing_focus() {
+    use crate::controls::Command;
+    use QueueAction::*;
+    use std::fs;
+    // Isolate the installed skill directory without changing other test threads.
+    let home = tempfile::tempdir().unwrap();
+    let Some(root) = std::env::var_os("REDNIB_QUEUE_FIXTURE") else {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        let status = child
+            .env_clear()
+            .env("HOME", home.path())
+            .env("REDNIB_QUEUE_FIXTURE", home.path())
+            .envs(std::env::vars_os().filter(|(key, _)| key == "LLVM_PROFILE_FILE"))
+            .args([
+                "--exact",
+                "findings::ten_jobs_recheck_guidance_identity_and_pins_without_stealing_focus",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let skill = std::path::PathBuf::from(root).join(".config/opencode/skills/review");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::create_dir(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "Check error handling").unwrap();
+    let mut app = App::load(&Demo);
+    let original = Demo::pinned(&app.changes[0]).unwrap();
+    app.changes = (1..=10)
+        .map(|id| Change {
+            id,
+            project: format!("repo{id}"),
+            ..original.clone()
+        })
+        .collect();
+    app.state.selected = Some(10);
+    let file = home.path().join("config.toml");
+    let config = "max_reviews=4\n[agent_limits]\nopencode=3\n[workspace]\nmax_reviews=5\ngithub='sam'\n[workspace.overrides.'demo/repo1'.review]\ndepth='thorough'\n[workspace.overrides.'demo/repo7'.review]\nskills=['review']\n";
+    fs::write(&file, config).unwrap();
+    let mut c = Controls::default();
+    c.config = Some(file.clone());
+    c.reload();
+    c.findings.demo = true;
+    for change in &app.changes {
+        c.findings.toggle(change);
+    }
+    c.prepare_agent(&app);
+    assert_eq!(c.findings.eligible(), 10);
+    assert_eq!(c.findings.proposed[0].review.depth, Some(Depth::Thorough));
+    for depth in [
+        Some(Depth::Quick),
+        Some(Depth::Standard),
+        Some(Depth::Thorough),
+        None,
+        Some(Depth::Quick),
+    ] {
+        c.findings_key(&app, KeyCode::Char('d'));
+        assert_eq!(c.findings.depth, depth);
+        if depth.is_some() {
+            assert!(c.findings.proposed.iter().all(|j| j.review.depth == depth));
+        }
+    }
+    c.findings_key(&app, KeyCode::Char('p'));
+    c.findings_key(&app, KeyCode::Enter);
+    assert_eq!(c.findings.active_count(), 0);
+    let label = |c: &Controls| {
+        c.findings
+            .waiting_label("default", &app.changes[9])
+            .unwrap()
+    };
+    assert_eq!(label(&c), "Paused · 10");
+    c.findings.adjust(First, "different", &app.changes[9]);
+    c.queue_action(&app, Pause);
+    let selected = app.state.selected.take();
+    c.queue_action(&app, Resume);
+    app.state.selected = selected;
+    assert_eq!(label(&c), "Paused · 10");
+    c.queue_action(&app, First);
+    assert_eq!(label(&c), "Paused · 1");
+    c.queue_action(&app, Last);
+    c.queue_action(&app, Resume);
+    assert_eq!(c.findings.active_count(), 3);
+    assert_eq!(label(&c), "Queued · 7");
+    c.queue_action(&app, Pause);
+    for run in &mut c.findings.runs {
+        run.report.status = Status::Empty;
+    }
+    c.launch_queued(&app);
+    assert_eq!(c.findings.runs.len(), 3);
+    let _ = c.invoke(&mut app, Command::AgentQueue(Resume));
+    assert_eq!(c.findings.runs.len(), 6);
+    assert_eq!(c.findings.active_count(), 3);
+    c.storage = Some("other".into());
+    c.queue_action(&app, CancelAll);
+    assert_eq!(c.findings.active_count(), 3);
+    assert!(c.findings.visible("other", &app.changes[0]).is_none());
+    assert!(c.findings.waiting_label("other", &app.changes[9]).is_none());
+    fs::write(skill.join("new-tool.sh"), "exit 1").unwrap();
+    c.findings.queued[1].account = Some("other".into());
+    app.changes[8].comparison.as_mut().unwrap().pins.head = "a".repeat(40).try_into().unwrap();
+    for run in &mut c.findings.runs {
+        run.report.status = Status::Empty;
+    }
+    c.launch_queued(&app);
+    assert_eq!(c.findings.queued.len(), 4);
+    assert!(c.findings.skipped.is_empty());
+    c.storage = None;
+    c.launch_queued(&app);
+    assert_eq!(c.findings.runs.len(), 7);
+    for change in &app.changes[6..9] {
+        assert_eq!(
+            c.findings.waiting_label("default", change).as_deref(),
+            Some("Skipped")
+        );
+    }
+    assert_eq!(app.state.selected, Some(10));
+    assert_eq!(c.findings.runs.last().unwrap().id, 10);
+    assert!(c.findings.visible("other", &app.changes[9]).is_none());
+    c.queue_action(&app, Cancel);
+    assert_eq!(
+        c.findings
+            .visible("default", &app.changes[9])
+            .unwrap()
+            .status,
+        Status::Incomplete
+    );
+    assert!(c.local.active.is_none() && c.submitted.is_none());
+}
+
+#[test]
+fn batch_limits_exclusions_and_cancellation() {
+    use QueueAction::*;
+    let app = App::load(&Demo);
+    let mut c = Controls::default();
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.toml");
+    c.config = Some(path.clone());
+    c.findings.demo = true;
+    for change in &app.changes {
+        c.findings.toggle(change);
+    }
+    c.prepare_agent(&app);
+    assert!(!c.findings.open);
+    std::fs::write(path,"[workspace]\nmax_reviews=1\n[workspace.overrides.'demo/editor'.review]\nagent='unsupported'").unwrap();
+    c.reload();
+    c.prepare_agent(&app);
+    assert!(
+        c.findings
+            .launch
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("Unsupported agent"))
+    );
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+    let draw = |c: &mut Controls,
+                terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>| {
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &app, c, &mut crate::mouse::Hits::default()))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    assert!(draw(&mut c, &mut terminal).contains("Pause on start"));
+    c.findings_key(&app, KeyCode::Enter);
+    assert_eq!(c.findings.active_count(), 1);
+    assert!(draw(&mut c, &mut terminal).contains("Queued"));
+    while c.findings.queued.len() > 1 {
+        let job = c.findings.queued.back().unwrap();
+        let change = app
+            .changes
+            .iter()
+            .find(|c| job.matches("default", c))
+            .unwrap();
+        c.findings.adjust(Cancel, "default", change);
+    }
+    assert!(
+        app.changes
+            .iter()
+            .any(|change| c.findings.waiting_label("default", change).as_deref() == Some("Queued"))
+    );
+    c.queue_action(&app, CancelAll);
+    assert!(!c.findings.running());
+    assert_eq!(c.findings.runs.len(), 1);
+    assert_eq!(c.findings.runs[0].report.status, Status::Incomplete);
+    assert!(c.findings.runs[0].report.limitations[0].contains("Cancelled"));
+    for b in crate::controls::bindings(true, false) {
+        if matches!(b.command, crate::controls::Command::AgentQueue(_)) {
+            assert!(!b.description().is_empty());
+            assert!(b.disabled(&app, &c).is_some());
+        }
+    }
 }
 
 #[test]

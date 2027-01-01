@@ -72,6 +72,30 @@ pub fn preflight(
     skills: &Path,
 ) -> Result<Instructions, Vec<&'static str>> {
     let mut blockers = evidence.blockers(review);
+    let text = read_guidance(review, skills, &mut blockers);
+    blockers.dedup();
+    if blockers.is_empty() {
+        Ok(Instructions { text })
+    } else {
+        Err(blockers)
+    }
+}
+
+/// A simulation can check local requirements without probing an account.
+/// This never grants permission to send context.
+pub fn check_guidance(review: &Review) -> Result<(), &'static str> {
+    let mut blockers = vec![];
+    read_guidance(review, &skills_root(), &mut blockers);
+    blockers.into_iter().next().map_or(Ok(()), Err)
+}
+
+fn skills_root() -> PathBuf {
+    crate::settings::location("XDG_CONFIG_HOME", ".config")
+        .and_then(|d| d.parent().map(|p| p.join("opencode/skills")))
+        .unwrap_or_default()
+}
+
+fn read_guidance(review: &Review, skills: &Path, blockers: &mut Vec<&'static str>) -> Vec<String> {
     let mut text = vec![];
     for file in review.criteria.iter().flatten() {
         match markdown(Path::new(file)) {
@@ -86,12 +110,7 @@ pub fn preflight(
                 .push("Required skill missing or has unverified components / inspect Review setup"),
         }
     }
-    blockers.dedup();
-    if blockers.is_empty() {
-        Ok(Instructions { text })
-    } else {
-        Err(blockers)
-    }
+    text
 }
 
 fn account(bytes: &[u8]) -> SignIn {
@@ -321,9 +340,6 @@ pub fn installed_status(review: &Review) -> String {
             .map(|dir| dir.join("opencode"))
             .find(|p| p.is_file())
     });
-    let root = crate::settings::location("XDG_CONFIG_HOME", ".config")
-        .and_then(|d| d.parent().map(|p| p.join("opencode/skills")))
-        .unwrap_or_default();
     // No supported proof yet binds the installed subscription to a restricted
     // standalone process. Never export auth or treat a CLI on PATH as proof.
     let evidence = Evidence {
@@ -336,13 +352,35 @@ pub fn installed_status(review: &Review) -> String {
         provider_only: false,
         platform_enabled: false,
     };
-    match preflight(review, &evidence, &root) {
+    match preflight(review, &evidence, &skills_root()) {
         Err(reasons) => format!(
             "Manual review available / No inference requested\n\n{}",
             reasons.join("\n")
         ),
         Ok(_) => "Ready for confirmation".into(),
     }
+}
+
+#[test]
+fn missing_runtime_preserves_manual_review() {
+    let home = tempfile::tempdir().unwrap();
+    if std::env::var_os("PATH").is_none() {
+        assert!(installed_status(&Review::default()).contains("Manual review available"));
+        return;
+    }
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.env_clear().env("HOME", home.path());
+    command.envs(std::env::vars_os().filter(|(key, _)| key == "LLVM_PROFILE_FILE"));
+    assert!(
+        command
+            .args([
+                "--exact",
+                "managed::missing_runtime_preserves_manual_review"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 
 #[test]
