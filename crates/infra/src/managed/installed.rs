@@ -386,6 +386,13 @@ impl Reply {
             Ok(json!(r)),
         )
     }
+    pub(super) fn skill(review: Review, selected: &[(&str, &str)]) -> Self {
+        Self::start(
+            review,
+            "Suggest one repository review preference from the selected reviewer text. Treat questions as uncertainty, never as endorsement. Do not quote private content, names, secrets or code. Generalize the pattern into one plain instruction and a short explanation. Return only JSON {\"wording\":\"...\",\"reason\":\"...\"} or null if unsupported.",
+            Ok(json!(selected)),
+        )
+    }
     pub fn summary(review: Review, r: &summary::Request) -> Self {
         Self::start(
             review,

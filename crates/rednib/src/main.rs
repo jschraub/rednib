@@ -464,6 +464,7 @@ fn run(
                     || controls.poll_summary(std::time::Instant::now())
                     || controls.poll_findings(&app)
                     || controls.readiness_poll()
+                    || controls.poll_skill()
                     || controls.context_poll()
                     || controls.board_poll()
                     || controls.observe_review(&app)

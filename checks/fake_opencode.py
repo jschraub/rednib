@@ -61,6 +61,10 @@ class Service(BaseHTTPRequestHandler):
         if mode=="large":
             return self.reply({"data":{"text":"x"*1100000}})
         text = "Use a checked lookup."
+        if prompt.startswith("Suggest one repository"):
+            data = json.loads(prompt.split("No tools.\n")[1])
+            assert data == {"guidance": [], "input": [["Saved instruction", "Check bounds"]]}
+            text = json.dumps({"wording":"Check bounds before indexing.", "reason":"Bounds feedback."})
         if prompt.startswith("Review the supplied"):
             data = json.loads(prompt.split("No tools.\n")[1])["input"]
             path = next(p for p in data["paths"] if p.endswith(".rs"))
