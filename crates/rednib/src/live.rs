@@ -205,7 +205,9 @@ impl Source {
         if view.grouped {
             rows.sort_by_key(|r| &r.2.repo);
         }
-        rows.into_iter().map(|r| r.1).collect()
+        let mut visible: Vec<_> = rows.into_iter().map(|r| r.1).collect();
+        rednib_core::inbox::group_stacks(&mut visible);
+        visible
     }
     fn read(&self, previous: Vec<Pull>) -> Result<Page, Failure> {
         if self.gitlab {
@@ -1215,6 +1217,35 @@ impl Live {
         c.notice = note;
     }
     pub fn after_input(&mut self, app: &mut App, c: &mut Controls) {
+        if let Some(next) = c.stack_step.take()
+            && let Some(destination) = crate::controls::neighbor(app, next)
+        {
+            let fresh = self.source.rows(&self.pulls, &self.decisions);
+            let current = &app.changes[app.state.index(&app.changes).unwrap()];
+            if ![current, destination].iter().all(|old| {
+                fresh.iter().any(|row| {
+                    row.id == old.id
+                        && row.project == old.project
+                        && row.inbox_row.as_ref().unwrap().stack
+                            == old.inbox_row.as_ref().unwrap().stack
+                })
+            }) {
+                c.notice = "Stack changed / return to the inbox".into();
+                return;
+            }
+            let id = destination.id;
+            if app.state.review.is_some() {
+                if !c.save_position(app) {
+                    return;
+                }
+                self.opened = None;
+                self.validation = None;
+                crate::leave_review(c, false, false);
+                app.state.review = Some(Default::default());
+            }
+            app.state.selected = Some(id);
+            app.changes = fresh;
+        }
         if self.source.gitlab
             && self.opened.is_none()
             && self
@@ -2777,4 +2808,94 @@ fn refresh_during_composition_keeps_the_pinned_view() {
     live.observe = std::time::Instant::now() - std::time::Duration::from_secs(1);
     assert!(live.schedule(&mut app, &mut c));
     assert_eq!(live.source.uid, Some(7));
+    check_stack_navigation(&mut live);
+}
+
+#[cfg(test)]
+fn check_stack_navigation(live: &mut Live) {
+    use crate::controls::Command;
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut app = App::load(&rednib_infra::Demo);
+    let files = app.changes[0].files.clone();
+    let mut c = Controls::default();
+    live.source.uid = None;
+    live.pulls = (1..=3)
+        .rev()
+        .map(|position| Pull {
+            id: position.into(),
+            number: position.into(),
+            repo: "org/ui".into(),
+            title: format!("Part {position}"),
+            stack: Some(rednib_core::inbox::Membership {
+                id: 42,
+                number: 17,
+                position,
+                size: 3,
+                base: "main".into(),
+                revision: "a".repeat(40).try_into().unwrap(),
+            }),
+            ..Default::default()
+        })
+        .collect();
+    live.render(&mut app);
+    app.state.selected = Some(1);
+    let draw = |app: &App, c: &mut Controls, width| {
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        terminal
+            .draw(|f| crate::ui::draw(f, app, c, &mut Default::default()))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    assert!(draw(&app, &mut c, 120).contains("Stack #17  1/3"));
+    let _ = c.invoke(&mut app, Command::StackStep(false));
+    assert!(c.stack_step.is_none());
+    let _ = c.invoke(&mut app, Command::StackStep(true));
+    live.after_input(&mut app, &mut c);
+    assert_eq!(app.state.selected, Some(2));
+    assert!(app.state.review.is_none());
+    app.changes[1].files = files.clone();
+    let _ = app.dispatch(rednib_core::Action::Open);
+    assert!(draw(&app, &mut c, 120).contains("+ Stack #17"));
+    let _ = c.invoke(&mut app, Command::Stack);
+    let text = draw(&app, &mut c, 120);
+    assert!(text.contains("{ #1") && text.contains("} #3"), "{text}");
+    assert!(draw(&app, &mut c, 70).contains("Stack 2/3"));
+    live.pulls[0].stack = None;
+    let _ = c.key(&mut app, crossterm::event::KeyCode::Char('}').into());
+    live.after_input(&mut app, &mut c);
+    assert!(c.notice.contains("Stack changed"));
+    assert_eq!(app.state.selected, Some(2));
+    c.explorer.preview = Some(Default::default());
+    let _ = c.invoke(&mut app, Command::StackStep(false));
+    assert!(c.stack_step.is_none());
+    c.explorer.preview = None;
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = rednib_infra::sessions::Journal::open(dir.path()).unwrap();
+    c.local.active = Some(
+        db.start(
+            "github:7",
+            &app.changes[1],
+            app.state.review.as_ref().unwrap(),
+        )
+        .unwrap(),
+    );
+    c.local.db = Some(db);
+    c.local.failed = true;
+    let _ = c.invoke(&mut app, Command::StackStep(false));
+    live.after_input(&mut app, &mut c);
+    assert_eq!(app.state.selected, Some(2));
+    c.local.failed = false;
+    let _ = c.invoke(&mut app, Command::StackStep(false));
+    live.after_input(&mut app, &mut c);
+    assert_eq!(app.state.selected, Some(1));
+    assert_eq!(live.opened, Some(1));
+    assert!(c.local.active.is_none());
+    app.changes[0].files = files;
+    assert!(draw(&app, &mut c, 120).contains("} #2"));
 }
