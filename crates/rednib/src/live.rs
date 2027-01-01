@@ -397,15 +397,11 @@ impl ComparisonRequest {
         let (login, credential, uid) =
             (source.login.clone(), source.credential.clone(), source.uid);
         let reads = source.reads.clone();
+        let gitlab = source.gitlab;
+        let token = source.config.gitlab_token_env.clone();
         thread::spawn(move || {
-            let connection = crate::authenticate(&reads, &login, &credential);
-            let response = connection.and_then(|mut api| {
-                if uid != Some(api.account.id) {
-                    return Err(Failure::Mismatch);
-                }
-                api.cancel_when(flag);
-                let (comparison, cached) = api.open_comparison(&pull)?;
-                let files = comparison
+            let render = |comparison: &rednib_core::comparison::Comparison| {
+                comparison
                     .files
                     .iter()
                     .map(|f| {
@@ -418,7 +414,39 @@ impl ComparisonRequest {
                             f.diff()
                         }
                     })
-                    .collect();
+                    .collect()
+            };
+            if gitlab {
+                let result = uid
+                    .ok_or(Failure::Mismatch)
+                    .and_then(|user| {
+                        rednib_infra::gitlab::comparison(
+                            &login,
+                            user,
+                            &pull,
+                            token.as_deref(),
+                            &flag,
+                        )
+                    })
+                    .map(|diff| {
+                        let files = render(&diff);
+                        Loaded {
+                            diff,
+                            files,
+                            validation: None,
+                        }
+                    });
+                let _ = tx.send(result);
+                return;
+            }
+            let connection = crate::authenticate(&reads, &login, &credential);
+            let response = connection.and_then(|mut api| {
+                if uid != Some(api.account.id) {
+                    return Err(Failure::Mismatch);
+                }
+                api.cancel_when(flag);
+                let (comparison, cached) = api.open_comparison(&pull)?;
+                let files = render(&comparison);
                 let validation = cached.then(|| {
                     let (send, receive) = mpsc::channel();
                     api.cancel_when(Default::default());
@@ -856,6 +884,7 @@ impl Live {
                     Some(p) if p.outcome.is_some() => Some("Proposal closed / Check new revisions"),
                     Some(p)
                         if p.revision != old.revision
+                            || p.base_revision != old.base_revision
                             || p.target_revision != old.target_revision
                             || p.target != old.target =>
                     {
@@ -1182,7 +1211,19 @@ impl Live {
         c.notice = note;
     }
     pub fn after_input(&mut self, app: &mut App, c: &mut Controls) {
-        if self.source.gitlab && app.state.review.take().is_some() {
+        if self.source.gitlab
+            && self.opened.is_none()
+            && self
+                .pulls
+                .iter()
+                .find(|p| Some(p.id) == app.state.selected)
+                .is_none_or(|p| {
+                    p.target_revision.is_empty()
+                        || p.revision.is_empty()
+                        || p.base_revision.is_empty()
+                })
+            && app.state.review.take().is_some()
+        {
             app.state.preview_hidden = false;
             c.notice = "Merge request preview / pinned diff unavailable".into();
         }
@@ -1198,6 +1239,8 @@ impl Live {
                 && self.pulls.iter().any(|p| {
                     p.id == opening.pull.id
                         && p.revision == opening.pull.revision
+                        && p.base_revision == opening.pull.base_revision
+                        && p.target == opening.pull.target
                         && p.target_revision == opening.pull.target_revision
                 })
             {
@@ -1241,7 +1284,8 @@ impl Live {
     }
     fn enter(&mut self, p: Pull, c: &mut Controls) {
         self.opened = Some(p.id);
-        if let Some(uid) = self.source.uid
+        if !self.source.gitlab
+            && let Some(uid) = self.source.uid
             && let Some(root) = settings::location("XDG_STATE_HOME", ".local/state")
             && let Ok(store) = rednib_infra::repository::Store::new(
                 &root,
@@ -1391,6 +1435,23 @@ impl Live {
             };
             let opening = self.comparison.take().unwrap();
             self.source.navigation(c);
+            if self.source.gitlab {
+                if let Err(error) = &result {
+                    c.notice = match error {
+                        Failure::Mismatch => {
+                            "GitLab identity or revision changed / refresh the inbox"
+                        }
+                        Failure::Denied => {
+                            "Check project and fork access / hosted diff unavailable"
+                        }
+                        _ => self.source.advice(*error),
+                    }
+                    .into();
+                    return true;
+                }
+                c.explorer = crate::explore::Explorer::default();
+                c.explorer.gitlab = true;
+            }
             app.state.review = Some(opening.view);
             self.enter(opening.pull, c);
             match result {
@@ -1655,24 +1716,50 @@ fn gitlab_inbox_keeps_cached_rows_separate_from_github() {
     use std::os::unix::fs::PermissionsExt;
     let Some(root) = std::env::var_os("REDNIB_GITLAB_FIXTURE") else {
         let home = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader, Write};
+            for mut connection in listener.incoming().flatten() {
+                let mut request = String::new();
+                BufReader::new(&connection).read_line(&mut request).unwrap();
+                if request == "stop\n" {
+                    break;
+                }
+                let body = if request.starts_with("GET /user ") {
+                    r#"{"id":7,"login":"sam"}"#
+                } else {
+                    r#"{"base_commit":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"merge_base_commit":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"files":[{"filename":"vendor/lib.rs","status":"modified","patch":"@@ -1 +1 @@\n-old\n+new"}]}"#
+                };
+                let _ = write!(
+                    connection,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child
             .env_clear()
             .env("HOME", home.path())
             .env("PATH", home.path())
             .env("REDNIB_GITLAB_FIXTURE", home.path())
-            .env("REDNIB_TEST_PORT", "1")
+            .env("REDNIB_TEST_PORT", port.to_string())
             .envs(std::env::vars_os().filter(|(k, _)| k == "LLVM_PROFILE_FILE"));
-        assert!(
-            child
-                .args([
-                    "--exact",
-                    "live::gitlab_inbox_keeps_cached_rows_separate_from_github"
-                ])
-                .status()
-                .unwrap()
-                .success()
-        );
+        let status = child
+            .args([
+                "--exact",
+                "live::gitlab_inbox_keeps_cached_rows_separate_from_github",
+            ])
+            .status()
+            .unwrap();
+        std::io::Write::write_all(
+            &mut std::net::TcpStream::connect(("127.0.0.1", port)).unwrap(),
+            b"stop\n",
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert!(status.success());
         return;
     };
     let root = std::path::PathBuf::from(root);
@@ -1765,6 +1852,99 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
     let _ = app.dispatch(rednib_core::Action::Open);
     live.after_input(&mut app, &mut c);
     assert!(app.state.review.is_none() && c.notice.contains("preview"));
+    let original = std::fs::read_to_string(&fake).unwrap();
+    let pull = &mut live.pulls[0];
+    pull.base_revision = "a".repeat(40);
+    pull.target_revision = "b".repeat(40);
+    pull.revision = "c".repeat(40);
+    let page=r#"{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"project":{"id":"gid://gitlab/Project/8","fullPath":"team/api","mergeRequest":{
+        "id":"gid://gitlab/MergeRequest/31","iid":"12","targetBranch":"main","diffRefs":{"baseSha":"BASE","startSha":"START","headSha":"HEAD"},
+        "diffsOverflow":false,"diffs":{"pageInfo":{"hasNextPage":false},"nodes":[{"oldPath":"lib.rs","newPath":"lib.rs","diff":"@@ -1 +1 @@\n-old\n+new","renamedFile":"false","newFile":"false","deletedFile":"false","tooLarge":"false","collapsed":"false"}]}
+    }}}}"#.replace("BASE",&pull.base_revision).replace("START",&pull.target_revision).replace("HEAD",&pull.revision);
+    for (response,expected) in [(page.to_string().replace(&"c".repeat(40),&"d".repeat(40)),"revision changed"),(r#"{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"project":null}}"#.into(),"fork access"),("{}".into(),"Incomplete"),(page.to_string(),"Hosted diff")]{
+        std::fs::write(&fake,format!("#!/bin/sh\n/bin/cat > \"$HOME/request\"\nprintf '%s\\n' '{response}'\n")).unwrap();
+        let _=app.dispatch(rednib_core::Action::Open);
+        live.after_input(&mut app,&mut c);
+        assert!(live.comparison.is_some()&&app.state.review.is_none());
+        live.after_input(&mut app,&mut c);
+        assert!(live.comparison.is_some());
+        let start=std::time::Instant::now();
+        while live.comparison.is_some(){
+            live.poll(&mut app,&mut c);
+            assert!(start.elapsed().as_secs()<4);
+            std::thread::yield_now();
+        }
+        assert!(c.notice.contains(expected),"{}",c.notice);
+        assert_eq!(app.state.review.is_some(),expected=="Hosted diff");
+    }
+    assert!(
+        std::fs::read_to_string(root.join("request"))
+            .unwrap()
+            .contains("RedNibDiff")
+    );
+    assert!(c.explorer.access.is_none());
+    assert_eq!(app.changes[0].files[0].path, "lib.rs");
+    let number = app.changes[0].number.take();
+    terminal
+        .draw(|f| crate::ui::draw(f, &app, &mut c, &mut crate::mouse::Hits::default()))
+        .unwrap();
+    assert!(
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|v| v.symbol())
+            .collect::<String>()
+            .contains("team/api")
+    );
+    app.changes[0].number = number;
+    let mut github = crate::explore::Explorer::default();
+    assert!(
+        github
+            .action(
+                &mut app.changes[0],
+                app.state.review.as_mut().unwrap(),
+                "link"
+            )
+            .unwrap()
+            .starts_with("https://github.com/team/api/blob/")
+    );
+    terminal
+        .draw(|f| crate::ui::draw(f, &app, &mut c, &mut crate::mouse::Hits::default()))
+        .unwrap();
+    assert!(
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|v| v.symbol())
+            .collect::<String>()
+            .contains("!12")
+    );
+    assert!(
+        c.explorer
+            .action(
+                &mut app.changes[0],
+                app.state.review.as_mut().unwrap(),
+                "link"
+            )
+            .unwrap()
+            .starts_with("https://gitlab.com/team/api/-/blob/")
+    );
+    let mut moved = live.pulls.clone();
+    moved[0].target_revision = "d".repeat(40);
+    live.accept_metadata(moved, &app, &mut c);
+    live.after_input(&mut app, &mut c);
+    assert!(app.state.review.is_some() && c.workspace.contains("Review changes"));
+    assert_eq!(
+        app.changes[0].comparison.as_ref().unwrap().pins.target.id(),
+        "b".repeat(40)
+    );
+    app.state.review = None;
+    live.after_input(&mut app, &mut c);
+    std::fs::write(&fake, original).unwrap();
     for failure in [
         Failure::MissingTool,
         Failure::Credentials,
@@ -1913,6 +2093,26 @@ esac"#);
     github.pending = Some(rx);
     wait(&mut github, &mut app, &mut c);
     assert_eq!(app.changes[0].title, "GitHub only");
+    github.pulls[0].target_revision = "b".repeat(40);
+    let mut other = github.source.clone();
+    other.uid = Some(9);
+    let request = ComparisonRequest::start(&other, github.pulls[0].clone());
+    assert!(matches!(
+        request
+            .result
+            .recv_timeout(std::time::Duration::from_secs(4)),
+        Ok(Err(Failure::Mismatch))
+    ));
+    let _ = app.dispatch(rednib_core::Action::Open);
+    github.after_input(&mut app, &mut c);
+    let start = std::time::Instant::now();
+    while github.comparison.is_some() {
+        github.poll(&mut app, &mut c);
+        assert!(start.elapsed().as_secs() < 4);
+        std::thread::yield_now();
+    }
+    assert!(app.changes[0].comparison.is_some(), "{}", c.notice);
+    assert!(app.changes[0].files[0].lines.is_empty());
     assert!(app.changes[0].excerpt.ends_with(&"a".repeat(40)));
     drop(github);
     let args = [

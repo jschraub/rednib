@@ -61,9 +61,12 @@ project inbox. Use `follow` in place of `open` to save a local follow
 without changing GitLab subscriptions. The link leaves the cached list of
 open merge requests intact.
 
-This first GitLab inbox previews open merge requests. `!42` means merge
-request 42 in this project. Comment and approval permissions describe the
-last refresh. Pinned diffs and publication are unavailable in this view.
+`!42` means merge request 42 in this project. Press Enter to read the
+hosted diff without a Git checkout. Each page must match the account,
+project, merge request, target branch and base/start/head commit IDs
+from the inbox. If a revision moves, refresh and reopen. Esc returns to
+the inbox. Collapsed and oversized patches remain unavailable. This
+view supports browsing. GitLab publication is still unavailable.
 
 ## Select a workspace
 

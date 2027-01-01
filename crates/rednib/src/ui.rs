@@ -1721,8 +1721,10 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     let identity = current.map_or_else(
         || controls.inbox_label.to_owned(),
         |row| {
-            row.number
-                .map_or_else(|| safe(&row.project), |n| format!("#{n}"))
+            row.number.map_or_else(
+                || safe(&row.project),
+                |n| format!("{}{n}", if controls.gitlab { '!' } else { '#' }),
+            )
         },
     );
     let session = controls
