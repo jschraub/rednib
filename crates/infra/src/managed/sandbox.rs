@@ -2,10 +2,64 @@
 //! Approval and readiness are evaluated in the parent before sending input.
 use rednib_core::{Change, context::Approval, criteria::Review, managed::Evidence};
 use std::{
-    io::{BufRead, Write},
+    io::{BufRead, Read, Write},
     process::{Child, Command, Stdio},
 };
 
+/// The launcher must supply independently verified sandbox evidence.
+/// The handshake synchronizes the pipes and cannot establish trust.
+pub struct Launch {
+    pub workspace: String,
+    pub source: Change,
+    pub review: Review,
+    pub skills: std::path::PathBuf,
+}
+impl Launch {
+    pub fn start(
+        self,
+        approved: Approval,
+        mut child: Child,
+        deadline: std::time::Instant,
+        inspect: impl FnOnce() -> Evidence + Send + 'static,
+    ) -> std::io::Result<super::results::Feed> {
+        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::other("Missing agent pipe"));
+        };
+        Ok(Sent(approved).supervise(
+            child,
+            std::io::BufReader::new(output),
+            deadline,
+            move |approval, reader, stopped| {
+                let mut line = Vec::new();
+                if reader.take(10).read_until(b'\n', &mut line).is_err()
+                    || line != b"isolated\n"
+                    || stopped()
+                {
+                    return Err("Agent handshake interrupted");
+                }
+                let evidence = inspect();
+                let payload = payload(
+                    approval,
+                    &self.workspace,
+                    &self.source,
+                    &self.review,
+                    &evidence,
+                    &self.skills,
+                )
+                .map_err(|_| "Review requirements changed / check readiness")?;
+                if stopped() {
+                    return Err("Launch interrupted");
+                }
+                let mut writer = std::io::BufWriter::new(input);
+                serde_json::to_writer(&mut writer, &payload)
+                    .map_err(|_| "Context transfer interrupted")?;
+                writer.flush().map_err(|_| "Context transfer interrupted")
+            },
+        ))
+    }
+}
 pub struct Sent(Approval);
 impl Sent {
     /// Keep the buffered reader used for the isolation handshake: it can
@@ -23,9 +77,20 @@ impl Sent {
     }
     pub fn follow_until(
         self,
-        mut child: Child,
+        child: Child,
         output: impl BufRead + Send + 'static,
         deadline: std::time::Instant,
+    ) -> super::results::Feed {
+        self.supervise(child, output, deadline, |_, _, _| Ok(()))
+    }
+    fn supervise<R: BufRead + Send + 'static>(
+        self,
+        mut child: Child,
+        mut output: R,
+        deadline: std::time::Instant,
+        start: impl FnOnce(&Approval, &mut R, &dyn Fn() -> bool) -> Result<(), &'static str>
+        + Send
+        + 'static,
     ) -> super::results::Feed {
         use std::sync::{
             Arc,
@@ -49,6 +114,7 @@ impl Sent {
                     )
                     || Instant::now() >= deadline
                 {
+                    interrupted.store(true, Ordering::Release);
                     let _ = child.kill();
                     let _ = child.wait();
                     return (false, Instant::now() >= deadline);
@@ -60,10 +126,15 @@ impl Sent {
         });
         std::thread::spawn(move || {
             let mut stream = super::results::Stream::new(&self.0);
+            let stopped = || Instant::now() >= deadline || abort.load(Ordering::Acquire);
+            let startup = start(&self.0, &mut output, &stopped);
+            if let Err(reason) = startup {
+                stream.report.limitations.push(reason.into());
+            }
             let mut bounded = output.take(2 * 1024 * 1024 + 1);
-            let mut failed = false;
+            let mut failed = startup.is_err();
             let mut line = String::new();
-            loop {
+            while !failed {
                 line.clear();
                 match bounded.read_line(&mut line) {
                     Ok(0) => break,
@@ -113,14 +184,25 @@ pub fn supply(
     skills: &std::path::Path,
     mut input: impl Write,
 ) -> Result<Sent, Vec<&'static str>> {
-    let selected = approved.material(workspace, source).map_err(|e| vec![e])?;
-    let instructions = super::preflight(review, evidence, skills)?;
-    let payload = serde_json::json!({"instructions":instructions.text,"material":selected});
+    let payload = payload(&approved, workspace, source, review, evidence, skills)?;
     serde_json::to_writer(&mut input, &payload).map_err(|_| vec!["Context transfer failed"])?;
     input
         .flush()
         .map_err(|_| vec!["Context transfer interrupted"])?;
     Ok(Sent(approved))
+}
+
+fn payload(
+    approved: &Approval,
+    workspace: &str,
+    source: &Change,
+    review: &Review,
+    evidence: &Evidence,
+    skills: &std::path::Path,
+) -> Result<serde_json::Value, Vec<&'static str>> {
+    let selected = approved.material(workspace, source).map_err(|e| vec![e])?;
+    let instructions = super::preflight(review, evidence, skills)?;
+    Ok(serde_json::json!({"instructions":instructions.text,"material":selected}))
 }
 
 pub fn isolated_command() -> Command {
@@ -177,6 +259,140 @@ mod tests {
         session::Work,
     };
     use std::io::{BufRead, BufReader};
+
+    #[test]
+    fn launch_deadline_covers_handshake_recheck_and_transfer() {
+        use rednib_core::findings::Status;
+        use std::time::{Duration, Instant};
+        let source = crate::Demo::pinned(&rednib_app::Inbox::changes(&crate::Demo)[0]).unwrap();
+        let approval = || {
+            Preview::new("work", &source, &Work::default(), &Review::default())
+                .approve()
+                .unwrap()
+        };
+        let launch = || Launch {
+            workspace: "work".into(),
+            source: source.clone(),
+            review: Review::default(),
+            skills: Default::default(),
+        };
+        let ready = || Evidence {
+            installed: true,
+            sign_in: SignIn::Subscription,
+            model_verified: true,
+            policy_verified: true,
+            isolation_verified: true,
+            renewal_verified: true,
+            provider_only: true,
+            platform_enabled: true,
+        };
+        let child = Command::new("/bin/sleep").arg("10").spawn().unwrap();
+        assert!(
+            launch()
+                .start(approval(), child, Instant::now(), ready)
+                .is_err()
+        );
+        let spawn = |script: &str| {
+            Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let report = |feed: super::super::results::Feed| {
+            let mut last = feed.updates.recv_timeout(Duration::from_secs(3)).unwrap();
+            while last.status == Status::Running {
+                last = feed.updates.recv_timeout(Duration::from_secs(3)).unwrap();
+            }
+            last
+        };
+        for (script, reason) in [
+            ("printf 'bad marker'; exec sleep 10", "handshake"),
+            ("exec sleep 10", "deadline"),
+            ("exec 0<&-; echo isolated; exec sleep 10", "transfer"),
+            ("echo isolated; exec sleep 10", "requirements"),
+        ] {
+            let deadline = Instant::now()
+                + Duration::from_millis(if reason == "deadline" { 100 } else { 2000 });
+            let feed = launch()
+                .start(approval(), spawn(script), deadline, move || {
+                    let mut evidence = ready();
+                    evidence.policy_verified = reason != "requirements";
+                    evidence
+                })
+                .unwrap();
+            let result = report(feed);
+            assert_eq!(result.status, Status::Incomplete);
+            assert!(
+                result.limitations.iter().any(|s| s.contains(reason)),
+                "{:?}",
+                result.limitations
+            );
+        }
+        let home = tempfile::tempdir().unwrap();
+        let guide = home.path().join("review.md");
+        std::fs::write(&guide, "a".repeat(65536)).unwrap();
+        let mut large = launch();
+        large.review.criteria = Some(vec![guide.display().to_string(); 8]);
+        let mut sink = vec![];
+        assert!(
+            supply(
+                approval(),
+                "different",
+                &source,
+                &large.review,
+                &ready(),
+                home.path(),
+                &mut sink
+            )
+            .is_err()
+        );
+        assert!(sink.is_empty());
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let blocked = large
+            .start(
+                approval(),
+                spawn("echo isolated; exec sleep 10"),
+                deadline,
+                ready,
+            )
+            .unwrap();
+        let failed = report(blocked);
+        assert!(failed.limitations.iter().any(|s| s.contains("transfer")));
+        assert!(failed.limitations.iter().any(|s| s.contains("deadline")));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (entered, wait) = std::sync::mpsc::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        let child = spawn("echo isolated; exec sleep 10");
+        let mut observer = std::fs::File::from(
+            std::os::fd::AsFd::as_fd(child.stdout.as_ref().unwrap())
+                .try_clone_to_owned()
+                .unwrap(),
+        );
+        let feed = launch()
+            .start(approval(), child, deadline, move || {
+                entered.send(()).unwrap();
+                paused.recv_timeout(Duration::from_secs(3)).unwrap();
+                ready()
+            })
+            .unwrap();
+        wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        feed.stop.send(()).unwrap();
+        assert_eq!(observer.read(&mut [0]).unwrap(), 0);
+        resume.send(()).unwrap();
+        assert!(
+            report(feed)
+                .limitations
+                .iter()
+                .any(|s| s.contains("Launch interrupted"))
+        );
+        let child = spawn(
+            r#"echo isolated; cat >/dev/null; echo '{"type":"tool_use","part":{"tool":"review_read","state":{"status":"completed"}}}'; echo '{"type":"text","part":{"text":"{\"findings\":[]}"}}'"#,
+        );
+        let feed = launch().start(approval(), child, deadline, ready).unwrap();
+        assert_eq!(report(feed).status, Status::Empty);
+    }
 
     fn writer_evidence() -> rednib_core::findings::Finding {
         serde_json::from_value(serde_json::json!({

@@ -1061,10 +1061,7 @@ fn standalone_findings_reach_the_panel_during_manual_review() {
         managed::{Evidence, SignIn},
     };
     use rednib_infra::managed::sandbox;
-    use std::{
-        io::{BufRead, BufReader},
-        time::{Duration, Instant},
-    };
+    use std::time::{Duration, Instant};
     let mut app = App::load(&Demo);
     let mut controls = Controls::default();
     let source = Demo::pinned(&app.changes[0]).unwrap();
@@ -1073,7 +1070,7 @@ fn standalone_findings_reach_the_panel_during_manual_review() {
         .approve()
         .unwrap();
     let home = tempfile::tempdir().unwrap();
-    let mut child = sandbox::isolated_command()
+    let child = sandbox::isolated_command()
         .args([
             "--",
             "/usr/bin/python3",
@@ -1085,10 +1082,6 @@ fn standalone_findings_reach_the_panel_during_manual_review() {
         .arg("panel")
         .spawn()
         .unwrap();
-    let mut output = BufReader::new(child.stdout.take().unwrap());
-    let mut ready = String::new();
-    output.read_line(&mut ready).unwrap();
-    assert_eq!(ready.trim(), "isolated");
     let fixture = Evidence {
         installed: true,
         sign_in: SignIn::Subscription,
@@ -1099,19 +1092,19 @@ fn standalone_findings_reach_the_panel_during_manual_review() {
         provider_only: true,
         platform_enabled: true,
     };
-    let sent = sandbox::supply(
-        approval,
-        "default",
-        &source,
-        &review,
-        &fixture,
-        home.path(),
-        child.stdin.take().unwrap(),
-    )
-    .unwrap();
-    controls.findings.follow(sent.follow(child, output));
-    app.state.selected = Some(app.changes[1].id);
     let until = Instant::now() + Duration::from_secs(45);
+    let launch = sandbox::Launch {
+        workspace: "default".into(),
+        source: source.clone(),
+        review,
+        skills: home.path().into(),
+    };
+    controls.findings.follow(
+        launch
+            .start(approval, child, until, move || fixture)
+            .unwrap(),
+    );
+    app.state.selected = Some(app.changes[1].id);
     let mut streamed = false;
     while controls.findings.running() {
         assert!(Instant::now() < until);
