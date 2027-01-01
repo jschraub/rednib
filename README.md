@@ -76,7 +76,10 @@ Esc cancels. No context goes to a provider at this stage.
 --standalone` outside the project directory and checks required Markdown and
 instruction-only skills. RedNib discards the account details. OAuth metadata
 alone cannot establish the billing route, model access, renewal or policy
-enforcement. Managed execution stays disabled until those checks pass.
+enforcement. The production review path still needs integration and live
+verification. V1 will rely on the installed agent's permission controls.
+The [first post-V1 follow-up](https://github.com/jschraub/rednib/issues/386)
+adds OS sandboxing. Existing Linux sandbox tests remain available.
 
 ### Try simulated findings
 
