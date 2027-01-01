@@ -183,6 +183,9 @@ pub struct Approval {
     material: Vec<Material>,
 }
 impl Approval {
+    pub fn target(&self) -> (&str, &str, u64) {
+        (&self.workspace, &self.project, self.id)
+    }
     pub fn material(&self, workspace: &str, change: &Change) -> Result<&[Material], &'static str> {
         if workspace != self.workspace
             || change.project != self.project

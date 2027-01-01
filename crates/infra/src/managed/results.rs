@@ -6,6 +6,35 @@ use rednib_core::{
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashSet;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+
+/// The destination and pins come from the approval, never from the agent
+/// or the row that happens to have focus when a response arrives.
+pub struct Feed {
+    pub workspace: String,
+    pub project: String,
+    pub id: u64,
+    pub approved: usize,
+    pub report: Report,
+    pub updates: Receiver<Report>,
+}
+impl Feed {
+    pub(super) fn channel(approval: &Approval) -> (Self, SyncSender<Report>) {
+        let (tx, updates) = sync_channel(2);
+        let (workspace, project, id) = approval.target();
+        (
+            Self {
+                workspace: workspace.into(),
+                project: project.into(),
+                id,
+                approved: approval.patch_paths().count(),
+                report: Report::new(approval.pins().clone()),
+                updates,
+            },
+            tx,
+        )
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +55,20 @@ pub struct Stream<'a> {
     damaged: bool,
 }
 impl<'a> Stream<'a> {
+    /// Each event can only append evidence or advance a tool counter.
+    /// Ignore lifecycle and reasoning events when scheduling repaints.
+    #[cfg(target_os = "linux")]
+    pub(super) fn progress(&self) -> [usize; 6] {
+        let r = &self.report;
+        [
+            r.findings.len(),
+            r.covered.len(),
+            r.fragments.len(),
+            r.limitations.len(),
+            r.tools.reads,
+            r.tools.failed,
+        ]
+    }
     pub fn new(approval: &'a Approval) -> Self {
         Self {
             approval,
@@ -155,9 +198,9 @@ impl<'a> Stream<'a> {
 
 /// Replay fixture text through the same validator used for OpenCode parts.
 /// No process, network, or access to the user's checkout.
-pub fn simulate(approval: Approval) -> std::sync::mpsc::Receiver<Report> {
+pub fn simulate(approval: Approval) -> Feed {
     use serde_json::json;
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (feed, tx) = Feed::channel(&approval);
     std::thread::spawn(move || {
         let mut stream = Stream::new(&approval);
         let mut count = 0;
@@ -191,9 +234,10 @@ pub fn simulate(approval: Approval) -> std::sync::mpsc::Receiver<Report> {
             let event =
                 json!({"type":"text","part":{"id":path,"text":part.to_string()}}).to_string();
             count += 1;
-            stream.receive([Ok(event)], |report| {
-                let _ = tx.send(report.clone());
-            });
+            stream.event(&event);
+            if tx.send(stream.report.clone()).is_err() {
+                return;
+            }
         }
         if count == 0 {
             stream
@@ -203,7 +247,7 @@ pub fn simulate(approval: Approval) -> std::sync::mpsc::Receiver<Report> {
         }
         let _ = tx.send(stream.finish(count > 0));
     });
-    rx
+    feed
 }
 
 #[cfg(test)]

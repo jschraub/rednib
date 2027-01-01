@@ -2,14 +2,57 @@
 //! Approval and readiness are evaluated in the parent before sending input.
 use rednib_core::{Change, context::Approval, criteria::Review, managed::Evidence};
 use std::{
-    io::Write,
-    process::{Command, Stdio},
+    io::{BufRead, Write},
+    process::{Child, Command, Stdio},
 };
 
 pub struct Sent(Approval);
 impl Sent {
-    pub fn results(&self) -> super::results::Stream<'_> {
-        super::results::Stream::new(&self.0)
+    /// Keep the buffered reader used for the isolation handshake: it can
+    /// already contain the first event. Never wait for the child on the UI thread.
+    pub fn follow(
+        self,
+        mut child: Child,
+        output: impl BufRead + Send + 'static,
+    ) -> super::results::Feed {
+        let (feed, tx) = super::results::Feed::channel(&self.0);
+        std::thread::spawn(move || {
+            let mut stream = super::results::Stream::new(&self.0);
+            let mut bounded = output.take(2 * 1024 * 1024 + 1);
+            let mut failed = false;
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match bounded.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) if bounded.limit() > 0 => (),
+                    _ => {
+                        stream
+                            .report
+                            .limitations
+                            .push("Agent output interrupted or exceeded 2 MiB".into());
+                        failed = true;
+                        break;
+                    }
+                }
+                let before = stream.progress();
+                stream.event(&line);
+                if stream.progress() == before {
+                    continue;
+                }
+                if tx.send(stream.report.clone()).is_err() {
+                    failed = true;
+                    break;
+                }
+            }
+            drop(bounded);
+            if failed {
+                let _ = child.kill();
+            }
+            let success = child.wait().is_ok_and(|status| status.success());
+            let _ = tx.send(stream.finish(success && !failed));
+        });
+        feed
     }
 }
 
@@ -88,6 +131,61 @@ mod tests {
         session::Work,
     };
     use std::io::{BufRead, BufReader};
+
+    #[test]
+    fn lifecycle_events_do_not_repaint_and_disconnect_stops_the_child() {
+        use std::io::Write;
+        use std::time::Duration;
+        let source = crate::Demo::pinned(&rednib_app::Inbox::changes(&crate::Demo)[0]).unwrap();
+        let approved = Preview::new("work", &source, &Work::default(), &Review::default())
+            .approve()
+            .unwrap();
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let feed = Sent(approved).follow(child, output);
+        writeln!(input, r#"{{"type":"step_start"}}"#).unwrap();
+        writeln!(input, r#"{{"type":"tool_use","part":{{"tool":"review_read","state":{{"status":"completed"}}}}}}"#).unwrap();
+        let update = feed.updates.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(update.tools.reads, 1);
+        assert_eq!(update.status, rednib_core::findings::Status::Running);
+        drop(feed);
+        writeln!(input, r#"{{"type":"error"}}"#).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while input.write_all(b"\n").is_ok() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn failed_exit_and_oversized_output_keep_valid_evidence() {
+        let source = crate::Demo::pinned(&rednib_app::Inbox::changes(&crate::Demo)[0]).unwrap();
+        for (exit, oversized) in [("1", false), ("0", true)] {
+            let approved = Preview::new("work", &source, &Work::default(), &Review::default())
+                .approve()
+                .unwrap();
+            let child = Command::new("/bin/sh")
+                .args(["-c", &format!("exit {exit}")])
+                .spawn()
+                .unwrap();
+            let mut events=serde_json::json!({"type":"text","part":{"text":r#"{"findings":[],"covered":["src/editor.rs"]}"#}}).to_string();
+            events.push('\n');
+            if oversized {
+                events.push_str(&"x".repeat(2 * 1024 * 1024));
+            }
+            let feed = Sent(approved).follow(child, std::io::Cursor::new(events));
+            let report = feed.updates.into_iter().last().unwrap();
+            assert_eq!(report.status, rednib_core::findings::Status::Incomplete);
+            assert_eq!(report.covered, ["src/editor.rs"]);
+            assert_eq!(!report.limitations.is_empty(), oversized);
+            assert!(report.fragments.is_empty());
+        }
+    }
 
     #[test]
     #[ignore = "requires Linux user namespaces, Bubblewrap, Python and installed OpenCode v2"]
@@ -179,29 +277,14 @@ mod tests {
             child.stdin.take().unwrap(),
         )
         .unwrap();
-        let events = output
-            .lines()
-            .map(|s| serde_json::from_str::<serde_json::Value>(&s.unwrap()).unwrap())
-            .collect::<Vec<_>>();
-        assert!(child.wait().unwrap().success());
-        let mut stream = approved.results();
-        for event in &events {
-            stream.event(&event.to_string());
-        }
-        assert_eq!(
-            stream.finish(true).status,
-            rednib_core::findings::Status::Empty
-        );
-        let texts = events
-            .iter()
-            .filter(|e| e["type"] == "text")
-            .map(|e| e["part"]["text"].as_str().unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(texts, [r#"{"findings":[]}"#]);
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e["type"].as_str(), Some("error" | "tool_use")))
-        );
+        let report = approved
+            .follow(child, output)
+            .updates
+            .into_iter()
+            .last()
+            .unwrap();
+        assert_eq!(report.status, rednib_core::findings::Status::Empty);
+        assert_eq!(report.tools.reads + report.tools.failed, 0);
+        assert!(report.fragments.is_empty());
     }
 }
