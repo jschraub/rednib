@@ -20,6 +20,7 @@ use std::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueueAction {
+    Discard,
     Pause,
     Resume,
     First,
@@ -56,6 +57,7 @@ impl Job {
 
 #[derive(Default)]
 pub struct Panel {
+    recovery: Option<rednib_infra::managed::recovery::Recovery>,
     pub demo: bool,
     pub open: bool,
     pub overview: bool,
@@ -137,6 +139,12 @@ impl Panel {
             .is_some_and(|job| job.workspace == workspace);
         self.demo
             && match action {
+                Discard => {
+                    !waiting
+                        && self
+                            .current(workspace, c)
+                            .is_some_and(|r| r.report.status == Status::Incomplete)
+                }
                 Pause => !self.paused && owns_queue,
                 Resume => self.paused && owns_queue,
                 First | Last => waiting && self.queued.len() > 1,
@@ -158,6 +166,12 @@ impl Panel {
     fn adjust(&mut self, action: QueueAction, workspace: &str, c: &Change) {
         use QueueAction::*;
         match action {
+            Discard => self.runs.retain(|r| {
+                r.workspace != workspace
+                    || r.project != c.project
+                    || r.id != c.id
+                    || r.report.status != Status::Incomplete
+            }),
             Pause => self.paused = true,
             Resume => self.paused = false,
             First | Last => {
@@ -216,6 +230,23 @@ impl Panel {
     }
     pub fn eligible(&self) -> usize {
         self.proposed.len()
+    }
+    pub fn recover(
+        &mut self,
+        root: &std::path::Path,
+        label: &str,
+        app: &App,
+    ) -> std::io::Result<()> {
+        let db = rednib_infra::managed::recovery::Recovery::open(root, label)?;
+        self.runs = db.restore(&app.changes)?;
+        self.recovery = Some(db);
+        Ok(())
+    }
+    pub(crate) fn checkpoint(&self) -> std::io::Result<()> {
+        if let Some(db) = &self.recovery {
+            db.save(&self.runs, self.queued.iter().map(|j| &j.approval))?;
+        }
+        Ok(())
     }
     fn active_count(&self) -> usize {
         self.runs
@@ -495,6 +526,9 @@ impl Controls {
             {
                 self.findings.adjust(action, workspace, &app.changes[i]);
                 self.launch_queued(app);
+                if self.findings.checkpoint().is_err() {
+                    self.notice = "Could not save queue changes".into();
+                }
             }
         }
     }
@@ -794,6 +828,11 @@ impl Controls {
                         .remove(&(job.workspace.clone(), job.project.clone(), job.id));
                 }
                 p.queued.extend(p.proposed.drain(..));
+                if p.checkpoint().is_err() {
+                    p.proposed = p.queued.drain(..).collect();
+                    self.notice = "Could not persist queue / no reviews started".into();
+                    return;
+                }
                 p.marks.clear();
                 p.batch = false;
                 p.open = false;
@@ -824,6 +863,12 @@ impl Controls {
                 p.details = false;
                 p.skipped
                     .remove(&(workspace.into(), c.project.clone(), c.id));
+                if let Some(db) = &p.recovery
+                    && db.save(&p.runs, std::iter::once(&a)).is_err()
+                {
+                    self.notice = "Could not persist intent / no review started".into();
+                    return;
+                }
                 p.follow(simulate(a));
                 self.notice.clear();
             }
@@ -1193,7 +1238,11 @@ fn batch_limits_exclusions_and_cancellation() {
     for b in crate::controls::bindings(true, false) {
         if matches!(b.command, crate::controls::Command::AgentQueue(_)) {
             assert!(!b.description().is_empty());
-            assert!(b.disabled(&app, &c).is_some());
+            assert_eq!(
+                b.disabled(&app, &c).is_some(),
+                b.command != crate::controls::Command::AgentQueue(Discard)
+                    || c.findings.current("default", &app.changes[0]).is_none()
+            );
         }
     }
 }

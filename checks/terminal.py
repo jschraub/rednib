@@ -904,10 +904,76 @@ def paused_agent_review(binary, home):
 def exit_test_process(binary, home):
     args = [binary, "--exact", "quit_with_active_review", "--nocapture"]
     with session(args, home, exit_test=True) as (fd, _, _):
+        with session(args, home, exit_test=True) as (other, _, _):
+            os.write(other, b"q")
         for key in (b"A", b"\r", b"q"):
             step(fd, key)
         paste(fd, b"ignored")
         os.write(fd, b"c")
+    with session(args, home, exit_test=True) as (fd, _, _):
+        palette_action(fd,b"discard interrupted review")
+        os.write(fd,b"q")
+    database=next(Path(home).rglob("queue.sqlite"))
+    with session(args,home,exit_test=True) as (fd,_,data):
+        headers[fd]=bytearray(data)
+        def fail_writes(enable):
+            with sqlite3.connect(database) as db:
+                db.execute("CREATE TRIGGER denied BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT,'fixture'); END" if enable else "DROP TRIGGER denied")
+            db.close()
+        fail_writes(True)
+        step(fd,b"A")
+        step(fd,b"\r")
+        assert "Could not persist intent" in header(headers[fd],target=2)
+        for key in (b" ",DOWN,b" ",b"A",b"p",b"\r"):
+            step(fd,key)
+        assert "Reviewing" not in header(headers[fd],target=3)
+        fail_writes(False)
+        step(fd,b"\r")
+        assert "Paused" in header(headers[fd],target=3)
+        fail_writes(True)
+        # Resume while writes fail. The queue checkpoint fails before the
+        # first response. No palette typing races a second streamed finding.
+        palette_action(fd,b"resume agent queue")
+        assert "Could not save queue" in header(headers[fd],target=2)
+        while "Could not save partial" not in header(headers[fd],target=2):
+            receive(fd,FRAME)
+        fail_writes(False)
+        del headers[fd]
+        os.write(fd,b"qc")
+
+
+def interrupted_queue(binary, home):
+    config(home, "[workspace]\nmax_reviews=1\n")
+    with session([binary,"--demo"],home,crash=True) as (fd,process,data):
+        headers[fd]=bytearray(data)
+        for key in (b" ",DOWN,b" ",b"A",b"\r"):
+            step(fd,key)
+        assert "Queued" in header(headers[fd],target=4)
+        step(fd,UP)
+        step(fd,b"O")
+        def screen():
+            return "\n".join(header(headers[fd],target=i) for i in range(1,37))
+        while "Release note repeats" not in screen():
+            receive(fd,FRAME)
+        process.kill()
+        del headers[fd]
+    with session([binary,"--demo"],home) as (fd,_,data):
+        headers[fd]=bytearray(data)
+        for y in (3,4):
+            assert "Incomplete" in header(headers[fd],target=y),screen()
+        step(fd,b"O")
+        assert "Release note repeats" in screen() and "Reviewing" not in screen()
+        step(fd,b"\x1b")
+        palette_action(fd,b"discard interrupted review")
+        assert "Incomplete" not in header(headers[fd],target=3)
+        step(fd,DOWN)
+        step(fd,b"A")
+        assert "Reviewing" not in screen()
+        step(fd,b"\r")
+        assert "Reviewing" in header(headers[fd],target=4)
+        step(fd,b"q")
+        del headers[fd]
+        os.write(fd,b"c")
 
 
 def exit_during_review(binary, home):
@@ -926,6 +992,8 @@ def exit_during_review(binary, home):
 
 
 def batch_agent_review(binary, home):
+    with tempfile.TemporaryDirectory() as scratch:
+        interrupted_queue(binary,Path(scratch))
     exit_during_review(binary, home)
     with session([binary, "--demo"], home) as (fd, _, data):
         headers[fd] = bytearray(data)
