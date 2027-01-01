@@ -3206,18 +3206,27 @@ mod tests {
                 .collect::<String>()
                 .contains("Confirm GitHub action")
         );
+    }
+
+    #[test]
+    fn local_gitlab_preview_has_no_publish_shortcut() {
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let mut c = Controls::default();
         c.gitlab = true;
+        c.board.visible = true;
+        c.board.preview = true;
+        let mut term = Terminal::new(TestBackend::new(80, 30)).unwrap();
         term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
             .unwrap();
-        assert!(
-            term.backend()
-                .buffer()
-                .content
-                .iter()
-                .map(|cell| cell.symbol())
-                .collect::<String>()
-                .contains("GitLab /")
-        );
+        let text = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(text.contains("GitLab /") && !text.contains("F8"));
     }
 
     #[test]

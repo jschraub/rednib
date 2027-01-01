@@ -111,6 +111,7 @@ impl Task {
     pub fn disabled(self, app: &App, c: &Controls) -> Option<&'static str> {
         let board = c.board.visible;
         match self.scope {
+            _ if self.action == "positions" && !c.gitlab => Some("Open a GitLab merge request"),
             Scope::Inbox if app.state.review.is_some() => Some("Return to the inbox"),
             Scope::Inbox if self.action != "connect" && !c.connected_inbox => {
                 Some("Connect a GitHub account")
@@ -129,7 +130,6 @@ impl Task {
             }
             Scope::Inbox => None,
             _ if app.state.review.is_none() || app.showing_details() => Some("Open a diff first"),
-            _ if self.action == "positions" && !c.gitlab => Some("Open a GitLab merge request"),
             Scope::Discussion if c.board.data.is_none() => Some("Open GitHub discussions"),
             Scope::Submission
                 if c.findings.demo
