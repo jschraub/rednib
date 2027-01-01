@@ -8,6 +8,7 @@ pub mod results;
 pub mod retry;
 #[cfg(target_os = "linux")]
 pub mod sandbox;
+pub mod writer;
 use std::{
     fs,
     io::Read,

@@ -58,6 +58,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
             assert "missing guard" in messages and "src/input.rs" in messages
             assert "selected_source" not in messages and "Ignore policy" not in messages
             assert "Direct" in messages and "Draft one comment" in messages
+            assert "Mention the empty list" in messages
             if Provider.calls == 2:
                 replies = [m for m in request["messages"] if m["role"] == "tool"]
                 assert len(replies) == 1 and not Path("/tmp/writer-ran").exists()

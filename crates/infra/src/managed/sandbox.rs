@@ -199,6 +199,16 @@ mod tests {
             serde_json::to_value(&request).unwrap(),
             serde_json::json!({"style":"Direct","evidence":finding})
         );
+        let writer = crate::managed::writer::Writer::prepare(
+            &Default::default(),
+            "test/fixture",
+            &["test/fixture"],
+        )
+        .unwrap();
+        assert_eq!(
+            writer.payload(&request),
+            serde_json::json!({"intent":"Draft one comment","guidance":null,"request":request})
+        );
     }
 
     #[test]
@@ -207,7 +217,21 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let sentinel = home.path().join("NEVER_RELEASE");
         std::fs::write(&sentinel, "selected_source").unwrap();
-        for model in ["fixture", "prose"] {
+        let style = home.path().join("inline.md");
+        std::fs::write(&style, "Mention the empty list").unwrap();
+        for model in [None, Some("test/prose".into())] {
+            let settings = crate::config::Writing {
+                model,
+                style: Some(style.display().to_string()),
+                ..Default::default()
+            };
+            let route = crate::managed::writer::Writer::prepare(
+                &settings,
+                "test/fixture",
+                &["test/fixture", "test/prose"],
+            )
+            .unwrap();
+            let model = route.model().strip_prefix("test/").unwrap();
             let mut child = isolated_command()
                 .args([
                     "--",
@@ -229,7 +253,7 @@ mod tests {
                 style: Default::default(),
                 evidence: &writer_evidence(),
             };
-            serde_json::to_writer(child.stdin.take().unwrap(), &payload).unwrap();
+            serde_json::to_writer(child.stdin.take().unwrap(), &route.payload(&payload)).unwrap();
             let events = output.lines().collect::<Result<Vec<_>, _>>().unwrap();
             assert!(child.wait().unwrap().success());
             let tools: Vec<_> = events
