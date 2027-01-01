@@ -114,24 +114,53 @@ fn read_guidance(review: &Review, skills: &Path, blockers: &mut Vec<&'static str
 }
 
 fn account(bytes: &[u8]) -> SignIn {
-    let Ok(rows) = serde_json::from_slice::<Vec<serde_json::Value>>(bytes) else {
+    // Typed fields reject duplicate keys. Skip identifiers and messages
+    // unrelated to the decision, including the account label and auth URL.
+    #[derive(serde::Deserialize)]
+    struct Provider {
+        id: String,
+        connections: Vec<Connection>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Connection {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        method: Option<String>,
+        #[serde(default)]
+        status: Reported,
+    }
+    #[derive(Default, serde::Deserialize)]
+    struct Reported {
+        status: State,
+    }
+    #[derive(Default, serde::Deserialize)]
+    enum State {
+        #[default]
+        #[serde(skip)]
+        Unreported,
+        #[serde(rename = "needs_auth")]
+        NeedsAuth,
+    }
+    let Ok(rows) = serde_json::from_slice::<Vec<Provider>>(bytes) else {
         return SignIn::Unknown;
     };
-    let mut connections = rows
-        .iter()
-        .filter(|row| row["id"] == "openai")
-        .filter_map(|row| row["connections"].as_array())
-        .flatten();
-    let Some(first) = connections.next() else {
+    let mut providers = rows.iter().filter(|row| row.id == "openai");
+    let Some(provider) = providers.next() else {
         return SignIn::Unknown;
     };
-    if connections.next().is_some() {
+    if providers.next().is_some() {
         return SignIn::Ambiguous;
     }
-    if first["status"]["status"] == "needs_auth" {
+    let Some(first) = provider.connections.first() else {
+        return SignIn::Unknown;
+    };
+    if provider.connections.len() != 1 {
+        return SignIn::Ambiguous;
+    }
+    if matches!(first.status.status, State::NeedsAuth) {
         return SignIn::Rejected;
     }
-    match (first["type"].as_str(), first["method"].as_str()) {
+    match (first.kind.as_deref(), first.method.as_deref()) {
         (Some("credential"), Some("oauth")) => SignIn::OAuth,
         (Some("env"), _) | (_, Some("key")) => SignIn::WrongBilling,
         _ => SignIn::Unknown,
@@ -331,6 +360,20 @@ fn abandoned_probe_closes_the_helpers_inherited_stdout() {
 
 #[test]
 fn readiness_requires_one_recognized_openai_connection() {
+    assert_eq!(account(b"[]"), SignIn::Unknown);
+    assert_eq!(
+        account(br#"[{"id":"openai","connections":[]},{"id":"openai","connections":[]}]"#),
+        SignIn::Ambiguous
+    );
+    for invalid in [
+        r#"[{"id":"openai","connections":[{"type":"credential","method":"oauth","status":{"status":""}}]}]"#,
+        r#"[{"id":"openai","connections":[{"type":"credential","method":"key","method":"oauth"}]}]"#,
+        r#"[{"id":"openai","connections":[{"type":"credential","method":"oauth","status":{"status":"unknown","message":"private"}}]}]"#,
+        r#"[{"id":"openai","connections":null},{"id":"openai","connections":[{"type":"credential","method":"oauth"}]}]"#,
+        r#"[{"id":"openai","connections":[{"type":"credential","method":"oauth","status":false}]}]"#,
+    ] {
+        assert_ne!(account(invalid.as_bytes()), SignIn::OAuth);
+    }
     for (connections, expected) in [
         ("[]", SignIn::Unknown),
         ("[{},{}]", SignIn::Ambiguous),
