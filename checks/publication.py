@@ -40,7 +40,7 @@ class Host(BaseHTTPRequestHandler):
             target = path.split("/compare/")[1].split("...")[0]
             self.reply(dict(base_commit=dict(sha=target), merge_base_commit=dict(sha=base),
                             files=[dict(filename="example.rs", status="modified",
-                                        patch="@@ -1 +1 @@\n-old\n+new")]))
+                                        patch=getattr(self.server, "patch", "@@ -1 +1 @@\n-old\n+new"))]))
         elif path.endswith("/pulls"):
             if self.server.mode == "refresh":
                 assert self.server.release.wait(5)
