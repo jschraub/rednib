@@ -2,6 +2,7 @@ use rednib_core::{
     criteria::Review,
     managed::{Evidence, SignIn},
 };
+pub mod agents;
 pub mod broker;
 pub mod claude;
 pub mod installed;

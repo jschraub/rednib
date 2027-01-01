@@ -17,6 +17,10 @@ Keep `rednib-core` independent of the other crates, Tokio, terminal libraries an
 
 Compile host and agent adapters into the application behind internal Rust interfaces. Keep provider protocols inside their adapters. Defer dynamic plugins, a public SDK and external compatibility guarantees.
 
+Register built-in agents in `crates/infra/src/managed/agents.rs`. Start with a local readiness check and no runtime. Register a `rednib_app::agents::Runtime` only after its authentication and permission checks pass with disposable fixtures. Validate the effective model and guidance for each launch. Persist review intent before dispatch and return a cancellable feed. Handle questions, wording and summaries through the supplied text request interface. A missing, ambiguous or readiness-only registration must never fall back to another agent.
+
+The [V2 roadmap](https://github.com/jschraub/rednib/issues/408) keeps full isolation first. A local user service can then host these application interfaces for the TUI and GUI. External plugins need a versioned protocol and OS isolation before they can receive review content.
+
 Check dependency directions automatically in CI using Cargo metadata. The core has no dependencies on other workspace crates. The application depends on the core and defines the interfaces its adapters implement. Infrastructure can depend on both. Only the executable assembles concrete adapters. Check that runtime, database, network and terminal libraries stay outside the core's production dependencies.
 
 Prefer maintained Rust libraries for demonstrated infrastructure needs. Keep domain rules in RedNib. Avoid general application frameworks, dependency injection containers and custom functional programming frameworks.
