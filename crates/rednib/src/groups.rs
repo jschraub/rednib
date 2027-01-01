@@ -281,6 +281,9 @@ impl Controls {
             return answered;
         }
         self.launch_queued(app);
+        if self.findings.checkpoint().is_err() {
+            self.notice = "Could not save partial agent results".into();
+        }
         if self.local.groups.as_ref().is_some_and(|g| !g.all)
             && let Some(i) = app.state.index(&app.changes)
             && let Some(view) = &app.state.review

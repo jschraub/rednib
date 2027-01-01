@@ -3,6 +3,7 @@ use rednib_core::{
     managed::{Evidence, SignIn},
 };
 pub mod broker;
+pub mod recovery;
 pub mod results;
 #[cfg(target_os = "linux")]
 pub mod sandbox;

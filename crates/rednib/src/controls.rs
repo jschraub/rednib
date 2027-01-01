@@ -146,6 +146,9 @@ impl Binding {
             }
             Findings => "Inspect findings as they arrive, including evidence and coverage.",
             AgentQueue(action) => match action {
+                QueueAction::Discard => {
+                    "Remove interrupted demo results without restarting inference."
+                }
                 QueueAction::Pause => "Finish active reviews and hold waiting reviews.",
                 QueueAction::Resume => "Recheck waiting reviews and fill available slots.",
                 QueueAction::First | QueueAction::Last => {
@@ -670,6 +673,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         (AgentQueue(QueueAction::Last),"Move review to back","agent queue defer last",""),
         (AgentQueue(QueueAction::Cancel),"Cancel agent review","stop queued running",""),
         (AgentQueue(QueueAction::CancelAll),"Cancel all agent reviews","stop batch queue",""),
+        (AgentQueue(QueueAction::Discard),"Discard interrupted review","agent incomplete recovery",""),
         (LeftPane, "Previous pane", "before files", "Left"),
         (Review(Left), "Files", "focus left", "e Tab"),
         (Review(Right), "Code", "focus right diff", "Right"),

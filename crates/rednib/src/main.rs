@@ -125,6 +125,19 @@ fn run(
                 .mode(0o700)
                 .recursive(true)
                 .create(&dir)?;
+            if controls.findings.demo
+                && controls
+                    .findings
+                    .recover(
+                        &dir,
+                        options.workspace.as_deref().unwrap_or("default"),
+                        &app,
+                    )
+                    .is_err()
+            {
+                controls.findings.demo = false;
+                controls.notice = "Demo queue busy or unreadable / manual review available".into();
+            }
             Some(rednib_infra::storage::guard(&dir, false)?)
         } else {
             None
