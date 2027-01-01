@@ -1,0 +1,61 @@
+---
+name: rednib-screenshots
+description: Capture repeatable PNGs of RedNib's terminal UI. Use for screenshots, visual regressions, and before/after evidence when preparing or updating a PR with visible changes.
+---
+
+Run from the repository root on Linux. Use a trusted build and synthetic
+`--demo` data only. The harness starts the actual executable in a 120×36
+pseudoterminal with a disposable home and renders its output at 1200×720.
+It uses a fixed palette and DejaVu Sans Mono. Label these as demo terminal
+captures. Ghostty font rendering and SSH behavior need separate verification.
+
+## Capture the current checkout
+
+Use Python 3 with Pillow and the four DejaVu Sans Mono faces (regular,
+bold, oblique and bold oblique). If dependencies are missing, report which
+ones and ask before installing anything.
+
+```sh
+cargo build --locked
+python3 -m unittest discover -s checks -p test_screenshots.py
+python3 checks/screenshots.py --verify
+```
+
+Inspect the PNGs in `target/screenshots/`. `--verify` requires two independent
+runs to produce identical pixels. The views are `inbox`, `commands`,
+`selection`, `batch`, `results`, `diff`, `finding` and `split`.
+
+## Compare a PR
+
+Check the PR's actual base and head. For stacked PRs use the immediate
+parent. Verify the current checkout matches the head and has no unrelated
+edits. Build the base in a disposable detached worktree. Use the **same**
+capture script, fonts and interpreter for both executables.
+
+```sh
+base=$(gh pr view --json baseRefOid --jq .baseRefOid)
+git fetch origin "$base"
+scratch=$(mktemp -d)
+git worktree add --detach "$scratch/base" "$base"
+cargo build --locked --manifest-path "$scratch/base/Cargo.toml" --target-dir "$scratch/build"
+cargo build --locked
+python3 checks/screenshots.py --verify --before "$scratch/build/debug/rednib" --out target/screenshots/pr
+git worktree remove "$scratch/base"
+```
+
+Clean up the temporary build directory you created, including after failure.
+The command lists changed screens. Inspect the corresponding `before/` and
+`after/` PNGs side by side. If the change is missing, extend `capture()` in
+`checks/screenshots.py` with the relevant keys and a screen-specific assertion.
+Wait for visible state using complete frames. For a new view, capture the
+old entry point and new destination separately. Never reuse stale output
+after a failed capture.
+
+## Include evidence
+
+Check titles, snippets, clipping, focus and alignment. Include only relevant
+images. Embed labeled before/after pairs from approved storage in the PR or
+refresh its existing visual comparison comment. Verify that reviewers can
+see them. Local paths and Actions artifact downloads are not inline image
+URLs. If hosting is unavailable, link the artifact, give the command and
+state the limitation. Keep generated images under `target/` and out of Git.

@@ -231,6 +231,10 @@ RedNib is in early development. Follow the [V1 roadmap](https://github.com/jschr
 
 ### Local development
 
+For repeatable demo screenshots, run `python3 checks/screenshots.py --verify`
+after building. The [capture guide](.opencode/skills/rednib-screenshots/SKILL.md)
+lists font and Python requirements and shows how to compare PR revisions.
+
 Use current stable Rust. Press `q` to quit. With no arguments a configured workspace connects automatically. Use `--demo` to stay offline.
 
 Run `cargo test --locked --workspace` for Rust tests. After `cargo build --locked`, run `python3 checks/terminal.py target/debug/rednib` to check terminal restoration with a disposable home.
