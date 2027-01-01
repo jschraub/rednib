@@ -998,6 +998,12 @@ def paused_agent_review(binary, home):
 def exit_test_process(binary, home):
     args = [binary, "--exact", "quit_with_active_review", "--nocapture"]
     with session(args, home, exit_test=True) as (fd, _, _):
+        palette_action(fd,b"review skill recommendations")
+        paste(fd,b"ignored")
+        step(fd,b"/")
+        paste(fd,b"parser")
+        step(fd,b"\x1b")
+        step(fd,b"\x1b")
         with session(args, home, exit_test=True) as (other, _, _):
             os.write(other, b"q")
         for key in (b"A", b"\r", b"q"):

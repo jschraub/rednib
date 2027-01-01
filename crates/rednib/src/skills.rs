@@ -1,0 +1,351 @@
+use crate::Controls;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use rednib_core::skills::{Action, Decision, List, Recommendation};
+use rednib_infra::sessions::Journal;
+use std::io;
+
+#[derive(Default)]
+pub struct Panel {
+    owners: Vec<String>,
+    owner: usize,
+    list: List,
+    version: i64,
+    pub selected: usize,
+    pub search: Option<String>,
+    pub searching: bool,
+    pub editing: Option<(String, usize)>,
+    pub scroll: u16,
+    pub notice: String,
+}
+
+impl Panel {
+    pub fn label(&self) -> &str {
+        self.owners
+            .get(self.owner)
+            .map_or("This workspace", String::as_str)
+    }
+    fn load(&mut self, db: &Journal, owner: usize) -> io::Result<()> {
+        if let Some(name) = self.owners.get(owner) {
+            (self.version, self.list) = db.recommendations(name)?;
+        }
+        self.owner = owner;
+        self.selected = 0;
+        self.scroll = 0;
+        self.notice.clear();
+        Ok(())
+    }
+    pub fn rows(&self) -> Vec<(usize, &Recommendation)> {
+        let query = self.search.as_deref().unwrap_or_default().to_lowercase();
+        let mut rows: Vec<_> = self
+            .list
+            .items()
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                [
+                    &r.wording,
+                    &r.reason,
+                    r.repository.as_deref().unwrap_or_default(),
+                ]
+                .iter()
+                .any(|text| text.to_lowercase().contains(&query))
+            })
+            .collect();
+        rows.sort_by_key(|(_, r)| r.decision != Decision::Pending);
+        rows
+    }
+    pub fn paste(&mut self, text: &str) {
+        if let Some((body, i)) = &mut self.editing {
+            let value = text.replace("\r\n", "\n").replace('\r', "\n");
+            if body.len() + value.len() <= 4096 {
+                body.insert_str(*i, &value);
+                *i += value.len();
+            } else {
+                self.notice = "Limit: 4096 bytes".into();
+            }
+        } else if let Some(query) = &mut self.search {
+            query.push_str(text);
+            self.selected = 0;
+        }
+    }
+    fn save(&mut self, db: &mut Journal, action: Action) {
+        let current = self.rows()[self.selected].0;
+        match db.change_recommendations(self.label(), self.version, action) {
+            Ok((version, list)) => {
+                self.version = version;
+                self.list = list;
+                self.selected = self
+                    .rows()
+                    .iter()
+                    .position(|(i, _)| *i == current)
+                    .unwrap_or(0);
+                self.editing = None;
+                self.scroll = 0;
+                self.notice = "Saved locally".into();
+            }
+            Err(e) => self.notice = e.to_string(),
+        }
+    }
+    fn key(&mut self, db: &mut Journal, key: KeyEvent) -> bool {
+        use KeyCode::*;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let index = self.rows().get(self.selected).map(|(i, _)| *i);
+        if let Some((text, i)) = &mut self.editing {
+            match key.code {
+                Esc => {
+                    self.editing = None;
+                    self.notice.clear();
+                }
+                Char('s') if ctrl => {
+                    let text = text.clone();
+                    self.save(db, Action::Edit(index.unwrap(), text));
+                }
+                Char('u') if ctrl => {
+                    text.clear();
+                    *i = 0;
+                }
+                Char(c) if !ctrl => self.paste(&c.to_string()),
+                Enter => self.paste("\n"),
+                Left | Backspace if *i > 0 => {
+                    *i = text[..*i].char_indices().next_back().unwrap().0;
+                    if key.code == Backspace {
+                        text.remove(*i);
+                    }
+                }
+                Right if *i < text.len() => *i += text[*i..].chars().next().unwrap().len_utf8(),
+                Home => *i = 0,
+                End => *i = text.len(),
+                _ => (),
+            }
+            return true;
+        }
+        if self.searching
+            && let Some(query) = &mut self.search
+        {
+            match key.code {
+                Esc => {
+                    self.search = None;
+                    self.searching = false;
+                }
+                Backspace => {
+                    query.pop();
+                }
+                Char(c) if !ctrl => query.push(c),
+                Enter => {
+                    self.searching = false;
+                    return true;
+                }
+                _ => return self.navigate(db, key, index),
+            }
+            self.selected = 0;
+            self.scroll = 0;
+            return true;
+        }
+        self.navigate(db, key, index)
+    }
+    fn navigate(&mut self, db: &mut Journal, key: KeyEvent, index: Option<usize>) -> bool {
+        use KeyCode::*;
+        match key.code {
+            Esc => return false,
+            PageUp => {
+                self.scroll = self.scroll.saturating_sub(4);
+                return true;
+            }
+            PageDown => {
+                self.scroll = self.scroll.saturating_add(4);
+                return true;
+            }
+            Up => self.selected = self.selected.saturating_sub(1),
+            Down => self.selected = (self.selected + 1).min(self.rows().len().saturating_sub(1)),
+            Char('/') => {
+                self.search = Some(String::new());
+                self.searching = true;
+            }
+            Tab | Char('r') => {
+                let next = (self.owner + usize::from(key.code == Tab)) % self.owners.len().max(1);
+                if let Err(e) = self.load(db, next) {
+                    self.notice = e.to_string()
+                }
+            }
+            Char('e') if let Some(i) = index => {
+                let text = self.list.items()[i].wording.clone();
+                let end = text.len();
+                self.editing = Some((text, end));
+            }
+            Char('a' | 'd') if let Some(i) = index => {
+                let decision = if key.code == Char('a') {
+                    Decision::Approved
+                } else {
+                    Decision::Disapproved
+                };
+                self.save(db, Action::Decide(i, decision));
+            }
+            _ => (),
+        }
+        self.scroll = 0;
+        true
+    }
+}
+
+impl Controls {
+    pub fn open_skills(&mut self) {
+        let mut panel = Panel::default();
+        let result = (|| -> io::Result<()> {
+            let owner = self.reviewer();
+            if self.local.db.is_none() {
+                self.local.db = Some(crate::local::journal(
+                    self.storage.as_deref().unwrap_or("default"),
+                )?);
+            }
+            let db = self.local.db.as_ref().unwrap();
+            panel.owners = match owner {
+                Some(name) => vec![name],
+                None => db.recommendation_owners()?,
+            };
+            panel.load(db, 0)
+        })();
+        match result {
+            Ok(()) => self.skills = Some(panel),
+            Err(e) => self.notice = e.to_string(),
+        }
+    }
+    pub fn skill_key(&mut self, key: KeyEvent) {
+        if let (Some(panel), Some(db)) = (&mut self.skills, &mut self.local.db)
+            && !panel.key(db, key)
+        {
+            self.skills = None
+        }
+    }
+}
+
+#[test]
+fn personal_rules_remain_editable_without_an_open_diff() {
+    use crate::{
+        controls::Command,
+        mouse::{Hits, Pointer},
+        ui,
+    };
+    use KeyCode::*;
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::{Terminal, backend::TestBackend};
+    use rednib_app::{App, Inbox};
+    use rednib_infra::Demo;
+    let home = tempfile::tempdir().unwrap();
+    let mut db = Journal::shared(home.path()).unwrap();
+    Panel::default().load(&db, 0).unwrap();
+    let source = Demo::pinned(&Demo.changes()[0]).unwrap();
+    for owner in ["demo", "github:7"] {
+        let id = db.start(owner, &source, &Default::default()).unwrap().id;
+        for (i, rule) in ["Check empty files", "Check missing paths"]
+            .iter()
+            .enumerate()
+        {
+            db.change_recommendations(
+                owner,
+                i as i64,
+                Action::Suggest {
+                    review: id,
+                    repository: None,
+                    wording: rule.to_string(),
+                    reason: "Repeated review feedback".into(),
+                },
+            )
+            .unwrap();
+        }
+    }
+    let mut c = Controls::default();
+    c.local.db = Some(db);
+    c.inbox_label = "Repositories";
+    let mut app = App::load(&Demo);
+    let _ = c.invoke(&mut app, Command::Skills);
+    assert!(c.overlay());
+    let mut hits = Hits::default();
+    let mut term = Terminal::new(TestBackend::new(90, 25)).unwrap();
+    let mut draw = |c: &mut Controls, app: &App, hits: &mut Hits| {
+        term.draw(|f| ui::draw(f, app, c, hits)).unwrap();
+        term.backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    assert!(draw(&mut c, &app, &mut hits).contains("Repeated review feedback"));
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 5,
+        row: 3,
+        modifiers: KeyModifiers::NONE,
+    };
+    let _ = Pointer::default().handle(click, &hits, &mut c, &mut app);
+    assert_eq!(c.skills.as_ref().unwrap().selected, 1);
+    let press = |c: &mut Controls, k: KeyCode| c.skill_key(k.into());
+    for k in [
+        Up,
+        Down,
+        PageDown,
+        PageUp,
+        Char('a'),
+        Char('r'),
+        Char('d'),
+        Char('/'),
+        Char('z'),
+    ] {
+        press(&mut c, k)
+    }
+    assert!(draw(&mut c, &app, &mut hits).contains("No recommendations"));
+    for k in [Backspace, Down, Esc, Char('/')] {
+        press(&mut c, k)
+    }
+    c.skills.as_mut().unwrap().paste("missing");
+    for k in [
+        Enter,
+        Char('e'),
+        Home,
+        Right,
+        Left,
+        End,
+        Backspace,
+        Char('s'),
+        Enter,
+        Up,
+    ] {
+        press(&mut c, k)
+    }
+    let ctrl = |c: &mut Controls, k| c.skill_key(KeyEvent::new(Char(k), KeyModifiers::CONTROL));
+    ctrl(&mut c, 'u');
+    c.skills.as_mut().unwrap().paste(&"a".repeat(4097));
+    assert!(draw(&mut c, &app, &mut hits).contains("4096"));
+    ctrl(&mut c, 's');
+    assert!(c.skills.as_ref().unwrap().editing.is_some());
+    c.skills
+        .as_mut()
+        .unwrap()
+        .paste("Check missing paths\r\nInclude é");
+    ctrl(&mut c, 's');
+    assert!(draw(&mut c, &app, &mut hits).contains("Include é"));
+    for k in [Char('e'), Esc, Esc] {
+        press(&mut c, k)
+    }
+    assert!(c.skills.is_none());
+    hits.add(
+        ratatui::layout::Rect::new(5, 3, 1, 1),
+        crate::mouse::Target::Skill(1),
+    );
+    let _ = Pointer::default().handle(click, &hits, &mut c, &mut app);
+    c.storage = Some("test".into());
+    c.open_skills();
+    c.prefs.theme = rednib_infra::settings::Theme::Light;
+    assert!(draw(&mut c, &app, &mut hits).contains("Disapproved"));
+    press(&mut c, Tab);
+    assert!(draw(&mut c, &app, &mut hits).contains("github:7"));
+    press(&mut c, Char('x'));
+    c.skills.as_mut().unwrap().owners[1].clear();
+    press(&mut c, Char('r'));
+    assert!(!c.skills.as_ref().unwrap().notice.is_empty());
+    press(&mut c, Esc);
+    c.local.db = None;
+    c.storage = Some("\0".into());
+    c.open_skills();
+    assert!(c.skills.is_none());
+}

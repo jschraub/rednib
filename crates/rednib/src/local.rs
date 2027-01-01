@@ -38,7 +38,7 @@ pub fn journal(id: &str) -> io::Result<Journal> {
     Journal::shared(&root.join(id))
 }
 impl Controls {
-    fn reviewer(&self) -> Option<String> {
+    pub(crate) fn reviewer(&self) -> Option<String> {
         match &self.explorer.access {
             Some(a) if a.uid != 0 => Some(a.reviewer()),
             Some(a) => Some(format!("offline:{}", a.login)),

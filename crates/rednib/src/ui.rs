@@ -2890,6 +2890,93 @@ fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) 
 
 pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits) {
     surface(frame, app, controls, hits);
+    if let Some(panel) = &controls.skills {
+        use rednib_core::skills::Decision;
+        hits.clear();
+        let area = frame.area().centered(Max(90), Max(25));
+        clear_overlay(frame, area);
+        let block = rule(Borders::ALL, controls.prefs.theme)
+            .title(" Review skill recommendations ")
+            .padding(Padding::horizontal(1));
+        let [head, rows, detail, status, keys] =
+            Layout::vertical([Length(1), Percentage(36), Fill(1), Length(1), Length(1)])
+                .areas(block.inner(area));
+        frame.render_widget(block, area);
+        frame.render_widget(
+            format!(
+                "{}   Filter: {}",
+                safe(panel.label()),
+                safe(panel.search.as_deref().unwrap_or("all"))
+            )
+            .dim(),
+            head,
+        );
+        let items = panel.rows();
+        let first = page(panel.selected, rows.height);
+        for (y, (_, item)) in items
+            .iter()
+            .skip(first)
+            .take(rows.height.into())
+            .enumerate()
+        {
+            let label = match item.decision {
+                Decision::Pending => "Pending",
+                Decision::Approved => "Approved",
+                Decision::Disapproved => "Disapproved",
+            };
+            let text = format!(
+                "{label:<13}{}",
+                safe(item.wording.lines().next().unwrap_or_default())
+            );
+            let rect = Rect::new(rows.x, rows.y + y as u16, rows.width, 1);
+            frame.render_widget(text, rect);
+            if first + y == panel.selected {
+                let bg = if controls.prefs.theme == Theme::Light {
+                    Color::Rgb(226, 230, 235)
+                } else {
+                    Color::Rgb(66, 66, 66)
+                };
+                frame.buffer_mut().set_style(rect, Style::new().bg(bg));
+            }
+            if panel.editing.is_none() {
+                hits.add(rect, Target::Skill(first + y));
+            }
+        }
+        let mut scroll = panel.scroll;
+        let text = if let Some((body, i)) = &panel.editing {
+            let mut text = body.clone();
+            text.insert(*i, '│');
+            scroll =
+                (body[..*i].lines().count() as u16).saturating_sub(detail.height.saturating_sub(2));
+            text
+        } else if let Some((_, item)) = items.get(panel.selected) {
+            format!(
+                "{} · Local reviews {:?}\n{}\n\n{}",
+                item.repository.as_deref().unwrap_or("Workspace"),
+                item.reviews,
+                item.wording,
+                item.reason
+            )
+        } else {
+            "No recommendations to show.".into()
+        };
+        frame.render_widget(
+            Paragraph::new(description_lines(&text).collect::<Vec<_>>())
+                .wrap(Wrap { trim: false })
+                .scroll((scroll, 0)),
+            detail,
+        );
+        frame.render_widget(safe(&panel.notice).dim(), status);
+        let shortcuts = if panel.editing.is_some() {
+            "[Ctrl+S] Save  [Ctrl+U] Clear  [Esc] Cancel"
+        } else if panel.searching {
+            "[Enter] Apply filter  [Esc] Clear"
+        } else {
+            "[/] Find  [a] Approve  [d] Disapprove  [e] Edit  [Esc] Back  [r] Reload  [Tab] Account"
+        };
+        frame.render_widget(hotkeys(shortcuts), keys);
+        return;
+    }
     if let Some(exit) = controls.exit {
         hits.clear();
         let area = frame.area().centered(Max(52), Max(7));
