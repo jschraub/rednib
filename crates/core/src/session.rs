@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Work {
+    pub agent_report: Option<SavedReport>,
     pub wording: crate::writing::Approvals,
     pub assessments: crate::assessment::History,
     pub setup: crate::criteria::Setup,
@@ -26,6 +27,17 @@ pub struct Work {
     pub items: Vec<crate::annotation::Item>,
     pub progress: Progress,
     pub view: Review,
+}
+/// Contains validated results and an execution generation, never a reusable prompt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedReport {
+    pub generation: i64,
+    pub pins: crate::comparison::Pins,
+    pub patches: Vec<String>,
+    pub findings: Vec<crate::findings::Finding>,
+    pub covered: Vec<String>,
+    pub complete: bool,
+    pub started: u64,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answer {

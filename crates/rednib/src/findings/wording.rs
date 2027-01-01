@@ -7,6 +7,7 @@ use rednib_core::{
     session::Session,
     writing::{Proposal, Style, overlaps},
 };
+use rednib_infra::managed::installed::Reply;
 use std::time::{Duration, Instant};
 
 struct Entry {
@@ -15,9 +16,12 @@ struct Entry {
     finding: Finding,
     prose: Proposal,
     due: Instant,
+    reply: Option<Reply>,
+    failure: Option<&'static str>,
 }
 #[derive(Default)]
 pub struct Writer {
+    pub settings: Option<rednib_core::criteria::Review>,
     entries: Vec<Entry>,
     current: usize,
     pub open: bool,
@@ -42,6 +46,16 @@ impl Writer {
             pins: pins.clone(),
             finding: f.clone(),
             prose,
+            reply: self.settings.clone().map(|r| {
+                Reply::wording(
+                    r,
+                    rednib_core::writing::Request {
+                        evidence: f,
+                        style: Style::Direct,
+                    },
+                )
+            }),
+            failure: None,
             due: Instant::now() + Duration::from_millis(350),
         });
     }
@@ -49,7 +63,19 @@ impl Writer {
         let mut changed = false;
         for e in &mut self.entries {
             if e.prose.waiting() && now >= e.due {
-                e.prose.finish_demo(&e.finding);
+                if let Some(reply) = &e.reply {
+                    let Some(result) = reply.poll() else { continue };
+                    e.reply = None;
+                    match result {
+                        Ok(text) => e.prose.edit(text),
+                        Err(reason) => {
+                            e.failure = Some(reason);
+                            e.prose.edit(String::new())
+                        }
+                    }
+                } else {
+                    e.prose.finish_demo(&e.finding);
+                }
                 changed = true;
             }
         }
@@ -67,7 +93,9 @@ impl Writer {
     pub fn content(&self, s: &Session) -> String {
         let e = &self.entries[self.current];
         let f = &e.finding;
-        let status = if e.prose.waiting() {
+        let status = if let Some(reason) = e.failure {
+            reason
+        } else if e.prose.waiting() {
             "Writing…"
         } else if self.editing {
             "Editing"
@@ -140,11 +168,13 @@ impl Writer {
                 self.open = false;
             }
             Char('e') => {
+                e.reply = None;
+                e.failure = None;
                 self.editing = true;
                 self.cursor = e.prose.text().len();
                 e.prose.edit(e.prose.text().to_owned());
             }
-            Char('t' | 'r') => {
+            Char('t' | 'r') if e.reply.is_none() => {
                 let style = e.prose.style();
                 e.prose.request(if key == Char('t') {
                     style.next()
@@ -152,6 +182,16 @@ impl Writer {
                     style
                 });
                 e.due = Instant::now() + Duration::from_millis(350);
+                e.failure = None;
+                e.reply = self.settings.clone().map(|r| {
+                    Reply::wording(
+                        r,
+                        rednib_core::writing::Request {
+                            evidence: &e.finding,
+                            style: e.prose.style(),
+                        },
+                    )
+                });
             }
             Enter | Char('S') => match e.add(local, key == Char('S')) {
                 Ok(_) => {
@@ -204,7 +244,11 @@ impl Entry {
             .filter(|s| s.id == self.session)
             .ok_or("Reopen the original review")?;
         let db = local.db.as_mut().ok_or("Local storage unavailable")?;
-        let pinned = rednib_infra::Demo::pinned(&s.source).ok_or("Demo source unavailable")?;
+        let pinned = if s.source.comparison.is_some() {
+            s.source.clone()
+        } else {
+            rednib_infra::Demo::pinned(&s.source).ok_or("Source unavailable")?
+        };
         if pinned.comparison.as_ref().unwrap().pins != self.pins {
             return Err("Review changed".into());
         }

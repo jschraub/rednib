@@ -169,6 +169,13 @@ fn gitlab_startup_uses_workspace_preferences_and_skips_github_resume() {
         Some("team/api")
     );
 }
+fn installed_enabled(demo: bool) -> bool {
+    cfg!(all(
+        target_os = "linux",
+        any(test, feature = "opencode-preview")
+    )) && !demo
+        && std::env::var("REDNIB_OPENCODE").as_deref() == Ok("1")
+}
 fn run(
     mut draw: impl FnMut(&mut ScreenTerminal, &App, &mut Controls, &mut mouse::Hits) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -191,6 +198,8 @@ fn run(
         let mut app = App::load(&Demo);
         let mut controls = Controls::default();
         controls.findings.demo = options.args == ["--demo"];
+        controls.findings.installed = installed_enabled(controls.findings.demo);
+        controls.questions.installed = controls.findings.installed;
         controls.config = Some(options.file.clone());
         controls.selected = options.workspace.clone();
         controls.repository = repository_arg(&options.args);

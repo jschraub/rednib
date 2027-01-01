@@ -46,7 +46,7 @@ pub struct Appearance {
     pub mouse: Option<bool>,
 }
 pub use rednib_core::criteria::Review;
-#[derive(Clone, Default, Deserialize, JsonSchema)]
+#[derive(Clone, Default, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Writing {
     pub model: Option<String>,

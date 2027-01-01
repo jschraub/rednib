@@ -1,4 +1,6 @@
 use crate::{Controls, controls::Reader};
+#[cfg(all(test, target_os = "linux"))]
+mod installed_tests;
 mod wording;
 use crossterm::event::KeyCode;
 use rednib_app::App;
@@ -61,6 +63,9 @@ pub struct Panel {
     pub wording: wording::Writer,
     recovery: Option<rednib_infra::managed::recovery::Recovery>,
     pub demo: bool,
+    pub installed: bool,
+    launch_settings: Option<Review>,
+    active_run: Option<(i64, i64)>,
     pub open: bool,
     pub overview: bool,
     from_overview: bool,
@@ -100,6 +105,19 @@ impl Links {
     }
 }
 impl Panel {
+    pub fn enabled(&self) -> bool {
+        self.demo || self.installed
+    }
+    fn pinned(&self, c: &Change) -> Option<Change> {
+        if self.demo {
+            Demo::pinned(c)
+        } else {
+            c.comparison
+                .as_ref()
+                .filter(|_| c.tree_revision.is_none())
+                .map(|_| c.clone())
+        }
+    }
     pub fn related(
         &self,
         workspace: &str,
@@ -139,7 +157,7 @@ impl Panel {
             .queued
             .front()
             .is_some_and(|job| job.workspace == workspace);
-        self.demo
+        self.enabled()
             && match action {
                 Discard => {
                     !waiting
@@ -446,7 +464,7 @@ impl Panel {
                 decisions.record(f, action);
             }
         }
-        if self.demo
+        if self.enabled()
             && let Some(s) = &local.active
         {
             for f in targets {
@@ -512,7 +530,7 @@ impl Controls {
         answer: &rednib_core::session::Answer,
     ) -> Result<String, String> {
         use rednib_core::findings::{Confidence, Finding, Severity};
-        if !self.findings.demo || self.findings.running() {
+        if !self.findings.enabled() || self.findings.running() {
             return Err("Open a demo review and finish active reviews first".into());
         }
         let workspace = self.storage.as_deref().unwrap_or("default");
@@ -521,7 +539,10 @@ impl Controls {
             .active
             .as_mut()
             .ok_or("Reopen the local review")?;
-        let pinned = Demo::pinned(&s.source).ok_or("Source unavailable")?;
+        let pinned = self
+            .findings
+            .pinned(&s.source)
+            .ok_or("Source unavailable")?;
         let approval = rednib_core::context::Preview::new(
             workspace,
             &pinned,
@@ -579,7 +600,7 @@ impl Controls {
     }
     pub fn restore_decisions(&mut self) {
         let p = &mut self.findings;
-        let Some(s) = self.local.active.as_ref().filter(|_| p.demo) else {
+        let Some(s) = self.local.active.as_ref().filter(|_| p.enabled()) else {
             p.restored = None;
             return;
         };
@@ -587,14 +608,29 @@ impl Controls {
             return;
         }
         p.restored = Some((s.id, s.version));
-        let Some(change) = Demo::pinned(&s.source) else {
+        let Some(change) = p.pinned(&s.source) else {
             return;
         };
         let pins = &change.comparison.as_ref().unwrap().pins;
+        let workspace = self.storage.as_deref().unwrap_or("default");
+        if p.installed
+            && p.visible(workspace, &change).is_none()
+            && let Some(saved) = &s.work.agent_report
+            && let Ok(approval) = rednib_core::context::Preview::new(
+                workspace,
+                &change,
+                &Default::default(),
+                &Default::default(),
+            )
+            .approve()
+            && let Some(feed) = Feed::restore(&approval, saved)
+        {
+            p.follow(feed);
+            p.restored = Some((s.id, s.version));
+        }
         let Some(decisions) = s.work.assessments.at(pins) else {
             return;
         };
-        let workspace = self.storage.as_deref().unwrap_or("default");
         if p.visible(workspace, &change).is_none()
             || decisions.originals().any(|f| f.category == "Saved answer")
         {
@@ -631,6 +667,42 @@ impl Controls {
             decisions.clone(),
         );
     }
+    pub fn save_installed(&mut self) {
+        let Some((id, generation)) = self.findings.active_run else {
+            return;
+        };
+        if self.findings.running() {
+            return;
+        }
+        let Some(db) = self.local.db.as_mut() else {
+            return;
+        };
+        let result = db.load(id).and_then(|mut loaded| {
+            let feed = self
+                .findings
+                .current(self.storage.as_deref().unwrap_or("default"), &loaded.source)
+                .ok_or(std::io::Error::other("Review changed during inference"))?;
+            let session = self
+                .local
+                .active
+                .as_mut()
+                .filter(|s| s.id == id)
+                .unwrap_or(&mut loaded);
+            db.update(session, |w, _, _| {
+                if w.agent_report.as_ref().is_none_or(|report| {
+                    report.generation != generation || report.pins != feed.report.pins
+                }) {
+                    return Err("Agent review superseded");
+                }
+                w.agent_report = Some(feed.snapshot(generation));
+                Ok(())
+            })
+        });
+        self.findings.active_run = None;
+        if let Err(e) = result {
+            self.notice = e.to_string()
+        }
+    }
     pub fn queue_action(&mut self, app: &App, action: QueueAction) {
         if let Some(i) = app.state.index(&app.changes) {
             let workspace = self.storage.as_deref().unwrap_or("default");
@@ -638,7 +710,23 @@ impl Controls {
                 .findings
                 .queue_action_available(action, workspace, &app.changes[i])
             {
+                if self.findings.installed && action == QueueAction::Discard {
+                    let (Some(db), Some(s)) = (&mut self.local.db, &mut self.local.active) else {
+                        return;
+                    };
+                    if let Err(e) = db.update(s, |w, shown, _| {
+                        if w.agent_report != shown.agent_report {
+                            return Err("Agent review changed");
+                        }
+                        w.agent_report = None;
+                        Ok(())
+                    }) {
+                        self.notice = e.to_string();
+                        return;
+                    }
+                }
                 self.findings.adjust(action, workspace, &app.changes[i]);
+                self.save_installed();
                 self.launch_queued(app);
                 if self.findings.checkpoint().is_err() {
                     self.notice = "Could not save queue changes".into();
@@ -802,8 +890,44 @@ impl Controls {
         self.findings.details = false;
         self.findings.show();
     }
+    pub fn installed_settings(&self, change: &Change) -> Result<Review, String> {
+        let cfg = rednib_infra::config::resolve(
+            self.config.as_deref().ok_or("Check configuration")?,
+            self.selected.as_deref(),
+            self.repository.as_deref(),
+        )?;
+        if self.resolved.as_ref().is_none_or(|old| {
+            old.workspace.github != cfg.workspace.github || old.workspace.id != cfg.workspace.id
+        }) {
+            return Err("Workspace changed / reopen review".into());
+        }
+        let setup = self
+            .local
+            .active
+            .as_ref()
+            .map(|s| s.work.setup.clone())
+            .unwrap_or_default();
+        let review = cfg.criteria(&change.project, &setup)?.review;
+        let previous = self.resolved.as_ref().unwrap();
+        if previous.criteria(&change.project, &setup)?.review != review
+            || previous.writing(&change.project) != cfg.writing(&change.project)
+        {
+            return Err("Agent settings changed / reload configuration before continuing".into());
+        }
+        rednib_infra::managed::installed::validate(&review)?;
+        Ok(review)
+    }
+    pub fn writer_settings(&self, change: &Change) -> Result<Review, String> {
+        let mut review = self.installed_settings(change)?;
+        let writing = self.resolved.as_ref().unwrap().writing(&change.project);
+        review.model = writing.model.or(review.model);
+        review.skills = None;
+        review.criteria = writing.style.map(|path| vec![path]);
+        rednib_infra::managed::installed::validate(&review)?;
+        Ok(review)
+    }
     pub fn prepare_agent(&mut self, app: &App) {
-        if !self.findings.demo || self.findings.running() {
+        if !self.findings.enabled() || self.findings.running() {
             return;
         }
         if app.state.review.is_none() && !self.findings.marks.is_empty() {
@@ -815,8 +939,8 @@ impl Controls {
         let Some(i) = app.state.index(&app.changes) else {
             return;
         };
-        let Some(change) = Demo::pinned(&app.changes[i]) else {
-            self.notice = "Demo comparison unavailable".into();
+        let Some(change) = self.findings.pinned(&app.changes[i]) else {
+            self.notice = "Open a pinned diff first".into();
             return;
         };
         let approval = if let Some(a) = self.local.approval.take() {
@@ -840,11 +964,45 @@ impl Controls {
             self.notice = "Review changed / approve context again".into();
             return;
         };
-        let mut lines = vec![
-            format!("{} #{} / {}", change.project, change.id, change.title),
-            "Simulated responses only. No provider connection.".into(),
-            "Included context".into(),
-        ];
+        let mut lines = vec![format!(
+            "{} #{} / {}",
+            change.project, change.id, change.title
+        )];
+        if self.findings.installed {
+            if approval.allows_history()
+                || !approval.files().is_empty()
+                || approval.patch_paths().next().is_none()
+            {
+                self.notice =
+                    "Select patches only / OpenCode text mode has no repository tools".into();
+                return;
+            }
+            let settings = match self.installed_settings(&change) {
+                Ok(s) => s,
+                Err(e) => {
+                    self.notice = e;
+                    return;
+                }
+            };
+            lines.extend([
+                format!(
+                    "OpenCode · {} · no tools or OS sandbox",
+                    settings.model.as_deref().unwrap_or_default()
+                ),
+                "Uses the active subscription. Switching accounts can redirect this request."
+                    .into(),
+                "Accepting findings can request wording. Only you can publish.".into(),
+                format!(
+                    "Configured guidance: {} files, {} skills",
+                    settings.criteria.iter().flatten().count(),
+                    settings.skills.iter().flatten().count()
+                ),
+            ]);
+            self.findings.launch_settings = Some(settings);
+        } else {
+            lines.push("Simulated responses only. No provider connection.".into())
+        }
+        lines.push("Included context".into());
         lines.extend(material.iter().map(|m| format!("  {}", m.label)));
         lines.push(format!(
             "{} of {} patches selected",
@@ -856,7 +1014,7 @@ impl Controls {
             .current(self.storage.as_deref().unwrap_or("default"), &change)
             .is_some()
         {
-            lines.push("Starting replaces the previous demo results.".into())
+            lines.push("Starting replaces the previous results.".into())
         }
         self.findings.pending = Some(approval);
         self.findings.launch = Some(lines);
@@ -869,7 +1027,7 @@ impl Controls {
         if matches!(
             key,
             Char('a' | 'd' | 'D' | 'X' | 's' | 'i' | 'b' | 'r' | 'u')
-        ) && self.findings.demo
+        ) && self.findings.enabled()
             && self.findings.launch.is_none()
             && !self.findings.overview
             && !self.findings.details
@@ -891,7 +1049,49 @@ impl Controls {
             return;
         }
         self.restore_decisions();
+        if self.findings.installed
+            && self.findings.launch.is_some()
+            && key == Enter
+            && self.local.active.is_none()
+        {
+            let (Some(view), Some(i)) = (&app.state.review, app.state.index(&app.changes)) else {
+                return;
+            };
+            if let Err(e) =
+                self.local_action(&mut app.changes[i].clone(), &mut view.clone(), "start")
+            {
+                self.notice = e;
+                self.findings.open = false;
+                return;
+            }
+        }
+        let settings = if self.findings.installed
+            && (key == Enter && self.findings.launch.is_some()
+                || matches!(key, Char('w' | 'a' | 'r' | 't')) && !self.findings.wording.editing)
+        {
+            let Some(i) = app.state.index(&app.changes) else {
+                return;
+            };
+            let settings = if self.findings.launch.is_some() {
+                self.installed_settings(&app.changes[i])
+            } else {
+                self.writer_settings(&app.changes[i])
+            };
+            match settings {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    self.notice = e;
+                    self.findings.open = false;
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let p = &mut self.findings;
+        if settings.is_some() {
+            p.wording.settings = settings.clone()
+        }
         if p.wording.open {
             match key {
                 PageDown => p.scroll.move_by(5),
@@ -970,14 +1170,14 @@ impl Controls {
                 p.pending = None;
                 self.open_context(app);
             }
-            Enter if p.launch.is_some() && p.demo => {
+            Enter if p.launch.is_some() && p.enabled() => {
                 p.open = false;
                 p.launch = None;
                 let Some(a) = p.pending.take() else { return };
-                let Some(change) = Demo::pinned(c) else {
+                let Some(change) = p.pinned(c) else {
                     return;
                 };
-                if a.material(workspace, &change).is_err() {
+                if a.material(workspace, &change).is_err() || p.launch_settings.take() != settings {
                     self.notice = "Review changed / approve context again".into();
                     return;
                 }
@@ -991,11 +1191,45 @@ impl Controls {
                     self.notice = "Could not persist intent / no review started".into();
                     return;
                 }
-                p.follow(simulate(a));
+                if let Some(review) = settings {
+                    let (Some(db), Some(s)) = (&mut self.local.db, &mut self.local.active) else {
+                        return;
+                    };
+                    if s.source.project != c.project
+                        || s.source.id != c.id
+                        || s.source
+                            .comparison
+                            .as_ref()
+                            .is_none_or(|d| &d.pins != a.pins())
+                    {
+                        self.notice = "Reopen matching review".into();
+                        return;
+                    }
+                    match rednib_infra::managed::installed::review(a, &change, review, |feed| {
+                        db.update(s, |w, shown, generation| {
+                            if w.agent_report != shown.agent_report {
+                                return Err("Agent review changed");
+                            }
+                            w.agent_report = Some(feed.snapshot(generation));
+                            Ok(())
+                        })
+                    }) {
+                        Ok(feed) => {
+                            p.active_run = Some((s.id, s.version));
+                            p.follow(feed)
+                        }
+                        Err(e) => {
+                            self.notice = e.to_string();
+                            return;
+                        }
+                    }
+                } else {
+                    p.follow(simulate(a));
+                }
                 self.notice.clear();
             }
             _ if p.launch.is_some() => (),
-            Char('w') if p.demo && !p.details && app.state.review.is_some() => {
+            Char('w') if p.enabled() && !p.details && app.state.review.is_some() => {
                 if let Some(s) = &self.local.active
                     && let Some(report) = p.visible(workspace, c)
                     && let Some(f) = report.findings.get(p.selected)
