@@ -49,6 +49,7 @@ pub use rednib_core::criteria::Review;
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Writing {
+    pub on_accept: Option<bool>,
     pub style: Option<String>,
 }
 #[derive(Clone, Default, Deserialize, JsonSchema)]
@@ -133,6 +134,7 @@ pub enum Credential {
     Keyring(String),
 }
 pub struct Resolved {
+    global_on_accept: Option<bool>,
     global_review: Review,
     pub settings: Settings,
     pub workspace: Workspace,
@@ -140,6 +142,15 @@ pub struct Resolved {
     pub explanation: String,
 }
 impl Resolved {
+    pub fn wording_on_accept(&self, repo: &str) -> bool {
+        self.workspace
+            .overrides
+            .get(repo)
+            .and_then(|o| o.writing.on_accept)
+            .or(self.workspace.writing.on_accept)
+            .or(self.global_on_accept)
+            .unwrap_or(true)
+    }
     pub fn criteria(
         &self,
         repo: &str,
@@ -292,6 +303,7 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         }
     }
     let global_review = settings.review.clone();
+    let global_on_accept = settings.writing.on_accept;
     let exact = repo
         .or_else(|| workspace.repositories.first().map(String::as_str))
         .and_then(|r| workspace.overrides.get(r))
@@ -329,6 +341,7 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         if writing.style.is_some() {
             settings.writing.style.clone_from(&writing.style);
         }
+        settings.writing.on_accept = writing.on_accept.or(settings.writing.on_accept);
         layers.push((scope, review));
         settings.review =
             rednib_core::criteria::resolve(&settings.profiles, &layers, false)?.review;
@@ -354,6 +367,7 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         settings.review.positive.unwrap()
     ));
     Ok(Resolved {
+        global_on_accept,
         global_review,
         settings,
         workspace,
@@ -536,6 +550,11 @@ mod tests {
     fn included_paths_and_replacements() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("config.toml");
+        fs::write(&f,"[writing]\non_accept=false\n[workspace.writing]\non_accept=true\n[workspace.overrides.'org/api'.writing]\non_accept=false").unwrap();
+        let config = resolve(&f, None, Some("org/api")).unwrap();
+        assert_eq!(config.settings.writing.on_accept, Some(false));
+        assert!(!config.wording_on_accept("org/api"));
+        assert!(config.wording_on_accept("org/other"));
         fs::create_dir(d.path().join("shared")).unwrap();
         fs::write(
             d.path().join("shared/base.toml"),
