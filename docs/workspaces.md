@@ -39,6 +39,7 @@ repositories = ["sam/api"]
 
 [review]
 agent = "opencode"
+# model = "openai/model-id"  # Optional exact review model.
 skills = ["code-review"]
 criteria = ["~/standards/coding-preferences.md"]
 
@@ -47,6 +48,8 @@ on_accept = true
 style = "./standards/comments.md"
 # model = "provider/model"  # Omit to use the review model.
 ```
+
+With `review.model` set, **Check OpenCode readiness** looks for the exact `openai/model-id` in `opencode models --standalone`. A listing cannot establish access, subscription billing or permission to send code. Missing or ambiguous choices never select a substitute. Omit the setting to leave the choice to the runtime. The launch check requires independent evidence for the exact provider and model.
 
 The writer checks the selected model against the runtime's approved writer models. An explicit model outside that list stops preparation. RedNib reads the Markdown style file again for each request. These checks run in isolated provider tests. The demo uses simulated wording and production assistance remains disabled.
 

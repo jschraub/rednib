@@ -27,6 +27,7 @@ pub struct Review {
     pub reporting: Option<Reporting>,
     pub positive: Option<bool>,
     pub agent: Option<String>,
+    pub model: Option<String>,
     pub skills: Option<Vec<String>>,
     pub criteria: Option<Vec<String>>,
     pub max_retries: Option<u16>,
@@ -106,6 +107,7 @@ impl Effective {
             reporting,
             positive,
             agent,
+            model,
             skills,
             criteria,
             max_retries

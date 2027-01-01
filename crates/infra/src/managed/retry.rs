@@ -66,7 +66,7 @@ mod tests {
         Evidence {
             installed: true,
             sign_in: SignIn::Subscription,
-            model_verified: true,
+            verified_model: Some("test/fixture".into()),
             policy_verified: true,
             isolation_verified: true,
             renewal_verified: true,
