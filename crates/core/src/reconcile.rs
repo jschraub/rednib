@@ -5,6 +5,8 @@ use crate::{
     source::Side,
 };
 use serde::{Deserialize, Serialize};
+mod feedback;
+pub use feedback::{Choice, Feedback, Followups, Impact};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Placement {
     At(Location),
@@ -86,6 +88,7 @@ impl Session {
         }
         let mut updated = self.clone();
         let w = &mut updated.work;
+        w.followups = Followups::default();
         w.selection.acknowledged = false;
         w.selection.fallback.clear();
         w.history.push((self.source.clone(), w.progress.clone()));
