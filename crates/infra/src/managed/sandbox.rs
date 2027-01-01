@@ -54,6 +54,19 @@ impl Launch {
                 deadline,
                 || !matches!(cancel.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
                 move || {
+                    // This same inspection closure moves into the final
+                    // handshake check. Preserve expiry and quota failures.
+                    let mut account = None;
+                    let mut inspect = move || {
+                        use rednib_core::managed::SignIn;
+                        let mut evidence = inspect();
+                        if let SignIn::Subscription(generation) = evidence.sign_in
+                            && *account.get_or_insert(generation) != generation
+                        {
+                            evidence.sign_in = SignIn::Ambiguous;
+                        }
+                        evidence
+                    };
                     // Pin the first verified default through retries and the
                     // final check. A later change requires a new launch.
                     let mut pinned = None;
@@ -438,7 +451,7 @@ mod tests {
         };
         let ready = || Evidence {
             installed: true,
-            sign_in: SignIn::Subscription,
+            sign_in: SignIn::Subscription(1),
             verified_model: Some("test/fixture".into()),
             policy_verified: true,
             isolation_verified: true,
@@ -588,7 +601,7 @@ mod tests {
                 check += 1;
                 Evidence {
                     sign_in: if check == 1 {
-                        SignIn::Subscription
+                        SignIn::Subscription(1)
                     } else {
                         SignIn::Expired
                     },
@@ -598,7 +611,8 @@ mod tests {
             move |_, _| Err(busy),
         );
         assert!(last(feed).limitations[0].contains("Authentication"));
-        for retry in [true, false] {
+        for (retry, switch_account) in [(true, true), (false, true), (true, false), (false, false)]
+        {
             let mut first = true;
             let mut prepared = false;
             let feed = launch().execute(
@@ -606,7 +620,9 @@ mod tests {
                 until(),
                 move || {
                     let mut e = ready();
-                    if !first {
+                    if !first && switch_account {
+                        e.sign_in = SignIn::Subscription(2)
+                    } else if !first {
                         e.verified_model = Some("test/replacement".into())
                     }
                     first = false;
@@ -672,7 +688,7 @@ mod tests {
         };
         let ready = || Evidence {
             installed: true,
-            sign_in: SignIn::Subscription,
+            sign_in: SignIn::Subscription(1),
             verified_model: Some("test/fixture".into()),
             policy_verified: true,
             isolation_verified: true,
@@ -1115,7 +1131,7 @@ mod tests {
             .unwrap();
         let mut evidence = Evidence {
             installed: true,
-            sign_in: SignIn::Subscription,
+            sign_in: SignIn::Subscription(1),
             verified_model: Some("test/fixture".into()),
             policy_verified: true,
             isolation_verified: false,

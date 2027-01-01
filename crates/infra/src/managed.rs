@@ -874,7 +874,7 @@ fn recheck_before_each_release() {
     };
     let mut evidence = Evidence {
         installed: true,
-        sign_in: SignIn::Subscription,
+        sign_in: SignIn::Subscription(1),
         verified_model: Some("test/fixture".into()),
         policy_verified: true,
         isolation_verified: true,
@@ -908,7 +908,7 @@ fn recheck_before_each_release() {
         evidence.sign_in = state;
         assert!(read(&evidence).is_err());
     }
-    evidence.sign_in = SignIn::Subscription;
+    evidence.sign_in = SignIn::Subscription(1);
     evidence.policy_verified = false;
     assert!(read(&evidence).is_err());
     evidence.policy_verified = true;
