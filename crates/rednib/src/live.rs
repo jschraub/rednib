@@ -409,65 +409,22 @@ impl ComparisonRequest {
         let gitlab = source.gitlab;
         let token = source.config.gitlab_token_env.clone();
         thread::spawn(move || {
-            let render = |comparison: &rednib_core::comparison::Comparison| {
-                comparison
-                    .files
-                    .iter()
-                    .map(|f| {
-                        if f.withheld(&collapse) {
-                            rednib_core::Diff {
-                                path: f.filename.clone(),
-                                lines: vec![],
-                            }
-                        } else {
-                            f.diff()
-                        }
-                    })
-                    .collect()
-            };
-            if gitlab {
-                let result = uid
-                    .ok_or(Failure::Mismatch)
-                    .and_then(|user| {
-                        rednib_infra::gitlab::comparison(
-                            &login,
-                            user,
-                            &pull,
-                            token.as_deref(),
-                            &flag,
-                        )
-                    })
-                    .map(|diff| {
-                        let files = render(&diff);
-                        Loaded {
-                            diff,
-                            files,
-                            validation: None,
-                        }
-                    });
-                let _ = tx.send(result);
-                return;
-            }
-            let connection = crate::authenticate(&reads, &login, &credential);
-            let response = connection.and_then(|mut api| {
-                if uid != Some(api.account.id) {
-                    return Err(Failure::Mismatch);
-                }
-                api.cancel_when(flag);
-                let (comparison, cached) = api.open_comparison(&pull)?;
-                let files = render(&comparison);
-                let validation = cached.then(|| {
-                    let (send, receive) = mpsc::channel();
-                    api.cancel_when(Default::default());
-                    thread::spawn(move || {
-                        let _ = send.send(api.check_cached_pull(&pull));
-                    });
-                    Validation::Checking(receive)
+            let domain = if gitlab { "gitlab.com" } else { "github.com" };
+            let response = uid.ok_or(Failure::Mismatch).and_then(|uid| {
+                let provider = rednib_infra::hosts::provider(domain)?;
+                let github = || crate::authenticate(&reads, &login, &credential);
+                let reader = (provider.connect)(rednib_infra::hosts::Connection {
+                    login: &login,
+                    uid,
+                    token_env: token.as_deref(),
+                    github: &github,
+                    stop: flag,
                 });
+                let snapshot = reader.comparison(&pull)?;
                 Ok(Loaded {
-                    diff: comparison,
-                    files,
-                    validation,
+                    files: snapshot.files(&collapse),
+                    diff: snapshot.diff,
+                    validation: snapshot.validation.map(Validation::Checking),
                 })
             });
             let _ = tx.send(response);
@@ -1780,6 +1737,14 @@ fn gitlab_inbox_keeps_cached_rows_separate_from_github() {
                 }
                 let body = if request.starts_with("GET /user ") {
                     r#"{"id":7,"login":"sam"}"#
+                } else if request.contains("/git/trees/aaaaaaaa") {
+                    "{}"
+                } else if request.contains("/git/trees/ffffffff") {
+                    r#"{"truncated":false,"tree":[{"mode":"100644","path":"wrong-size","size":2,"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}"#
+                } else if request.contains("/git/trees/") {
+                    r#"{"truncated":true,"tree":[{"mode":"100644","path":"sample","size":3,"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}"#
+                } else if request.contains("/git/blobs/") {
+                    "abc"
                 } else {
                     r#"{"base_commit":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"merge_base_commit":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"files":[{"filename":"vendor/lib.rs","status":"modified","patch":"@@ -1 +1 @@\n-old\n+new"}]}"#
                 };
@@ -2220,6 +2185,44 @@ esac"#);
     assert!(app.changes[0].files[0].lines.is_empty());
     let access = c.explorer.access.as_ref().unwrap();
     assert_eq!(access.reviewer(), "github:7");
+    let cached = ComparisonRequest::start(&github.source, access.pull.clone());
+    let loaded = cached
+        .result
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(loaded.validation, Some(Validation::Checking(check)) if check.recv_timeout(std::time::Duration::from_secs(3)).unwrap().is_err())
+    );
+    let other = "f".repeat(40).try_into().unwrap();
+    assert!(
+        access
+            .source(&other, "absent", Default::default(), 4)
+            .unwrap_err()
+            .contains("absent")
+    );
+    assert!(
+        access
+            .source(&other, "wrong-size", Default::default(), 4)
+            .is_err()
+    );
+    let rev = &loaded.diff.pins.target;
+    assert!(
+        access
+            .source(rev, "absent", Default::default(), 4)
+            .unwrap_err()
+            .contains("Partial tree")
+    );
+    assert!(
+        access
+            .source(rev, "sample", Default::default(), 2)
+            .unwrap_err()
+            .contains("Large blob")
+    );
+    assert_eq!(
+        access.source(rev, "sample", Default::default(), 3).unwrap(),
+        b"abc"
+    );
     assert!(access.discussions(Default::default()).is_err());
     assert!(access.connect(Default::default()).is_ok());
     let comparison = app.changes[0].comparison.clone().unwrap();
@@ -2484,6 +2487,15 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
     crate::explore::reopen(&args, &mut offline, &mut saved).unwrap();
     assert_eq!(offline.changes[0].comparison.as_ref(), Some(&pinned));
     assert!(saved.gitlab && saved.explorer.gitlab);
+    assert!(
+        saved
+            .explorer
+            .access
+            .as_ref()
+            .unwrap()
+            .discussions(Default::default())
+            .is_err()
+    );
     let mut db = crate::local::journal("default").unwrap();
     let id = db
         .start(

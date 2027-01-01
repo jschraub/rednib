@@ -327,6 +327,9 @@ impl Store {
     pub fn is_gitlab(&self) -> bool {
         self.host == "gitlab.com"
     }
+    pub fn host(&self) -> &'static str {
+        self.host
+    }
     pub(crate) fn lock(&self) -> io::Result<Mutation> {
         fs::create_dir_all(&self.root)?;
         let lock = File::options()
