@@ -481,6 +481,76 @@ impl Overview {
     }
 }
 impl Controls {
+    pub fn investigate_answer(
+        &mut self,
+        answer: &rednib_core::session::Answer,
+    ) -> Result<String, String> {
+        use rednib_core::findings::{Confidence, Finding, Severity};
+        if !self.findings.demo || self.findings.running() {
+            return Err("Open a demo review and finish active reviews first".into());
+        }
+        let workspace = self.storage.as_deref().unwrap_or("default");
+        let s = self
+            .local
+            .active
+            .as_mut()
+            .ok_or("Reopen the local review")?;
+        let pinned = Demo::pinned(&s.source).ok_or("Source unavailable")?;
+        let approval = rednib_core::context::Preview::new(
+            workspace,
+            &pinned,
+            &Default::default(),
+            &Default::default(),
+        )
+        .approve()?;
+        let loc = answer.question.location();
+        let finding = Finding {
+            path: loc.path.clone(),
+            side: loc.side,
+            first: loc.first,
+            last: loc.last,
+            severity: Severity::Informational,
+            confidence: Confidence::Unknown,
+            category: "Saved answer".into(),
+            message: answer.question.text.clone(),
+            evidence: answer.text.clone(),
+            remedy: "Verify the answer against the pinned source.".into(),
+            limitations: vec!["Reviewer-selected answer; no independent verification.".into()],
+        };
+        finding.validate(&approval)?;
+        let pins = approval.pins();
+        self.local
+            .db
+            .as_mut()
+            .ok_or("Storage unavailable")?
+            .update(s, |work, _, _| {
+                if work.items.get(answer.index) != Some(&answer.question)
+                    || !work.answers.contains(answer)
+                {
+                    return Err("Question changed / reopen Review questions");
+                }
+                if !work
+                    .assessments
+                    .at(pins)
+                    .is_some_and(|d| d.originals().any(|f| f == &finding))
+                {
+                    work.assessments.update(pins, &finding, Action::Investigate);
+                }
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?;
+        if let Some(feed) = self.findings.runs.iter_mut().find(|r| {
+            r.workspace == workspace
+                && r.project == pinned.project
+                && r.id == pinned.id
+                && r.report.pins == *pins
+        }) && !feed.report.findings.contains(&finding)
+        {
+            feed.report.findings.push(finding);
+        }
+        self.restore_decisions();
+        Ok("Answer saved in Findings / O to review".into())
+    }
     pub fn restore_decisions(&mut self) {
         let p = &mut self.findings;
         let Some(s) = self.local.active.as_ref().filter(|_| p.demo) else {
