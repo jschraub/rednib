@@ -21,7 +21,11 @@ pub struct Launch {
     pub review: Review,
     pub skills: std::path::PathBuf,
 }
-type Channels = (SyncSender<Report>, Receiver<()>);
+type Channels = (
+    SyncSender<Report>,
+    Receiver<()>,
+    Option<std::sync::mpsc::Sender<()>>,
+);
 
 // A deadline can expire between spawn and the retry worker returning.
 // Until the supervisor takes ownership, even a discarded success must reap.
@@ -50,8 +54,10 @@ impl Launch {
             // Dropping the sender interrupts backoff and prevents any further
             // attempt when a blocked probe finally returns.
             let (stop, worker_cancel) = std::sync::mpsc::channel();
+            let (owner, finished) = std::sync::mpsc::channel();
             let result = bounded(
                 deadline,
+                Some(finished),
                 || !matches!(cancel.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
                 move || {
                     // Pin the first verified default through retries and the
@@ -80,16 +86,22 @@ impl Launch {
                     let child = command.spawn().map_err(|_| Interruption::Unknown)?;
                     let mut launch = self;
                     launch.review.model = pinned;
-                    Ok((launch, approved, Pending(Some(child)), inspect))
+                    Ok((launch, approved, Pending(Some(child)), inspect, owner))
                 },
             );
             drop(stop);
             let reason = match result {
                 Err(reason) => format!("Launch stopped: {reason:?}"),
-                Ok((launch, approved, mut child, inspect)) => {
+                Ok((launch, approved, mut child, inspect, owner)) => {
                     let child = child.0.take().unwrap();
                     if launch
-                        .connect(approved, child, deadline, inspect, (tx.clone(), cancel))
+                        .connect(
+                            approved,
+                            child,
+                            deadline,
+                            inspect,
+                            (tx.clone(), cancel, Some(owner)),
+                        )
                         .is_ok()
                     {
                         return;
@@ -112,7 +124,7 @@ impl Launch {
         inspect: impl FnOnce() -> Evidence + Send + 'static,
     ) -> std::io::Result<super::results::Feed> {
         let (feed, tx, cancel) = Feed::channel(&approved);
-        self.connect(approved, child, deadline, inspect, (tx, cancel))?;
+        self.connect(approved, child, deadline, inspect, (tx, cancel, None))?;
         Ok(feed)
     }
     fn connect(
@@ -144,7 +156,7 @@ impl Launch {
                 let selected = approval
                     .material(&self.workspace, &self.source)
                     .map_err(|_| "Review requirements changed / check readiness")?;
-                let instructions = bounded(deadline, stopped, move || {
+                let instructions = bounded(deadline, None, stopped, move || {
                     super::preflight(&self.review, &inspect(), &self.skills)
                         .map_err(|_| Interruption::Blocked)
                 })
@@ -171,6 +183,7 @@ impl Launch {
 // Pending children) without ever handing them to the next launch stage.
 fn bounded<T: Send + 'static>(
     deadline: Instant,
+    finished: Option<Receiver<()>>,
     cancelled: impl Fn() -> bool,
     run: impl FnOnce() -> Result<T, Interruption> + Send + 'static,
 ) -> Result<T, Interruption> {
@@ -188,7 +201,12 @@ fn bounded<T: Send + 'static>(
     remaining()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        // Bubblewrap's --die-with-parent follows the Linux thread that
+        // spawned it. Let the supervisor release that thread after reaping.
         let _ = tx.send(run());
+        if let Some(finished) = finished {
+            let _ = finished.recv();
+        }
     });
     loop {
         let left = remaining()?;
@@ -224,7 +242,13 @@ impl Sent {
         deadline: std::time::Instant,
     ) -> super::results::Feed {
         let (feed, tx, cancel) = Feed::channel(&self.0);
-        self.supervise(child, output, deadline, (tx, cancel), |_, _, _| Ok(()));
+        self.supervise(
+            child,
+            output,
+            deadline,
+            (tx, cancel, None),
+            |_, _, _| Ok(()),
+        );
         feed
     }
     fn supervise<R: BufRead + Send + 'static>(
@@ -232,7 +256,7 @@ impl Sent {
         mut child: Child,
         mut output: R,
         deadline: std::time::Instant,
-        (tx, cancelled): Channels,
+        (tx, cancelled, owner): Channels,
         start: impl FnOnce(&Approval, &mut R, &dyn Fn() -> bool) -> Result<(), &'static str>
         + Send
         + 'static,
@@ -248,6 +272,7 @@ impl Sent {
         let abort = Arc::new(AtomicBool::new(false));
         let interrupted = abort.clone();
         let supervisor = std::thread::spawn(move || {
+            let _owner = owner;
             loop {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero()
@@ -467,11 +492,11 @@ mod tests {
             Ok(command)
         };
         assert_eq!(
-            bounded::<()>(until(), || false, || panic!("failed inspection")),
+            bounded::<()>(until(), None, || false, || panic!("failed inspection")),
             Err(Unknown)
         );
         assert_eq!(
-            bounded::<()>(Instant::now(), || false, || panic!()),
+            bounded::<()>(Instant::now(), None, || false, || panic!()),
             Err(Deadline)
         );
         // Hold each callback past the deadline. The reviewer must receive a
@@ -544,6 +569,39 @@ mod tests {
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
             ));
         }
+        // Linux delivers the parent-death signal when the spawning thread
+        // exits, even while the rest of RedNib is still running.
+        thread_local! {
+            static OWNER: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const {std::cell::RefCell::new(None)};
+        }
+        let (owner, exited) = std::sync::mpsc::channel();
+        let (started, handshake) = std::sync::mpsc::channel();
+        let mut first = true;
+        let mut feed = launch().execute(
+            approval(),
+            until(),
+            move || {
+                if !first {
+                    started.send(()).unwrap()
+                }
+                first = false;
+                ready()
+            },
+            move |_, _| {
+                OWNER.set(Some(owner.clone()));
+                prepare("echo isolated; exec sleep 10")
+            },
+        );
+        handshake.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            exited.recv_timeout(Duration::from_millis(100)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        feed.cancel();
+        assert_eq!(
+            exited.recv_timeout(Duration::from_secs(2)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
         let mut wrong = launch();
         wrong.workspace = "foreign".into();
         assert!(
@@ -1027,7 +1085,11 @@ mod tests {
             .approve()
             .unwrap();
         let mut child = super::isolated_command()
-            .args(["/bin/sh", "-c", "sleep 30 & echo ready; wait"])
+            .args([
+                "/bin/sh",
+                "-c",
+                "setsid /bin/sh -c 'echo ready; exec sleep 30' & wait",
+            ])
             .spawn()
             .unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap());
@@ -1047,6 +1109,56 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap(), 0);
         eprintln!(
             "Sandbox and helper released stdout in {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires Linux user namespaces and Bubblewrap"]
+    fn standalone_crash_releases_detached_helper() {
+        use std::time::Duration;
+        const CHILD: &str = "REDNIB_CRASH_FIXTURE";
+        if std::env::var_os(CHILD).is_some() {
+            let status = isolated_command()
+                .args([
+                    "/bin/sh",
+                    "-c",
+                    "setsid /bin/sh -c 'echo detached; exec sleep 30' & wait",
+                ])
+                .stdout(Stdio::inherit())
+                .status()
+                .unwrap();
+            panic!("fixture exited before crash: {status}");
+        }
+        let mut parent = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "managed::sandbox::tests::standalone_crash_releases_detached_helper",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = parent.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                if line.unwrap().ends_with("detached") {
+                    tx.send(()).unwrap();
+                }
+            }
+            tx.send(()).unwrap();
+        });
+        let ready = rx.recv_timeout(Duration::from_secs(3));
+        let start = Instant::now();
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        ready.unwrap();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        eprintln!(
+            "Detached helper released stdout after crash in {:?}",
             start.elapsed()
         );
     }
