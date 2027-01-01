@@ -16,6 +16,7 @@ use std::sync::{
 };
 #[derive(Clone)]
 pub struct Access {
+    pub gitlab_token_env: Option<String>,
     pub reads: rednib_infra::github::ReadSession,
     pub archive: Option<Arc<Archive>>,
     pub pull: rednib_core::inbox::Pull,
@@ -27,6 +28,17 @@ pub struct Access {
     pub repo: String,
 }
 impl Access {
+    pub fn reviewer(&self) -> String {
+        format!(
+            "{}:{}",
+            if self.store.is_gitlab() {
+                "gitlab"
+            } else {
+                "github"
+            },
+            self.uid
+        )
+    }
     pub(crate) fn source(
         &self,
         revision: &Commit,
@@ -41,6 +53,20 @@ impl Access {
             && let Ok(bytes) = self.store.read(revision, path, limit)
         {
             return Ok(bytes);
+        }
+        if self.store.is_gitlab() {
+            return rednib_infra::gitlab::source(
+                &self.login,
+                self.uid,
+                &self.pull,
+                self.gitlab_token_env.as_deref(),
+                revision,
+                path,
+                limit,
+            )
+            .map_err(|_| {
+                "GitLab source unavailable / check revision, size and fork access".into()
+            });
         }
         let api = self.connect(stop)?;
         let listing = api.tree(&self.repo, revision).map_err(|e| e.advice())?;
@@ -70,6 +96,9 @@ impl Access {
         reads: &rednib_infra::github::ReadSession,
         stop: Arc<AtomicBool>,
     ) -> Result<Github, String> {
+        if self.store.is_gitlab() {
+            return Err("GitHub operation unavailable for GitLab".into());
+        }
         if self.archive.is_some() {
             return Err("Offline review".into());
         }
@@ -253,6 +282,61 @@ impl Explorer {
                 .clone()
                 .unwrap_or_else(|| pins.head.clone());
             let cmd = action.to_owned();
+            if access.store.is_gitlab() {
+                if cmd != "revisions" || access.archive.is_some() {
+                    return Err("Open a connected GitLab review to check revisions".into());
+                }
+                self.start(v, move |stop| {
+                    let token = access.gitlab_token_env.as_deref();
+                    let (_, mut pulls) = rednib_infra::gitlab::inbox(
+                        &access.login,
+                        Some(access.uid),
+                        &access.repo,
+                        Some(access.pull.number),
+                        token,
+                        &stop,
+                    )
+                    .map_err(|_| "Cannot verify GitLab revision")?;
+                    let pull = pulls.remove(0);
+                    if pull.repo_id != access.pull.repo_id || pull.id != access.pull.id {
+                        return Err("Merge request identity changed".into());
+                    }
+                    let diff = rednib_infra::gitlab::comparison(
+                        &access.login,
+                        access.uid,
+                        &pull,
+                        token,
+                        &stop,
+                    )
+                    .map_err(|_| "GitLab comparison unavailable / retry")?;
+                    let kind = if target != pull.target {
+                        "Retargeted / acknowledgement required"
+                    } else if pins == diff.pins {
+                        "Current"
+                    } else {
+                        "Revision changed / ancestry unknown"
+                    };
+                    let note = format!("{kind} / {} / {}", diff.pins.label(), diff.coverage());
+                    let mut row = pull.row(crate::live::now());
+                    row.files = diff
+                        .files
+                        .iter()
+                        .map(|p| {
+                            if p.withheld(&access.policy.collapse) {
+                                Diff {
+                                    path: p.filename.clone(),
+                                    lines: vec![],
+                                }
+                            } else {
+                                p.diff()
+                            }
+                        })
+                        .collect();
+                    row.comparison = Some(diff);
+                    Ok(Response::Revision(Box::new((row, pull)), note, false))
+                });
+                return Ok("Checking GitLab revision / Esc Cancel".into());
+            }
             self.start(v, move |stop| {
                 let api = access.connect(stop)?;
                 let mut pull = api
@@ -864,6 +948,38 @@ impl Access {
             if !has("--confirm") {
                 return Err("Unknown transfer size / add --confirm to prepare source".into());
             }
+            if self.store.is_gitlab() {
+                if has(kind) {
+                    return Err("GitLab: choose changed files for offline source".into());
+                }
+                for patch in &archive.diff.files {
+                    if (kind == "before" && patch.status == "added")
+                        || (kind == "after" && patch.status == "removed")
+                    {
+                        continue;
+                    }
+                    let path = if kind == "before" {
+                        patch.previous_filename.as_ref().unwrap_or(&patch.filename)
+                    } else {
+                        &patch.filename
+                    };
+                    if stop.load(Ordering::Relaxed) {
+                        return Err("Cancelled".into());
+                    }
+                    let bytes =
+                        self.source(revision, path, stop.clone(), remaining.min(5_000_000))?;
+                    remaining -= bytes.len() as u64;
+                    archive
+                        .files
+                        .entry(revision.id().into())
+                        .or_default()
+                        .insert(
+                            path.clone(),
+                            String::from_utf8(bytes).map_err(|_| "Binary source")?,
+                        );
+                }
+                continue;
+            }
             let api = self.connect(stop.clone())?;
             let listing = api.tree(&self.repo, revision).map_err(|e| e.advice())?;
             if listing.truncated {
@@ -926,12 +1042,18 @@ pub fn reopen(args: &[String], app: &mut App, c: &mut crate::Controls) -> std::i
     };
     let root = rednib_infra::settings::location("XDG_STATE_HOME", ".local/state")
         .ok_or(Error::other("Missing state root"))?;
-    let store = rednib_infra::repository::Store::new(
+    let gitlab = login.starts_with("gitlab:");
+    let open = if gitlab {
+        rednib_infra::repository::Store::gitlab
+    } else {
+        rednib_infra::repository::Store::new
+    };
+    let store = open(
         &root,
         c.storage
             .as_deref()
             .ok_or(Error::other("Select a workspace"))?,
-        login,
+        login.strip_prefix("gitlab:").unwrap_or(login),
         repo,
     )?;
     let archive = Arc::new(Archive::reopen(
@@ -940,6 +1062,8 @@ pub fn reopen(args: &[String], app: &mut App, c: &mut crate::Controls) -> std::i
         &Commit::try_from(head.clone()).map_err(Error::other)?,
     )?);
     let mut row = archive.pull.row(crate::live::now());
+    c.gitlab = gitlab;
+    c.explorer.gitlab = gitlab;
     row.files = archive.diff.files.iter().map(|p| p.diff()).collect();
     row.comparison = Some(archive.diff.clone());
     app.changes = vec![row];
@@ -947,6 +1071,7 @@ pub fn reopen(args: &[String], app: &mut App, c: &mut crate::Controls) -> std::i
     c.workspace = format!("Offline / {repo}");
     c.notice = archive.coverage();
     c.explorer.access = Some(Access {
+        gitlab_token_env: None,
         reads: Default::default(),
         archive: Some(archive.clone()),
         store,

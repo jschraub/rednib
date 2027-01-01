@@ -470,6 +470,12 @@ pub fn register(entries: &mut Vec<Binding>) {
     add(Review, "Save offline snapshot", "offline save", Run);
     add(
         Review,
+        "Save changed files offline",
+        "offline save changed --confirm",
+        Confirm("Download changed files at both pinned revisions?"),
+    );
+    add(
+        Review,
         "Save offline discussions",
         "offline save threads",
         Run,
