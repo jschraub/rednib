@@ -164,7 +164,9 @@ pub fn preflight(
     skills: &Path,
 ) -> Result<Instructions, Vec<&'static str>> {
     let mut blockers = evidence.blockers(review);
-    let text = read_guidance(review, skills, &mut blockers);
+    let mut missing = Vec::new();
+    let text = read_guidance(review, skills, &mut missing);
+    blockers.extend(missing.iter().map(Requirement::reason));
     blockers.dedup();
     if blockers.is_empty() {
         Ok(Instructions { text })
@@ -178,7 +180,9 @@ pub fn preflight(
 pub fn check_guidance(review: &Review) -> Result<(), &'static str> {
     let mut blockers = vec![];
     read_guidance(review, &skills_root(), &mut blockers);
-    blockers.into_iter().next().map_or(Ok(()), Err)
+    blockers
+        .first()
+        .map_or(Ok(()), |failure| Err(failure.reason()))
 }
 
 fn skills_root() -> PathBuf {
@@ -187,19 +191,55 @@ fn skills_root() -> PathBuf {
         .unwrap_or_default()
 }
 
-fn read_guidance(review: &Review, skills: &Path, blockers: &mut Vec<&'static str>) -> Vec<String> {
-    let mut text = vec![];
-    for file in review.criteria.iter().flatten() {
-        match markdown(Path::new(file)) {
-            Some(value) => text.push(value),
-            None => blockers.push("Required criteria unavailable or unsafe / inspect Review setup"),
+enum Requirement<'a> {
+    Criteria(usize),
+    Skill(usize, &'a str),
+}
+impl Requirement<'_> {
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::Criteria(_) => "Required criteria unavailable or unsafe / inspect Review setup",
+            Self::Skill(..) => {
+                "Required skill missing or has unverified components / inspect Review setup"
+            }
         }
     }
-    for name in review.skills.iter().flatten() {
+    // Identify local paths by their position in the effective settings.
+    // Never echo a directory, file contents or control characters.
+    fn detail(&self) -> String {
+        match self {
+            Self::Criteria(n) => {
+                format!("Criteria #{n} unavailable / check Markdown path and permissions")
+            }
+            Self::Skill(n, name) => {
+                let label = if crate::github::name(name) {
+                    format!(" · {name}")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "Skill #{n}{label} unavailable / check for a single non-executable SKILL.md"
+                )
+            }
+        }
+    }
+}
+fn read_guidance<'a>(
+    review: &'a Review,
+    skills: &Path,
+    blockers: &mut Vec<Requirement<'a>>,
+) -> Vec<String> {
+    let mut text = vec![];
+    for (index, file) in review.criteria.iter().flatten().enumerate() {
+        match markdown(Path::new(file)) {
+            Some(value) => text.push(value),
+            None => blockers.push(Requirement::Criteria(index + 1)),
+        }
+    }
+    for (index, name) in review.skills.iter().flatten().enumerate() {
         match instruction_only(skills, name) {
             Some(value) => text.push(value),
-            None => blockers
-                .push("Required skill missing or has unverified components / inspect Review setup"),
+            None => blockers.push(Requirement::Skill(index + 1, name)),
         }
     }
     text
@@ -582,13 +622,12 @@ pub fn installed_status(review: &Review, stop: &Probe) -> String {
         provider_only: false,
         platform_enabled: false,
     };
-    match preflight(review, &evidence, &skills_root()) {
-        Err(reasons) => format!(
-            "Manual review available / No inference requested\n\n{}",
-            reasons.join("\n")
-        ),
-        Ok(_) => "Ready for confirmation".into(),
-    }
+    let mut missing = Vec::new();
+    read_guidance(review, &skills_root(), &mut missing);
+    let mut lines = vec!["Manual review available / No inference requested\n".to_owned()];
+    lines.extend(missing.iter().map(Requirement::detail));
+    lines.extend(evidence.blockers(review).into_iter().map(String::from));
+    lines.join("\n")
 }
 
 #[test]
