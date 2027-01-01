@@ -17,6 +17,30 @@ pub fn available(s: &Session) -> bool {
     saved(s).next().is_some()
 }
 
+#[derive(PartialEq, Eq)]
+struct Identity {
+    workspace: String,
+    session: i64,
+    project: String,
+    number: u64,
+    pins: Option<rednib_core::comparison::Pins>,
+}
+impl Identity {
+    fn new(workspace: &str, s: &Session) -> Self {
+        Self {
+            workspace: workspace.into(),
+            session: s.id,
+            project: s.source.project.clone(),
+            number: s.source.id,
+            pins: s.source.comparison.as_ref().map(|c| c.pins.clone()),
+        }
+    }
+}
+struct Parked {
+    identity: Identity,
+    rows: Vec<Question>,
+    pending: Vec<Answer>,
+}
 #[derive(Default)]
 pub struct Panel {
     follow_up: Option<String>,
@@ -25,7 +49,9 @@ pub struct Panel {
     pub origin: Option<rednib_core::Review>,
     invalid: bool,
     pub open: bool,
-    identity: Option<(String, i64, String, u64)>,
+    identity: Option<Identity>,
+    parked: Vec<Parked>,
+    save_on_return: bool,
     rows: Vec<Question>,
     cursor: usize,
     pub scroll: Reader,
@@ -94,17 +120,11 @@ impl Panel {
             self.key(KeyCode::Enter);
         }
     }
-    pub fn save(&mut self, local: &mut crate::local::Local) -> Result<(), String> {
+    pub fn save(&mut self, workspace: &str, local: &mut crate::local::Local) -> Result<(), String> {
         let (Some(db), Some(s)) = (&mut local.db, &mut local.active) else {
             return Ok(());
         };
-        if !self
-            .identity
-            .as_ref()
-            .is_some_and(|(_, id, project, number)| {
-                *id == s.id && *project == s.source.project && *number == s.source.id
-            })
-        {
+        if self.identity.as_ref() != Some(&Identity::new(workspace, s)) {
             return Err("Question belongs to another review".into());
         }
         db.update(s, |work, _, _| {
@@ -118,18 +138,27 @@ impl Panel {
         Ok(())
     }
     pub fn show(&mut self, workspace: &str, s: &Session) {
-        let identity = (
-            workspace.to_owned(),
-            s.id,
-            s.source.project.clone(),
-            s.source.id,
-        );
+        let identity = Identity::new(workspace, s);
         if self.identity.as_ref() != Some(&identity) {
+            // Only keep work in flight. Reload saved history from the journal.
+            if let Some(old) = self.identity.take()
+                && (!self.pending.is_empty() || self.rows.iter().any(|q| q.due.is_some()))
+            {
+                self.parked.push(Parked {
+                    identity: old,
+                    rows: std::mem::take(&mut self.rows),
+                    pending: std::mem::take(&mut self.pending),
+                });
+            }
             self.rows.clear();
-            self.pending.clear();
-            self.references.clear();
+            if let Some(i) = self.parked.iter().position(|p| p.identity == identity) {
+                let parked = self.parked.swap_remove(i);
+                self.rows = parked.rows;
+                self.pending = parked.pending;
+            }
             self.identity = Some(identity);
         }
+        self.save_on_return = !self.pending.is_empty();
         // An edit or relocation invalidates this simulated answer. Never apply
         // a delayed response to a different instruction occupying the same slot.
         self.rows
@@ -166,7 +195,7 @@ impl Panel {
         self.scroll = Reader::default();
     }
     pub fn poll(&mut self, now: Instant) -> bool {
-        let mut changed = false;
+        let mut changed = std::mem::take(&mut self.save_on_return);
         for q in &mut self.rows {
             if q.due.is_some_and(|due| now >= due) {
                 let loc = q.item.location();
@@ -449,8 +478,23 @@ fn ask_now_saves_only_the_selected_instruction_and_retains_followups() {
     let later = || Instant::now() + Duration::from_secs(3);
     let p = &mut c.questions;
     assert!(p.text().contains("Second question") && p.text().contains("Investigating"));
+    let original = c.local.active.as_ref().unwrap();
+    let mut other = original.clone();
+    other.id += 1;
+    p.show("default", &other);
+    assert!(!p.poll(later()) && p.text().contains("Pending"));
+    p.show("default", original);
+    p.key(Down);
+    assert!(p.text().contains("Investigating"));
     assert!(p.poll(later()));
-    p.save(&mut c.local).unwrap();
+    p.show("default", &other);
+    assert!(!p.text().contains("Answer 1"));
+    p.show("default", original);
+    p.key(Down);
+    assert!(p.text().contains("Answer 1") && p.poll(later()));
+    assert!(p.save("other", &mut c.local).is_err());
+    p.save("default", &mut c.local).unwrap();
+    assert!(!p.poll(later()));
     for key in [
         Char('f'),
         Enter,
@@ -474,7 +518,7 @@ fn ask_now_saves_only_the_selected_instruction_and_retains_followups() {
     p.key(Enter);
     assert!(p.poll(later()));
     assert!(p.text().contains("1 additional references"));
-    p.save(&mut c.local).unwrap();
+    p.save("default", &mut c.local).unwrap();
     let saved = c.local.db.as_ref().unwrap().load(id).unwrap();
     assert_eq!(saved.work.answers.len(), 3);
     assert_eq!(saved.work.answers[1].follow_up.as_deref(), Some("g?"));
@@ -488,7 +532,7 @@ fn ask_now_saves_only_the_selected_instruction_and_retains_followups() {
     assert!(p.text().contains("Answer 2") && !p.poll(later()));
     p.key(Char('o'));
     assert!(p.poll(later()) && p.text().contains("Independent opinion"));
-    p.save(&mut c.local).unwrap();
+    p.save("default", &mut c.local).unwrap();
     p.invalid = true;
     p.key(Enter);
     assert!(!p.poll(later()));
@@ -539,9 +583,9 @@ fn ask_now_saves_only_the_selected_instruction_and_retains_followups() {
     assert!(c.notice.contains("another review"));
     c.local.active.as_mut().unwrap().id = id;
     c.local.db.as_mut().unwrap().detach();
-    assert!(c.questions.save(&mut c.local).is_err());
+    assert!(c.questions.save("default", &mut c.local).is_err());
     assert_eq!(c.questions.pending.len(), 1);
-    assert!(c.questions.save(&mut Default::default()).is_ok());
+    assert!(c.questions.save("default", &mut Default::default()).is_ok());
 }
 
 #[test]
