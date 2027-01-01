@@ -312,8 +312,8 @@ def cached_inbox(binary, home):
         assert b"Fix2" in data
         os.write(fd,b"q")
     with session([binary,"--github","sam","org/other"],home) as (fd,_,data):
-        data = completed(fd, data, lambda frame: b"org/other" in frame)
-        assert b"Fix2" not in data and b"org/other" in data
+        data = completed(fd, data, lambda frame: "No cache / org/other" in header(frame, target=2))
+        assert b"Fix2" not in data
         os.write(fd,b"q")
     with session(args,home) as (fd,_,data):
         assert b"Fix2" in data
