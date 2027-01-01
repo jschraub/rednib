@@ -243,6 +243,13 @@ boundaries. Reproduce each bug in a regression test. Run `cargo test --locked
 checks/terminal.py target/debug/rednib` to check terminal restoration with a
 disposable home.
 
+CI runs the Linux and macOS checks on pull requests and pushes to `main`.
+New revisions cancel older runs for the same PR. Only `main` populates the
+shared dependency caches. Coverage keeps instrumented dependencies in a
+separate PR cache. To reproduce the CI build settings locally, prefix Cargo
+commands and the terminal check with
+`env CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`.
+
 Run `python3 checks/coverage.py origin/main` from the workspace root, replacing
 `origin/main` with the PR base for a stack. This requires `llvm-tools-preview`
 or `llvm-cov` and `llvm-profdata` matching rustc. The Linux PR check fails
