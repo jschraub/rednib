@@ -35,14 +35,14 @@ impl Drop for Pending {
     }
 }
 impl Launch {
-    /// Only the trusted launcher can classify a failed start as transient.
-    /// A child exit or untrusted output never authorizes another execution.
+    /// The adapter prepares an unstarted command. Only preparation failures
+    /// classified as transient can retry. RedNib owns spawn and cleanup.
     pub fn execute(
         self,
         approved: Approval,
         deadline: Instant,
         mut inspect: impl FnMut() -> Evidence + Send + 'static,
-        mut spawn: impl FnMut(Instant) -> Result<Child, Interruption> + Send + 'static,
+        mut prepare: impl FnMut(Instant) -> Result<Command, Interruption> + Send + 'static,
     ) -> Feed {
         let (feed, tx, cancel) = Feed::channel(&approved);
         let mut report = feed.report.clone();
@@ -54,7 +54,7 @@ impl Launch {
                 deadline,
                 || !matches!(cancel.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
                 move || {
-                    let child = super::retry::execute(
+                    let mut command = super::retry::execute(
                         &self.review,
                         &self.skills,
                         deadline,
@@ -64,10 +64,14 @@ impl Launch {
                             approved
                                 .material(&self.workspace, &self.source)
                                 .map_err(|_| Interruption::Blocked)?;
-                            spawn(until).map(|c| Pending(Some(c)))
+                            prepare(until)
                         },
                     )?;
-                    Ok((self, approved, child, inspect))
+                    // retry::execute checks cancellation and the deadline
+                    // again after preparation. No adapter code runs between
+                    // spawning and installing the cleanup guard.
+                    let child = command.spawn().map_err(|_| Interruption::Unknown)?;
+                    Ok((self, approved, Pending(Some(child)), inspect))
                 },
             );
             drop(stop);
@@ -445,13 +449,13 @@ mod tests {
                 }
             }
         };
-        let spawn = |script: &str| {
-            Command::new("/bin/sh")
+        let prepare = |script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command
                 .args(["-c", script])
                 .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .map_err(|_| Unknown)
+                .stdout(Stdio::piped());
+            Ok(command)
         };
         assert_eq!(
             bounded::<()>(until(), || false, || panic!("failed inspection")),
@@ -497,11 +501,11 @@ mod tests {
                 },
                 move |_| {
                     started.send(()).unwrap();
-                    let child = spawn("echo isolated; exec sleep 10")?;
+                    let command = prepare("echo isolated; exec sleep 10")?;
                     if phase == "creation" {
                         block()
                     }
-                    Ok(child)
+                    Ok(command)
                 },
             );
             wait.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -538,9 +542,13 @@ mod tests {
                 .contains("Blocked")
         );
         let feed = launch().execute(approval(), until(), ready, |_| {
-            Ok(Command::new("/bin/true").spawn().unwrap())
+            Ok(Command::new("/bin/true"))
         });
         assert!(last(feed).limitations[0].contains("pipe"));
+        let feed = launch().execute(approval(), until(), ready, |_| {
+            Ok(Command::new("/missing/rednib-fixture"))
+        });
+        assert!(last(feed).limitations[0].contains("Unknown"));
         let mut default = launch();
         default.review.max_retries = None;
         assert!(
@@ -551,7 +559,7 @@ mod tests {
         let seen = calls.clone();
         let feed = launch().execute(approval(), until(), ready, move |_| {
             seen.fetch_add(1, Ordering::SeqCst);
-            spawn("echo isolated; cat >/dev/null; echo retry; exit 1")
+            prepare("echo isolated; cat >/dev/null; echo retry; exit 1")
         });
         assert_eq!(last(feed).status, Status::Incomplete);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -559,7 +567,7 @@ mod tests {
         let feed=launch().execute(approval(),until(),ready,move|_|{
             attempt+=1;
             if attempt==1{return Err(busy)}
-            spawn(r#"echo isolated; cat >/dev/null; echo '{"type":"text","part":{"text":"{\"findings\":[]}"}}'"#)
+            prepare(r#"echo isolated; cat >/dev/null; echo '{"type":"text","part":{"text":"{\"findings\":[]}"}}'"#)
         });
         assert_eq!(last(feed).status, Status::Empty);
         let mut check = 0;
@@ -582,22 +590,26 @@ mod tests {
         assert!(last(feed).limitations[0].contains("Authentication"));
         let (tx, rx) = std::sync::mpsc::channel();
         let (resume, paused) = std::sync::mpsc::channel();
+        let (reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        reader
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
         let feed = launch().execute(approval(), until(), ready, move |_| {
-            let child = spawn("exec sleep 20")?;
-            let observer = std::fs::File::from(
-                std::os::fd::AsFd::as_fd(child.stdout.as_ref().unwrap())
-                    .try_clone_to_owned()
-                    .unwrap(),
-            );
-            tx.send(observer).unwrap();
+            let mut command = prepare("echo started >&2; echo isolated")?;
+            command.stderr(std::os::fd::OwnedFd::from(writer.try_clone().unwrap()));
+            tx.send(()).unwrap();
             paused.recv_timeout(Duration::from_secs(3)).unwrap();
-            Ok(child)
+            Ok(command)
         });
-        let mut observer = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        rx.recv_timeout(Duration::from_secs(3)).unwrap();
         feed.stop.send(()).unwrap();
-        resume.send(()).unwrap();
         assert!(last(feed).limitations[0].contains("Cancelled"));
-        assert_eq!(observer.read(&mut [0]).unwrap(), 0);
+        resume.send(()).unwrap();
+        assert_eq!((&reader).read(&mut [0]).unwrap(), 0);
+        let child = prepare("exec sleep 20").unwrap().spawn().unwrap();
+        let pid = child.id();
+        drop(Pending(Some(child)));
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     }
 
     #[test]

@@ -1071,8 +1071,9 @@ fn standalone_findings_reach_the_panel_during_manual_review() {
         .unwrap();
     let home = tempfile::tempdir().unwrap();
     let root = home.path().to_owned();
-    let spawn = move |_| {
-        sandbox::isolated_command()
+    let prepare = move |_| {
+        let mut command = sandbox::isolated_command();
+        command
             .args([
                 "--",
                 "/usr/bin/python3",
@@ -1081,9 +1082,8 @@ fn standalone_findings_reach_the_panel_during_manual_review() {
                 include_str!("../../../checks/isolated_provider.py"),
             ])
             .arg(&root)
-            .arg("panel")
-            .spawn()
-            .map_err(|_| rednib_core::managed::Interruption::Unknown)
+            .arg("panel");
+        Ok(command)
     };
     let fixture = || Evidence {
         installed: true,
@@ -1104,7 +1104,7 @@ fn standalone_findings_reach_the_panel_during_manual_review() {
     };
     controls
         .findings
-        .follow(launch.execute(approval, until, fixture, spawn));
+        .follow(launch.execute(approval, until, fixture, prepare));
     app.state.selected = Some(app.changes[1].id);
     let mut streamed = false;
     while controls.findings.running() {
