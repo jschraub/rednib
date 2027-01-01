@@ -32,6 +32,7 @@ pub enum Impact {
     Uncertain,
 }
 pub struct Feedback {
+    safe: bool,
     original: Original,
     pub kind: &'static str,
     pub path: String,
@@ -41,6 +42,9 @@ pub struct Feedback {
     pub choice: Option<Choice>,
 }
 impl Feedback {
+    pub(crate) fn permitted(&self) -> bool {
+        self.safe
+    }
     pub fn choose(&self, state: &mut Followups, next: Option<Choice>) -> Result<(), &'static str> {
         if state.get(&self.original) != self.choice {
             return Err("Decision changed / reopen earlier feedback");
@@ -98,7 +102,24 @@ impl Session {
     pub fn feedback(&self) -> Vec<Feedback> {
         let mut rows = Vec::new();
         let mut push = |original: Original, kind, text: String, loc: &Location, impact| {
+            let allowed = |item: &Item| {
+                crate::context::permitted(&item.original.path)
+                    && crate::context::permitted(&item.location().path)
+            };
+            let safe = match &original {
+                Original::Item(_, i) => allowed(i),
+                Original::Finding(_, f) => crate::context::permitted(&f.path),
+                Original::Answer(i) => {
+                    let answer = &self.work.answers[*i];
+                    allowed(&answer.question)
+                        && answer
+                            .references
+                            .iter()
+                            .all(|l| crate::context::permitted(&l.path))
+                }
+            };
             rows.push(Feedback {
+                safe,
                 choice: self.work.followups.get(&original),
                 original,
                 kind,
@@ -279,6 +300,12 @@ fn force_pushes_keep_original_evidence_and_invalidate_followups() {
     f.side = Side::After;
     record(&f);
     let rows = s.feedback();
+    let mut private = s.clone();
+    private.work.answers[0].references.push(Location {
+        path: ".env".into(),
+        ..original.clone()
+    });
+    assert!(!private.feedback()[1].permitted());
     assert_eq!(rows.len(), 5);
     assert!(rows[..3].iter().all(|r| r.impact == Impact::Current));
     assert!(rows[3..].iter().all(|r| r.impact == Impact::Uncertain));
