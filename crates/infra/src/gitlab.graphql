@@ -1,0 +1,19 @@
+query RedNibInbox($project: ID!, $after: String) {
+  currentUser { id username }
+  project(fullPath: $project) {
+    id fullPath
+    mergeRequests(state: opened, first: 25, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        id iid title description draft createdAt updatedAt
+        sourceBranch targetBranch diffHeadSha
+        author { username }
+        reviewers(first: 100) { nodes { username } }
+        assignees(first: 100) { nodes { username } }
+        headPipeline { status }
+        approved
+        userPermissions { canApprove createNote }
+      }
+    }
+  }
+}

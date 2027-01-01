@@ -2,6 +2,7 @@ use rednib_app::Inbox;
 pub mod cache;
 pub mod config;
 pub mod github;
+pub mod gitlab;
 pub mod managed;
 pub mod notify;
 pub mod settings;
