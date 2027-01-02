@@ -276,6 +276,7 @@ impl Binding {
             Explore("start") => "Save this comparison as a local review session.",
             Explore("pause") => "Save the review and return to the inbox.",
             Explore("draft") => "Continue writing an unfinished draft.",
+            Explore("compare edits") => "Read the saved and unfinished versions together.",
             Explore("reading") => "Show or hide annotations in the diff.",
             Explore("wrap") => "Wrap long lines to the pane width.",
             Explore("link") => "Show the GitHub URL for the selection.",
@@ -679,6 +680,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         (Explore("pause"), "Pause review", "session", ""),
         (Explore("suggest"), "Propose replacement", "suggestion", "S"),
         (Explore("items"), "All annotations", "local items", ""),
+        (Explore("compare edits"),"Compare edits","conflict versions",""),
         (Explore("tabs"), "List review tabs", "sessions", ""),
         (Explore("tab first"), "Move tab first", "reorder", ""),
         (Explore("tab last"), "Move tab last", "reorder", ""),
@@ -1985,6 +1987,7 @@ impl Controls {
                 _ => (),
             }
             if !self.inspect {
+                self.local.comparing = false;
                 self.close_integration();
                 self.stack_info = None;
                 self.readiness = None;

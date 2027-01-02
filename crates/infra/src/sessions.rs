@@ -35,6 +35,17 @@ impl Journal {
             .query_row("SELECT version FROM reviews WHERE id=?", [id], |r| r.get(0))
             .map_err(Error::other)
     }
+    pub fn closed_label(&self, id: i64) -> io::Result<Option<&'static str>> {
+        self.db
+            .query_row("SELECT state FROM reviews WHERE id=?", [id], |r| {
+                Ok(match r.get::<_, String>(0)?.as_str() {
+                    "completed" => Some("Completed"),
+                    "discarded" => Some("Discarded"),
+                    _ => None,
+                })
+            })
+            .map_err(Error::other)
+    }
     pub fn observe(&mut self, id: i64) -> io::Result<(i64, Option<&'static str>)> {
         let (version,state,generation,submitting):(i64,String,i64,bool)=self.db.query_row(
             "SELECT version,state,generation,submitting FROM reviews JOIN writers USING(id) WHERE id=?",
@@ -151,7 +162,9 @@ impl Journal {
         reviewer: Option<&str>,
     ) -> io::Result<Vec<(i64, String)>> {
         let mut q=self.db.prepare("SELECT id, repo || CASE WHEN reviewer GLOB 'gitlab:*' THEN ' !' ELSE ' #' END || json_extract(source,'$.number')
-            || CASE WHEN json_array_length(work,'$.items')+json_array_length(work,'$.unfinished')>0 THEN '*' ELSE '' END
+            || CASE WHEN json_type(work,'$.conflicts')='object' THEN '  (conflict)'
+                    WHEN json_array_length(work,'$.unfinished')>0 THEN '  (unfinished)'
+                    WHEN json_array_length(work,'$.items')>0 THEN '  (saved)' ELSE '' END
             || CASE WHEN state='paused' THEN '  (paused)' ELSE '' END
             || '  ' || coalesce(json_extract(source,'$.title'),'')
             FROM reviews WHERE state IN ('open','paused')
@@ -642,6 +655,7 @@ mod tests {
         let mut later = db.start("sam", &fixture(), &Review::default()).unwrap();
         assert_eq!(later.work.previous, Some(first.id));
         db.finish(&mut later, true).unwrap();
+        assert_eq!(db.closed_label(later.id).unwrap(), Some("Discarded"));
         db.recover(later.id).unwrap();
         assert_eq!(
             db.start("sam", &fixture(), &Review::default()).unwrap().id,

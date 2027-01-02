@@ -2008,12 +2008,12 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             } else {
                 "Read-only"
             };
-            let dirty = if s.work.items.is_empty() && s.work.unfinished.is_empty() {
-                ""
-            } else {
-                "*"
-            };
-            format!("{access} {}{dirty}", s.id)
+            let mut label = format!("{access} {}", s.id);
+            let status = controls.local.status(s);
+            if !status.is_empty() {
+                label += &format!(" / {status}");
+            }
+            label
         });
     let progress = app
         .state
@@ -2057,16 +2057,27 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     };
     let prev = shortcut("tab previous");
     let next = shortcut("tab next");
-    let identity = if let Some(label) = &session
-        && label.len() + identity.len() + 5 <= usize::from(left)
-    {
-        format!("{label} / {identity}")
+    let nav_width =
+        prev.len() + next.len() + usize::from(!prev.is_empty()) + usize::from(!next.is_empty());
+    let identity = if let Some(label) = &session {
+        let space = usize::from(left).saturating_sub(nav_width + 5 + Span::raw(&identity).width());
+        let mut label = label.as_str();
+        while Span::raw(label).width() > space {
+            label = label.rsplit_once(" / ").map_or("", |(prefix, _)| prefix);
+        }
+        if label.is_empty() {
+            identity
+        } else {
+            format!("{label} / {identity}")
+        }
     } else {
         identity
     };
-    let nav_width =
-        prev.len() + next.len() + usize::from(!prev.is_empty()) + usize::from(!next.is_empty());
-    let logo = if left >= 47 || (current.is_none() && left >= 29) {
+    let logo = if (left >= 47 || (current.is_none() && left >= 29))
+        && (session.is_none()
+            || Span::raw(logo).width() + Span::raw(&identity).width() + nav_width + 2
+                <= usize::from(left))
+    {
         logo
     } else {
         ""
@@ -2564,7 +2575,10 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             .as_ref()
             .map_or("Configuration unavailable", |s| &s.explanation)
             .to_string();
-        let title = if let Some(panel) = &controls.integration {
+        let title = if controls.local.comparing {
+            text = controls.local.comparison();
+            " Compare edits [Esc] Back [Up/Down] Scroll "
+        } else if let Some(panel) = &controls.integration {
             text = panel.text();
             " Stack integration [Esc] Back [Up/Down] Scroll "
         } else if let Some(stack) = &controls.stack_info {
