@@ -940,6 +940,13 @@ impl Controls {
         rednib_infra::managed::agents::validate(&review)?;
         Ok(review)
     }
+    fn review_settings(&self, change: &Change) -> Result<Review, String> {
+        let mut settings = self.installed_settings(change)?;
+        if let (Some(db), Some(owner)) = (&self.local.db, self.reviewer()) {
+            settings.personal = db.personal_guidance(&owner, &change.project, &settings)?;
+        }
+        Ok(settings)
+    }
     pub fn writer_settings(&self, change: &Change) -> Result<Review, String> {
         let mut review = self.installed_settings(change)?;
         let writing = self.resolved.as_ref().unwrap().writing(&change.project);
@@ -1004,7 +1011,7 @@ impl Controls {
                     "Select patches only / OpenCode text mode has no repository tools".into();
                 return;
             }
-            let settings = match self.installed_settings(&change) {
+            let settings = match self.review_settings(&change) {
                 Ok(s) => s,
                 Err(e) => {
                     self.notice = e;
@@ -1025,6 +1032,12 @@ impl Controls {
                     settings.skills.iter().flatten().count()
                 ),
             ]);
+            lines.extend(
+                settings
+                    .personal
+                    .iter()
+                    .map(|s| format!("Personal guidance: {s}")),
+            );
             self.findings.launch_settings = Some(settings);
         } else {
             lines.push("Simulated responses only. No provider connection.".into())
@@ -1102,7 +1115,7 @@ impl Controls {
                 return;
             };
             let settings = if self.findings.launch.is_some() {
-                self.installed_settings(&app.changes[i])
+                self.review_settings(&app.changes[i])
             } else {
                 self.writer_settings(&app.changes[i])
             };

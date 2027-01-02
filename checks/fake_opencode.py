@@ -61,9 +61,11 @@ class Service(BaseHTTPRequestHandler):
         if mode=="large":
             return self.reply({"data":{"text":"x"*1100000}})
         text = "Use a checked lookup."
-        if prompt.startswith("Suggest one repository"):
+        if prompt.startswith("Suggest one review preference"):
             data = json.loads(prompt.split("No tools.\n")[1])
-            assert data == {"guidance": [], "input": [["Saved instruction", "Check bounds"]]}
+            selected = ([["Private note", "Inspect malformed records"]] if mode == "skill-flow" else
+                        [["Saved instruction", "Check bounds"], ["Private note", "Check indexing on empty input"]])
+            assert data == {"guidance": [], "input": selected}
             text = json.dumps({"wording":"Check bounds before indexing.", "reason":"Bounds feedback."})
         if prompt.startswith("Review the supplied"):
             data = json.loads(prompt.split("No tools.\n")[1])["input"]

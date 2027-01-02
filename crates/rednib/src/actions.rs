@@ -41,9 +41,79 @@ fn positions_need_a_gitlab_review() {
     c.gitlab = true;
     assert_eq!(task.disabled(&app, &c), None);
     assert!(task.description().contains("paths"));
+    let mut data = rednib_core::discussion::Discussion::default();
+    for action in [
+        "resolve",
+        "reopen",
+        "reply-resolve",
+        "withdraw",
+        "revise",
+        "delete",
+    ] {
+        assert!(!Task { action, ..task }.supported(&data));
+    }
+    data.threads.push(rednib_core::discussion::Thread {
+        viewer_can_resolve: true,
+        viewer_can_reply: true,
+        messages: vec![rednib_core::discussion::Message {
+            viewer_can_delete: true,
+            viewer_can_update: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    data.reviews.push(Default::default());
+    for action in [
+        "resolve",
+        "reply-resolve",
+        "withdraw",
+        "revise",
+        "delete",
+        "positions",
+    ] {
+        assert!(Task { action, ..task }.supported(&data));
+    }
+    data.threads[0].viewer_can_unresolve = true;
+    assert!(
+        Task {
+            action: "reopen",
+            ..task
+        }
+        .supported(&data)
+    );
+    assert!(
+        Task {
+            action: "changes",
+            ..task
+        }
+        .disabled(&app, &c)
+        .unwrap()
+        .contains("Comment only")
+    );
 }
 
 impl Task {
+    pub fn supported(self, d: &rednib_core::discussion::Discussion) -> bool {
+        let mut messages = d
+            .general
+            .iter()
+            .chain(d.threads.iter().flat_map(|t| &t.messages));
+        match self.action {
+            "resolve" | "reply-resolve" => d.threads.iter().any(|t| {
+                !t.is_outdated
+                    && t.viewer_can_resolve
+                    && (self.action == "resolve" || t.viewer_can_reply)
+            }),
+            "reopen" => d
+                .threads
+                .iter()
+                .any(|t| !t.is_outdated && t.viewer_can_unresolve),
+            "withdraw" => !d.reviews.is_empty(),
+            "revise" => messages.any(|m| m.viewer_can_update),
+            "delete" => messages.any(|m| m.viewer_can_delete),
+            _ => true,
+        }
+    }
     pub fn description(self) -> &'static str {
         match self.action {
             "connect" => "Use an existing GitHub sign-in.",
@@ -91,7 +161,7 @@ impl Task {
             "retry" => "Review duplicate risk before allowing another attempt.",
             "edit" => "Open a saved annotation in the editor.",
             "post" | "reply-now" | "reply-resolve" | "resolve" | "reopen" | "revise" | "delete"
-            | "withdraw" => "Preview the GitHub action before confirming it.",
+            | "withdraw" => "Preview the selected action before confirming it.",
             _ => match self.input {
                 Input::Confirm(warning) => warning,
                 Input::Value(hint) => hint,
@@ -112,6 +182,9 @@ impl Task {
     pub fn disabled(self, app: &App, c: &Controls) -> Option<&'static str> {
         let board = c.board.visible;
         match self.scope {
+            _ if self.action == "changes" && c.gitlab => {
+                Some("Formal change requests unavailable / choose Comment only explicitly")
+            }
             _ if self.action == "positions" && !c.gitlab => Some("Open a GitLab merge request"),
             Scope::Inbox if app.state.review.is_some() => Some("Return to the inbox"),
             Scope::Inbox if self.action != "connect" && !c.connected_inbox => {
