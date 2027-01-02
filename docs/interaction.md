@@ -82,7 +82,8 @@ Enter on any line in an anchor opens the attached item inline. Clicking a summar
 - Left/Right switches types. Rotate the summary list by whole groups. Show the expanded item first, the remaining items of its type below it, then other groups in tab order.
 - Up/Down switches items within the current type on this line. Both axes wrap. Remember the current item per type until Escape returns to the original selection and restores pane navigation. PgUp/PgDn scroll long content.
 - Keep author and reviewer responses together in their discussion thread. Navigate threads as items. Retain participant names, roles, publication and resolution status. Keep unpublished replies distinct.
-- `e` resumes unfinished text or edits a saved draft, note or unsent question in place. Keep its destination fixed. Escape cancels edits to saved text. Ctrl+S saves locally.
+- `e` resumes unfinished text or edits a saved draft, note or unsent question in place. Its saved destination stays fixed. Escape keeps unfinished edits. Ctrl+S saves locally.
+- In a new annotation, press Tab or Shift+Tab or click Draft, Private note or Question. Brackets mark the current destination. **Save for later** keeps a question local. To change a saved item, choose **Convert annotation** or **Copy annotation** in Commands. When moving private text into a review draft, Ctrl+S opens a preview. Esc returns to editing. Press Ctrl+S in the preview to save locally. Publication still requires a separate submission.
 
 ### Assisted review alongside code
 

@@ -285,7 +285,10 @@ impl Binding {
             }
             Explore(_) => "Inspect the current review and its pinned source.",
             Modal(_) => match self.label {
-                "Save" | "Retry" => "Save the draft locally.",
+                "Save draft" | "Retry" => "Save the draft locally.",
+                "Save private note" => "Keep this note private.",
+                "Save for later" => "Save this question locally without sending it.",
+                "Preview draft" => "Inspect private text before saving it as a review draft.",
                 "Ask now" => "Save this question and request a simulated answer.",
                 "Preview ask" => "Save the question and inspect its context before sending.",
                 "External editor" => "Continue editing in the configured editor.",
@@ -293,7 +296,7 @@ impl Binding {
                 "Destination" => "Switch between a comment, private note and instruction.",
                 "Include" => "Approve this replacement for inclusion in the review.",
                 "Exclude" => "Keep the replacement local.",
-                "Keep" => "Close the editor and keep unfinished text.",
+                "Keep unfinished" => "Close the editor and keep unfinished text.",
                 "Undo" => "Revert the last edit.",
                 "Redo" => "Reapply the last undone edit.",
                 _ => "Apply to the current selection.",
@@ -1356,6 +1359,9 @@ impl Controls {
         if let Some(e) = &self.local.editor {
             if e.preview {
                 add(F(2), "F2", "Return");
+                if self.private_conversion() {
+                    add(Char('s'), "Ctrl+S", "Save draft");
+                }
                 if let Some(included) = e.item.replacement
                     && e.item.can_replace()
                 {
@@ -1368,9 +1374,28 @@ impl Controls {
                 add(
                     Char('s'),
                     "Ctrl+S",
-                    if self.local.failed { "Retry" } else { "Save" },
+                    if self.local.failed {
+                        "Retry"
+                    } else if self.private_conversion() {
+                        "Preview draft"
+                    } else {
+                        use rednib_core::annotation::Destination::*;
+                        match e.item.destination {
+                            Comment => "Save draft",
+                            Note => "Save private note",
+                            Instruction => "Save for later",
+                        }
+                    },
                 );
-                add(Esc, "Esc", if self.map.vim { "Normal" } else { "Keep" });
+                add(
+                    Esc,
+                    "Esc",
+                    if self.map.vim {
+                        "Normal"
+                    } else {
+                        "Keep unfinished"
+                    },
+                );
                 if self.findings.enabled()
                     && e.item.destination == rednib_core::annotation::Destination::Instruction
                     && e.item.can_replace()
@@ -1385,7 +1410,7 @@ impl Controls {
                         },
                     );
                 }
-                if e.item.replacement.is_none() && !e.item.stack_note() {
+                if e.selectable() {
                     add(Tab, "Tab", "Destination")
                 }
             }
