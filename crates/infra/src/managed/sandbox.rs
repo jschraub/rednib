@@ -158,6 +158,7 @@ impl Launch {
             std::io::BufReader::new(output),
             deadline,
             channels,
+            |stream, line| stream.event(line),
             move |approval, reader, stopped| {
                 let mut line = Vec::new();
                 if reader.take(10).read_until(b'\n', &mut line).is_err()
@@ -260,6 +261,26 @@ impl Sent {
             output,
             deadline,
             (tx, cancel, None),
+            |stream, line| stream.event(line),
+            |_, _, _| Ok(()),
+        );
+        feed
+    }
+    #[cfg(test)]
+    pub(super) fn fixture(
+        approval: Approval,
+        child: Child,
+        output: impl BufRead + Send + 'static,
+        deadline: Instant,
+        event: fn(&mut super::results::Stream<'_>, &str),
+    ) -> Feed {
+        let (feed, tx, cancel) = Feed::channel(&approval);
+        Self(approval).supervise(
+            child,
+            output,
+            deadline,
+            (tx, cancel, None),
+            event,
             |_, _, _| Ok(()),
         );
         feed
@@ -270,6 +291,7 @@ impl Sent {
         mut output: R,
         deadline: std::time::Instant,
         (tx, cancelled, owner): Channels,
+        event: fn(&mut super::results::Stream<'_>, &str),
         start: impl FnOnce(&Approval, &mut R, &dyn Fn() -> bool) -> Result<(), &'static str>
         + Send
         + 'static,
@@ -331,7 +353,7 @@ impl Sent {
                     }
                 }
                 let before = stream.progress();
-                stream.event(&line);
+                event(&mut stream, &line);
                 if stream.progress() == before {
                     continue;
                 }

@@ -397,6 +397,8 @@ fn check_skill(c: &mut Controls, app: &mut App, root: &Path) {
     work.items[0].original.path = ".env".into();
     c.analyze_skills();
     assert!(draw(c, app).contains("Save a comment"));
+    c.skill_key(Char('r').into());
+    assert!(draw(c, app).contains("No other reviews"));
     c.skill_key(Esc.into());
     c.local.active.as_mut().unwrap().work = saved;
     let db = c.local.db.take();
@@ -405,22 +407,36 @@ fn check_skill(c: &mut Controls, app: &mut App, root: &Path) {
     assert!(c.skills.is_none());
     c.storage = None;
     c.local.db = db;
+    let owner = c.reviewer().unwrap();
+    let original = c.local.active.as_ref().unwrap();
+    let mut other = original.source.clone();
+    other.id += 10000;
+    let mut note = original.work.items[0].clone();
+    note.destination = rednib_core::annotation::Destination::Note;
+    note.text = "Check indexing on empty input".into();
+    let db = c.local.db.as_mut().unwrap();
+    let mut second = db.start(&owner, &other, &Default::default()).unwrap();
+    second.work.items.push(note.clone());
+    note.text = "Never include this note".into();
+    second.work.items.push(note);
+    db.save(&mut second).unwrap();
+    db.start("gitlab:999", &other, &Default::default()).unwrap();
     let _ = c.invoke(app, Command::AnalyzeSkills);
     assert!(draw(c, app).contains("0 selected"));
-    for key in [
-        Enter,
-        PageDown,
-        PageUp,
-        Down,
-        Up,
-        Down,
-        Char(' '),
-        Enter,
-        Enter,
-    ] {
+    for key in [Enter, PageDown, PageUp, Down, Up, Down, Char(' '), Enter] {
+        c.skill_key(key.into());
+    }
+    assert!(draw(c, app).contains("Questions alone"));
+    for key in [Char('r'), Char(' '), Char('r'), Char('w'), Enter, Enter] {
         c.skill_key(key.into());
     }
     let screen = draw(c, app);
+    assert!(
+        screen.contains("Workspace")
+            && screen.contains("Check indexing on empty input")
+            && !screen.contains("Never include this note"),
+        "{screen}"
+    );
     assert!(
         screen.contains("Check bounds") && screen.contains("Send to agent"),
         "{screen}"
@@ -447,10 +463,110 @@ fn check_skill(c: &mut Controls, app: &mut App, root: &Path) {
         "{screen}"
     );
     assert!(!c.poll_skill());
+    let (_, list) = c
+        .local
+        .db
+        .as_ref()
+        .unwrap()
+        .recommendations(&owner)
+        .unwrap();
+    assert_eq!(
+        list.items()[0].reviews,
+        [c.local.active.as_ref().unwrap().id, second.id]
+    );
+    assert!(list.items()[0].repository.is_none());
     c.skill_key(Esc.into());
     c.analyze_skills();
+    for key in [Down, Char(' '), Char('r'), Char(' '), Enter] {
+        c.skill_key(key.into());
+    }
+    c.skill_key(send);
+    let db = c.local.db.as_mut().unwrap();
+    second = db.claim(second.id, false).unwrap();
+    db.save(&mut second).unwrap();
+    db.claim(c.local.active.as_ref().unwrap().id, false)
+        .unwrap();
+    until(|| c.poll_skill());
+    assert!(draw(c, app).contains("Sources changed"));
+    c.skill_key(send);
+    assert!(draw(c, app).contains("reopen analysis"));
+    c.skill_key(Esc.into());
     c.skill_key(Esc.into());
     assert!(c.skills.is_none());
+    check_personal_guidance(c, app, root);
+}
+
+fn check_personal_guidance(c: &mut Controls, app: &mut App, root: &Path) {
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    let confirm = KeyEvent::new(Char('s'), KeyModifiers::CONTROL);
+    c.open_skills();
+    let press = |c: &mut Controls, k: KeyCode| c.skill_key(k.into());
+    press(c, Char('p'));
+    assert!(draw(c, app).contains("Approve the recommendation first"));
+    press(c, Char('a'));
+    assert!(draw(c, app).contains("Approved · not applied"));
+    let path = root.join(".config/opencode/skills/personal/SKILL.md");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "Keep existing guidance.").unwrap();
+    press(c, Char('l'));
+    press(c, Down);
+    c.skills.as_mut().unwrap().paste("../blocked");
+    press(c, Char('z'));
+    press(c, Enter);
+    assert!(draw(c, app).contains("instruction-only"));
+    press(c, Backspace);
+    c.skills.as_mut().unwrap().paste("personal");
+    assert!(draw(c, app).contains("personal"));
+    press(c, Enter);
+    assert!(draw(c, app).contains("file stays unchanged"));
+    c.skills.as_mut().unwrap().paste("ignored");
+    fs::write(&path, "Updated elsewhere.").unwrap();
+    c.skill_key(confirm);
+    assert!(draw(c, app).contains("Personal skill changed"));
+    press(c, Char('l'));
+    press(c, Esc);
+    press(c, Char('p'));
+    let preview = draw(c, app);
+    assert!(preview.contains("RedNib review skill") && !preview.contains("Bounds feedback."));
+    for key in [PageDown, PageUp, Enter, Esc, Char('p')] {
+        press(c, key);
+    }
+    c.skill_key(confirm);
+    press(c, Char('r'));
+    assert!(draw(c, app).contains("Applied"));
+    press(c, Esc);
+    c.prepare_agent(app);
+    assert!(draw(c, app).contains("Personal guidance: Check bounds before indexing."));
+    c.findings_key(app, Enter);
+    until(|| {
+        c.poll_findings(app);
+        !c.findings.running()
+    });
+    let requests = fs::read_to_string(root.join("requests")).unwrap();
+    let last = requests.lines().last().unwrap();
+    assert!(
+        last.contains("Check bounds before indexing.")
+            && !last.contains("Bounds feedback.")
+            && !last.contains("Check indexing on empty input"),
+        "{last}"
+    );
+    c.open_skills();
+    press(c, Char('x'));
+    c.skill_key(confirm);
+    assert!(draw(c, app).contains("Disabled"));
+    press(c, Char('u'));
+    assert!(draw(c, app).contains("Keep the recommendation"));
+    c.skill_key(confirm);
+    press(c, Char('u'));
+    assert!(draw(c, app).contains("No applied guidance"));
+    press(c, Esc);
+    assert!(
+        c.review_settings(&app.changes[0])
+            .unwrap()
+            .personal
+            .is_empty()
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), "Updated elsewhere.");
 }
 
 fn check_summary(c: &mut Controls, root: &Path) {
