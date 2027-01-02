@@ -21,6 +21,8 @@ Keep configuration available through files and share effective settings across t
 
 ## Searchable command palette
 
+With an empty search, Commands puts the next actions for the current pane first. Code starts with local annotations, a matching finding or unfinished text. Submission starts with the verdict and summary. Publication receipts prioritize verification. Typing a query searches all available categories. Tab cycles categories.
+
 Make every supported reviewer action discoverable by name from anywhere in the TUI. Show how to open the palette in help and expose a configurable shortcut in both keyboard presets. Show active bindings alongside results when assigned. Prioritize commands relevant to the current selection. Explain why an unavailable command cannot run.
 
 Opening, searching and highlighting commands have no side effects. Dismissing the palette restores the prior focus, selection and editor contents. Invoking a command follows the same permissions, confirmation and recovery rules as its direct action. For example, choosing **Submit review** opens the submission preview. It cannot publish immediately.

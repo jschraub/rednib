@@ -98,7 +98,7 @@ def session(command, home, width=120, mono=False, failure=False, port=None, cras
     before = termios.tcgetattr(slave)
     env = {"HOME": str(home), "TERM": "xterm-256color", "PATH": str(home)}
     if exit_test:
-        env["REDNIB_EXIT_TEST"] = "1"
+        env["REDNIB_EXIT_TEST"] = "welcome" if exit_test=="welcome" else "1"
         if "LLVM_PROFILE_FILE" in os.environ:
             env["LLVM_PROFILE_FILE"] = os.environ["LLVM_PROFILE_FILE"]
     if port:
@@ -150,19 +150,87 @@ def config(home, text):
     return file
 
 
+def first_use(binary, home, harness=False):
+    from publication import recording_host
+    home=Path(home)
+    args=[binary,"--exact","quit_with_active_review","--nocapture"] if harness else [binary]
+    mode="welcome" if harness else False
+    with session(args, home, 80, height=24,exit_test=mode) as (fd, _, start):
+        assert all(label in header(start,80,y) for y,label in [(9,"Connect GitHub"),(11,"Connect GitLab"),(13,"Explore demo")])
+        assert b"Preserve" not in start
+        step(fd,b"\r")
+        paste(fd,b"sam")
+        completed(fd,step(fd,b"\r"),lambda d:b"credential" in d)
+        step(fd,b"\x1b")
+        os.write(fd,b"\x1b[<0;18;13M")
+        receive(fd,b"Preserve")
+        os.write(fd,b"q")
+    gitlab_fixture(home)
+    config(home,"")
+    with session(args, home,exit_test=mode) as (fd, _, start):
+        headers[fd]=bytearray(start)
+        step(fd,DOWN)
+        step(fd,b"\r")
+        paste(fd,b"sam")
+        step(fd,b"\r")
+        paste(fd,b"studio/tools/editor")
+        step(fd,b"\r")
+        checked=completed(fd,headers[fd],lambda d: "Verified: GitLab @sam" in header(d,target=15))
+        del headers[fd]
+        assert b"!42" not in checked
+        os.write(fd,b"\r")
+        receive(fd,b"!42")
+        os.write(fd,b"q")
+    if harness:
+        config(home,"mouse=false\n")
+        with session(args,home,exit_test=mode) as (fd,p,_):
+            assert not select.select([fd],[],[],0.15)[0], "idle chooser repainted"
+            p.terminate()
+        config(home,"")
+        with session(args,home,exit_test=mode) as (fd,_,_):
+            os.write(fd,b"\x1b")
+        for response in ['{"errors":[{"message":"synthetic-private"}]}', 'invalid']:
+            (home/"page.json").write_text(response)
+            with session(args,home,exit_test=mode) as (fd,_,_):
+                step(fd,DOWN)
+                step(fd,b"\r")
+                paste(fd,b"sam")
+                step(fd,b"\r")
+                paste(fd,b"studio/tools/editor")
+                failed=completed(fd,step(fd,b"\r"),lambda d:b"Cannot" in d)
+                assert b"synthetic-private" not in failed
+                step(fd,b"\x1b")
+                os.write(fd,b"q")
+        with recording_host("success") as host, session(args,home,port=host.server_port,exit_test=mode) as (fd,_,start):
+            headers[fd]=bytearray(start)
+            step(fd,b"\r")
+            for ch in b"sam":
+                step(fd,bytes([ch]))
+            step(fd,b"\r")
+            checked=completed(fd,headers[fd],lambda d:"Verified: GitHub @sam" in header(d,target=15))
+            del headers[fd]
+            assert b"Repositories" not in checked and host.identities==1
+            os.write(fd,b"\r")
+            receive(fd,b"Repositories")
+            os.write(fd,b"q")
+            assert not host.writes
+
+
 def round_trip(binary, home, vim):
     if vim:
         original = 'mouse=false\n[keyboard]\npreset="vim"\n[keyboard.inbox]\nOpen=["o"]\n"Toggle preview"=[]\n'
         file = config(home, original)
-    with session([binary], home, 64 if vim else 120, vim) as (fd, process, start):
+    with session([binary,"--demo"], home, 64 if vim else 120, vim) as (fd, process, start):
         assert b"Preserve" in start and b"RedNib" in start
         step(fd, b"\x1b[200~q\x1b[201~")
         if vim:
             assert b"?1006h" not in start and b"38;5;" not in start
             for key in [CLICK, b"\r", b"p"]:
-                assert b"src/" not in step(fd, key)
+                frame=step(fd,key)
+                assert b"src/" not in frame
+                start+=frame
             file.write_text(original + 'Quit=["o"]\n')
-            assert b"Conflicting" in step(fd, b"\x1b[15~")
+            assert "Conflicting" in header(start+step(fd,b"\x1b[15~"),64,2)
             file.write_text(original)
             step(fd, b"\x1b[15~")
         assert b"#407" in step(fd, b"j" if vim else DOWN)
@@ -190,7 +258,7 @@ def round_trip(binary, home, vim):
 
 
 def mouse(binary, home):
-    with session([binary], home) as (fd, _, start):
+    with session([binary,"--demo"], home) as (fd, _, start):
         assert b"?1006h" in start
         assert b"#407" in step(fd, CLICK)
         assert b"sync.rs" in step(fd, CLICK)
@@ -207,7 +275,7 @@ def mouse(binary, home):
         step(fd, b"\r")
         palette_action(fd, b"hide diff signs")
         os.write(fd, b"q")
-    with session([binary], home) as (_, process, start):
+    with session([binary,"--demo"], home) as (_, process, start):
         assert b"Quit" not in start and b"48;2;66;66;66" in start
         assert "│".encode() in start
         state = (home / ".local/state/rednib/interface.toml").read_text()
@@ -218,7 +286,7 @@ def mouse(binary, home):
 
 def resize(binary, home):
     config(home, 'theme="ascii"\n')
-    with session([binary], home) as (fd, process, start):
+    with session([binary,"--demo"], home) as (fd, process, start):
         assert start.isascii()
         assert b"editor.rs" in step(fd, b"\x1b[<0;4;36M")
         step(fd, b"\x1b")
@@ -244,6 +312,8 @@ def cached_inbox(binary, home):
         if b"credentials" not in data:
             data += receive(fd, b"credentials")
         assert b"synthetic-private" not in data
+        assert "No proposed changes" not in header(data,target=3)
+        assert "Sign-in required" in header(data,target=3),header(data,target=3)
         os.write(fd, b"q")
     db = home / ".local/state/rednib/default/inbox.sqlite"
     rows = [dict(id=i, number=i, repo="org/ui", repo_id=1, title=f"Fix{i}", author="ren",
@@ -286,14 +356,17 @@ def cached_inbox(binary, home):
         assert "Filter inbox" in field and ":filter" not in field, field
         for ch in b"missing":
             step(fd, bytes([ch]))
-        assert b"No proposed" in step(fd, b"\r")
+        step(fd,b"\r")
+        assert "No changes match" in header(headers[fd],target=3)
         step(fd, b"\x1b")
         step(fd, DOWN)
         step(fd, DOWN)
         for command in [b":history\r", b":mine\r", b":hidden\r", b":filter missing\r"]:
             for ch in command[:-1]:
                 step(fd, bytes([ch]))
-            assert b"No proposed" in step(fd, b"\r")
+            step(fd,b"\r")
+            expected = "No changes match" if command.startswith(b":filter") else "Sign-in required"
+            assert expected in header(headers[fd],target=3),header(headers[fd],target=3)
             assert b"Fix2" in step(fd, b"\x1b")
             opened = completed(fd, step(fd, b"\r"), lambda frame: b"Fix3" in frame and b"Diff" in frame)
             assert b"Fix3" in opened and b"Diff" in opened, opened[:350]
@@ -331,15 +404,11 @@ def cached_inbox(binary, home):
     with session(args,home) as (fd,_,data):
         assert b"Fix2" in data
         os.write(fd,b"q")
-    with session([binary], home) as (fd, _, data):
-        assert b"connect" in data
+    with session(args[:3], home) as (fd, _, data):
+        assert b"Fix2" in data
         headers[fd] = bytearray(data)
-        for ch in b":connect sam":
-            step(fd, bytes([ch]))
-        os.write(fd, b"\r")
-        receive(fd, b"Fix2")
         os.write(fd, b"\x1b")
-        while "Choose repository" not in header(headers[fd]):
+        while "Repositories" not in header(headers[fd]):
             receive(fd, FRAME)
         os.write(fd, b"P")
         receive(fd, b"Pinned")
@@ -348,7 +417,7 @@ def cached_inbox(binary, home):
         row = header(headers[fd], target=4)
         assert 0 < row.find("Fix2") < row.find("📌"), row
         os.write(fd, b"\x1b")
-        while "Choose repository" not in header(headers[fd]):
+        while "Repositories" not in header(headers[fd]):
             receive(fd, FRAME)
         del headers[fd]
         os.write(fd, b"q")
@@ -472,16 +541,21 @@ def gitlab_inbox(binary, home):
     with session([binary], home) as (fd, _, data):
         data = completed(fd, data, lambda d: "MR" in header(d, target=3))
         assert "!42" in header(data, target=4)
+        assert "Mentioned" in header(data,target=3),header(data,target=3)
+        assert "Approve:" not in data.decode(errors="replace")
+        data += step(fd,b"i")
+        assert "Approve: yes" in "\n".join(header(data,target=n) for n in range(1,37))
+        data += step(fd,b"\x1b")
         data += step(fd, DOWN)
-        assert "editor  !41" in header(data, target=3)
+        assert "Retry interrupted downloads" in header(data, target=4)
         data += step(fd, b"\r")
-        assert "editor  !41" in header(data, target=3)
+        assert "Retry interrupted downloads" in header(data, target=4)
         os.write(fd, b"q")
     link = "https://gitlab.com/studio/tools/editor/-/merge_requests/41"
     with session([binary, "open", link], home) as (fd, _, data):
-        data = completed(fd, data, lambda d: "merged" in header(d, target=5))
+        data = completed(fd, data, lambda d: "merged" in header(d, target=3))
         assert "Linked merge request" in header(data)
-        assert "editor  !41" in header(data, target=3)
+        assert "Retry interrupted downloads" in header(data, target=4)
         assert "!42" not in header(data, target=4)
         data += step(fd, b"\x1b")
         data = completed(fd, data, lambda d: "!42" in header(d, target=4))
@@ -490,7 +564,7 @@ def gitlab_inbox(binary, home):
     (home / "page.json").unlink()
     with session([binary, "--gitlab", "sam", "studio/tools/editor"], home) as (fd, _, data):
         data = completed(fd, data, lambda d: "Stale" in header(d, target=2))
-        assert "!42" in header(data, target=3)
+        assert "!42" in header(data, target=4)
         data += step(fd, b"\r")
         data = completed(fd, data, lambda d: b"jump(line)" in d)
         assert "!42" in header(data)
@@ -697,7 +771,7 @@ def remember_split(binary, home):
     other = [binary, "resume", "2"]
     with session(other, home) as (fd, _, data):
         headers[fd]=bytearray(data)
-        assert "[<] Local 2* / #407 [>]" in header(data),header(data)
+        assert "[<] Local 2 / Unpublished / #407 [>]" in header(data),header(data)
         def rows():
             return [header(headers[fd], target=y) for y in range(1,37)]
         palette_action(fd,b"list review tabs")
@@ -782,6 +856,23 @@ def paste(fd, text):
     return step(fd, b"\x1b[200~" + text + b"\x1b[201~")
 
 
+def narrow_review(binary, home):
+    for width in (64,79,80,95,96,120):
+        with session([binary,"--demo"],home,width=width,height=24,mono=True) as (fd,_,data):
+            headers[fd]=bytearray(data)
+            step(fd,b"\r")
+            def screen():
+                return "\n".join(header(headers[fd],width,y) for y in range(1,25))
+            assert ("CHANGELOG.md" in screen())==(width>=96),screen()
+            step(fd,b"e")
+            assert "CHANGELOG.md" in screen(),screen()
+            step(fd,b"\r")
+            step(fd,b"D")
+            assert ("Before" in screen() and "After" in screen())==(width>=80),screen()
+            step(fd,b"D")
+            del headers[fd]
+            os.write(fd,b"q")
+
 def range_note(binary, home):
     with session([binary, "--demo"], home, 140) as (fd, _, data):
         headers[fd] = bytearray(data)
@@ -834,6 +925,8 @@ def editor_navigation(binary, home):
         step(fd, b"c")
         assert "saved.get" in header(headers[fd], 40, 6)
         assert "Review draft" in header(headers[fd], 40, 8)
+        assert "Question" in header(headers[fd], 40, 12),header(headers[fd],40,12)
+        assert "Save draft" in header(headers[fd], 40, 13)
         paste(fd, b"content")
         assert b"Commands" in step(fd, b"\x10")
         step(fd, b"\x1b")
@@ -843,6 +936,12 @@ def editor_navigation(binary, home):
             line = header(headers[fd], 40, row)
             assert label in line, line
             step(fd, f"\x1b[<0;{line.index(label)+1};{row}M".encode())
+        click(12,"Question")
+        assert "Save for later" in header(headers[fd],40,13)
+        click(12,"Private note")
+        assert "Save private note" in header(headers[fd],40,13)
+        click(12,"Draft")
+        assert "content" in header(headers[fd],40,9)
         click(14, "Preview")
         click(13, "Return")
         click(13, "Save")
@@ -1089,14 +1188,29 @@ def shared_review(binary, home):
         step(a,b"\x13")
         step(b,b"\x13")
         assert "Conflict" in header(headers[b], target=2), header(headers[b],target=2)
+        assert "Compare edits" in header(headers[b],target=2)
+        palette_action(b,b"compare edits")
+        conflict="\n".join(header(headers[b],target=y) for y in range(1,37))
+        assert "first revision" in conflict and "parallel revision" in conflict,conflict
+        step(b,b"\x1b")
         with sqlite3.connect(next(home.rglob("reviews.sqlite"))) as db:
             work=json.loads(db.execute("select work from reviews").fetchone()[0])
             assert work["items"][0]["text"]=="first revision"
             assert work["unfinished"][0][1]["text"]=="parallel revision"
+            assert work["unfinished"][0][1]["original"] == work["items"][0]["original"]
         del headers[a]
         del headers[b]
         os.write(b, b"q")
         os.write(a, b"q")
+    with session([binary,"resume","1"],home) as (fd,_,data):
+        assert "Conflict / Compare edits" in header(data),header(data)
+        command(fd,b"draft 1")
+        step(fd,b"\x13")
+        command(fd,b"complete --confirm")
+        os.write(fd,b"q")
+    with session([binary,"resume","1"],home) as (fd,_,data):
+        assert "Read-only 1 / Completed" in header(data),header(data)
+        os.write(fd,b"q")
 
 
 def failed_autosave(binary, home):
@@ -1204,6 +1318,11 @@ def paused_agent_review(binary, home):
 def exit_test_process(binary, home):
     args = [binary, "--exact", "quit_with_active_review", "--nocapture"]
     with session(args, home, exit_test=True) as (fd, _, _):
+        step(fd,b"\x10")
+        step(fd,DOWN)
+        result=paste(fd,b"start agent review")
+        assert b"Search" in result
+        step(fd,b"\x1b")
         palette_action(fd,b"review skill recommendations")
         paste(fd,b"ignored")
         step(fd,b"/")
@@ -1882,7 +2001,7 @@ def annotations(binary, home):
 
 
 def measure(binary, home):
-    with session([binary], home) as (fd, _, _):
+    with session([binary,"--demo"], home) as (fd, _, _):
         for label in ("preview", "stationary"):
             samples = []
             for key in [DOWN, UP] * 50:
@@ -1908,12 +2027,16 @@ if __name__ == "__main__":
     for test_case in [annotation_hints, paused_agent_review, batch_agent_review, inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
+    with tempfile.TemporaryDirectory() as home:
+        first_use(binary,Path(home))
     for vim in [False, True]:
         for theme in ("ascii", "mono"):
             with tempfile.TemporaryDirectory() as home:
                 low_color_editor(binary, Path(home), "vim" if vim else "standard", theme)
         with tempfile.TemporaryDirectory() as home:
             round_trip(binary, Path(home), vim)
+    with tempfile.TemporaryDirectory() as home:
+        narrow_review(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:
         ask_saved_question(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:

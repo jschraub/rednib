@@ -450,10 +450,14 @@ fn repository_list(
     }
     if app.changes.is_empty() {
         frame.render_widget(
-            if c.picker.query.is_empty() {
-                "  No repositories"
-            } else {
+            if !c.picker.query.is_empty() {
                 "  No matching repositories"
+            } else if c.refresh_status.is_some() {
+                "  Reading repository list…"
+            } else if let Some(Err(_)) = c.inbox_read {
+                "  Repository list unavailable"
+            } else {
+                "  No repositories"
             },
             list,
         );
@@ -583,7 +587,7 @@ fn repository_list(
                 hits.add(area, Target::List(None, i));
             }
             Row::Heading(label, count, i) => {
-                let mut title = Line::from(format!("  {}", safe(label))).bold().dim();
+                let mut title = Line::from(format!("  {}", safe(label))).dim();
                 if c.picker.section(&app.changes[i]).is_none() {
                     title.push_span(format!("  ({count})").not_bold());
                 }
@@ -593,6 +597,32 @@ fn repository_list(
                 clipped(frame, area, title, ascii);
             }
         }
+    }
+}
+
+fn empty_inbox(c: &Controls) -> &'static str {
+    use rednib_infra::github::Failure::*;
+    if c.inbox_back == Some("filter") {
+        return "No changes match this filter";
+    }
+    if c.refresh_status.is_some() {
+        return "Loading proposed changes…";
+    }
+    match c.inbox_read {
+        Some(Err(Credentials | Rejected | MissingTool)) => {
+            "Sign-in required\nCheck your configured credentials and retry."
+        }
+        Some(Err(Denied | Mismatch)) => {
+            "Access unavailable\nCheck the connected account and repository permissions."
+        }
+        Some(Err(Offline)) => "Offline\nCheck connectivity and retry.",
+        Some(Err(Limited)) => "Rate limit reached\nRetry when the host allows more requests.",
+        Some(Err(Invalid)) => {
+            "Inbox unavailable\nThe latest read was incomplete. Retry to refresh."
+        }
+        None if c.connected_inbox => "Waiting for inbox data",
+        None => "Choose Connect GitHub account in Commands or open a local review.",
+        Some(Ok(())) => "No proposed changes",
     }
 }
 
@@ -619,7 +649,10 @@ fn inbox(
         controls.preview_offset = 0;
     }
     let Some(index) = app.state.index(&app.changes) else {
-        frame.render_widget("No proposed changes", area);
+        frame.render_widget(
+            Paragraph::new(empty_inbox(controls)).wrap(Wrap { trim: false }),
+            area,
+        );
         return area;
     };
     let list = if app.state.preview_hidden || controls.zoom || area.height < 5 {
@@ -654,31 +687,43 @@ fn inbox(
         let inner = block.inner(preview);
         hits.add(inner, Target::Preview);
         let c = &app.changes[index];
-        let mut lines = vec![
-            Line::from(if c.number.is_none() {
-                safe(&c.project)
-            } else {
-                format!(
-                    "{}  {}{}",
-                    safe(&c.project),
-                    if controls.gitlab { '!' } else { '#' },
-                    c.number.unwrap_or_default()
-                )
-            })
-            .bold(),
-        ];
-        if c.inbox_row.is_some() {
-            lines.push(Line::from(safe(&c.title)).bold());
+        let mut lines = if let Some(meta) = &c.inbox_row {
+            vec![
+                Line::from(safe(&meta.reason)).italic(),
+                Line::from(safe(&c.title)).bold(),
+            ]
+        } else {
+            vec![
+                Line::from(c.number.map_or_else(
+                    || safe(&c.project),
+                    |n| format!("{}  #{n}", safe(&c.project)),
+                ))
+                .bold(),
+                Line::from(safe(&c.status)).italic(),
+            ]
+        };
+        if !c.description.trim().is_empty() {
+            lines.push(Line::default());
+            lines.extend(description_lines(&c.description));
         }
-        lines.push(Line::from(safe(&c.status)).italic());
+        if let Some(meta) = &c.inbox_row {
+            if !meta.activity.is_empty() || !meta.branches.is_empty() {
+                lines.push(Line::default());
+            }
+            for text in [&meta.activity, &meta.branches]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+            {
+                lines.push(Line::from(safe(text)));
+            }
+        } else {
+            lines.push(Line::default());
+            lines.push(Line::from(format!("+ {}", safe(&c.excerpt))));
+        }
         if let Some(summary) = &controls.stack_preview {
             lines.push(Line::default());
             lines.extend(summary.lines().map(|line| Line::from(safe(line))));
         }
-        lines.push(Line::default());
-        lines.extend(description_lines(&c.description));
-        lines.push(Line::default());
-        lines.push(Line::from(format!("+ {}", safe(&c.excerpt))));
         let text = Paragraph::new(lines).wrap(Wrap { trim: false });
         if controls.preview_offset > 0 {
             let last = text
@@ -1052,13 +1097,18 @@ fn review(
         }
         return area;
     };
-    let minimum = if view.split { 80 } else { 32 };
+    let minimum = if view.split { 76 } else { 32 };
     let report = c
         .findings
         .visible(c.storage.as_deref().unwrap_or("default"), change)
         .filter(|_| c.explorer.preview.is_none());
-    let (tree, code) = if area.width >= minimum + 24 && !c.zoom && !c.prefs.collapsed {
-        let compact = c.prefs.files.clamp(14, area.width - minimum);
+    let (tree, code) = if area.width >= 96 && !c.zoom && !c.prefs.collapsed {
+        let limit = if area.width < 120 {
+            18
+        } else {
+            area.width - minimum
+        };
+        let compact = c.prefs.files.clamp(14, limit);
         let width = if view.focus == Pane::Files {
             let expanded = (area.width.saturating_mul(45) / 100)
                 .clamp(36, 72)
@@ -1257,6 +1307,26 @@ fn review(
         && !file.lines.is_empty()
         && c.explorer.preview.is_none()
     {
+        if !view.options.wrap
+            && file.lines.get(view.line).is_some_and(|line| {
+                view.horizontal > 0
+                    || Span::raw(source_text(&line.text)).width()
+                        > usize::from(end.saturating_sub(title_start).saturating_sub(12))
+            })
+        {
+            let hint = if view.horizontal > 0 {
+                " < Wrap "
+            } else {
+                " Wrap > "
+            };
+            let width = hint.len() as u16;
+            if end.saturating_sub(title_start) >= width + 8 {
+                end -= width;
+                let rect = Rect::new(end, name.y, width, name.height);
+                frame.render_widget(hint.fg(ACCENT), rect);
+                hits.add(rect, Target::Shortcut(Command::Explore("wrap")));
+            }
+        }
         for (action, label) in [
             ("instruction", "Ask AI"),
             ("note", "Note"),
@@ -1713,7 +1783,8 @@ fn palette_area(screen: Rect) -> Rect {
     )
 }
 
-fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
+fn palette(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits) {
+    controls.sync_palette(app);
     let Some(dialog) = &controls.dialog else {
         return;
     };
@@ -1929,6 +2000,47 @@ fn modal_hints(
         shown += 1;
     }
 }
+fn destinations(
+    frame: &mut Frame,
+    inner: &mut Rect,
+    hits: &mut Hits,
+    current: rednib_core::annotation::Destination,
+) {
+    use crossterm::event::{KeyCode, KeyEvent};
+    use rednib_core::annotation::Destination::*;
+    inner.height -= 1;
+    let mut x = inner.x;
+    let y = inner.bottom();
+    let compact = inner.width < 37;
+    let tab = Rect::new(x, y, inner.width.min(6), 1);
+    frame.render_widget(hotkeys("[Tab] "), tab);
+    hits.add(tab, Target::Shortcut(Command::Modal(KeyCode::Tab.into())));
+    x += tab.width;
+    for (dest, label) in [
+        (Comment, "Draft"),
+        (Note, if compact { "Note" } else { "Private note" }),
+        (Instruction, if compact { "Ask" } else { "Question" }),
+    ] {
+        let active = dest == current;
+        let text = if active {
+            format!("[{label}]")
+        } else {
+            format!(" {label} ")
+        };
+        let width = (text.len() as u16).min(inner.right().saturating_sub(x));
+        let area = Rect::new(x, y, width, 1);
+        frame.render_widget(text.fg(annotations::destination_ink(dest)), area);
+        if !active {
+            let key = if current.next() == dest {
+                KeyCode::Tab
+            } else {
+                KeyCode::BackTab
+            };
+            hits.add(area, Target::Shortcut(Command::Modal(KeyEvent::from(key))));
+        }
+        x += width;
+    }
+}
 fn bottom(area: Rect) -> Rect {
     Rect::new(
         area.x.saturating_add(1),
@@ -1971,7 +2083,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         .as_ref()
         .and_then(|_| app.state.index(&app.changes))
         .map(|i| &app.changes[i]);
-    let identity = current.map_or_else(
+    let mut identity = current.map_or_else(
         || controls.inbox_label.to_owned(),
         |row| {
             row.number.map_or_else(
@@ -1992,6 +2104,9 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             )
         },
     );
+    if controls.demo {
+        identity = format!("Demo {identity}");
+    }
     let session = controls
         .local
         .active
@@ -2008,12 +2123,12 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             } else {
                 "Read-only"
             };
-            let dirty = if s.work.items.is_empty() && s.work.unfinished.is_empty() {
-                ""
-            } else {
-                "*"
-            };
-            format!("{access} {}{dirty}", s.id)
+            let mut label = format!("{access} {}", s.id);
+            let status = controls.local.status(s);
+            if !status.is_empty() {
+                label += &format!(" / {status}");
+            }
+            label
         });
     let progress = app
         .state
@@ -2057,16 +2172,27 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     };
     let prev = shortcut("tab previous");
     let next = shortcut("tab next");
-    let identity = if let Some(label) = &session
-        && label.len() + identity.len() + 5 <= usize::from(left)
-    {
-        format!("{label} / {identity}")
+    let nav_width =
+        prev.len() + next.len() + usize::from(!prev.is_empty()) + usize::from(!next.is_empty());
+    let identity = if let Some(label) = &session {
+        let space = usize::from(left).saturating_sub(nav_width + 5 + Span::raw(&identity).width());
+        let mut label = label.as_str();
+        while Span::raw(label).width() > space {
+            label = label.rsplit_once(" / ").map_or("", |(prefix, _)| prefix);
+        }
+        if label.is_empty() {
+            identity
+        } else {
+            format!("{label} / {identity}")
+        }
     } else {
         identity
     };
-    let nav_width =
-        prev.len() + next.len() + usize::from(!prev.is_empty()) + usize::from(!next.is_empty());
-    let logo = if left >= 47 || (current.is_none() && left >= 29) {
+    let logo = if (left >= 47 || (current.is_none() && left >= 29))
+        && (session.is_none()
+            || Span::raw(logo).width() + Span::raw(&identity).width() + nav_width + 2
+                <= usize::from(left))
+    {
         logo
     } else {
         ""
@@ -2075,7 +2201,15 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     let room = left
         .saturating_sub(logo_width)
         .saturating_sub((Span::raw(&identity).width() + nav_width + 2) as u16);
-    let workspace = format!("{}  /  ", safe(&controls.workspace));
+    let workspace = format!(
+        "{}  /  ",
+        safe(
+            controls
+                .workspace
+                .strip_suffix(" / Choose repository")
+                .unwrap_or(&controls.workspace)
+        )
+    );
     let fits = Span::raw(&workspace).width() <= usize::from(room);
     let mut heading =
         Line::from(
@@ -2166,13 +2300,22 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                     {
                         [
                             if show_agent { agent_hint } else { Review(Left) },
-                            Command::Split,
+                            if body.width < 96 && show_agent {
+                                Review(Left)
+                            } else {
+                                Command::Split
+                            },
                             Review(Back),
                         ]
                     }
                     Pane::Code => [Review(Left), Review(Back), Help],
                 }
             },
+        )
+    } else if app.changes.is_empty() && controls.inbox_label != "Repositories" {
+        (
+            inbox(frame, app, body, hits, controls),
+            [Review(Back), Command::Refresh, Review(Quit)],
         )
     } else if controls.inbox_label == "Repositories" {
         (
@@ -2228,6 +2371,12 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             }
             if let Some(key) = b.keys.first() {
                 let label = match (command, controls.selected_pin) {
+                    (Review(Back), _)
+                        if app.changes.is_empty() && controls.inbox_back == Some("filter") =>
+                    {
+                        "Clear filter"
+                    }
+                    (Command::Refresh, _) if matches!(controls.inbox_read, Some(Err(_))) => "Retry",
                     (Review(Open), _)
                         if app.state.review.is_none()
                             && app.state.index(&app.changes).is_some_and(|i| {
@@ -2345,14 +2494,22 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             label,
             Span::raw(location).fg(Color::Reset),
         ]));
-        let inner = block.inner(area);
+        let mut inner = block.inner(area);
         frame.render_widget(block, area);
-        let actions = controls.modal_actions();
-        let count = if e.preview || e.normal || e.item.replacement.is_some() || e.item.stack_note()
+        let mut actions = controls.modal_actions();
+        if e.selectable() && inner.height >= 2 {
+            destinations(frame, &mut inner, hits, e.item.destination);
+            actions.retain(|a| a.label != "Destination");
+        }
+        if inner.width < 50
+            && let Some(keep) = actions.iter_mut().find(|a| a.label == "Keep unfinished")
         {
-            2
-        } else {
+            keep.label = "Keep";
+        }
+        let count = if actions.get(2).is_some_and(|a| a.keys[0] == "F4") {
             3
+        } else {
+            2
         };
         let (primary, extra) = actions.split_at(count.min(actions.len()));
         modal_hints(frame, bottom(area), hits, primary);
@@ -2586,7 +2743,10 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             .as_ref()
             .map_or("Configuration unavailable", |s| &s.explanation)
             .to_string();
-        let title = if let Some(panel) = &controls.integration {
+        let title = if controls.local.comparing {
+            text = controls.local.comparison();
+            " Compare edits [Esc] Back [Up/Down] Scroll "
+        } else if let Some(panel) = &controls.integration {
             text = panel.text();
             " Stack integration [Esc] Back [Up/Down] Scroll "
         } else if let Some(stack) = &controls.stack_info {
@@ -2603,6 +2763,10 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                 "{}\n{}\n{}\n\n{}\n",
                 row.title, row.status, row.excerpt, controls.notice
             );
+            if let Some(meta) = &row.inbox_row {
+                text.push_str(meta.details.trim());
+                text.push('\n');
+            }
             if let Some(diff) = &row.comparison {
                 text.push_str(&format!(
                     "{}\nBase   {}\nTarget {}\nHead   {}\n",
@@ -2676,7 +2840,12 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
         let s = c.local.active.as_ref().unwrap();
         lines.extend(description_lines(&p.wording.content(s)));
         if p.wording.editing {
-            "[Enter] Finish editing  [Backspace] Delete"
+            "[Enter] Finish editing  [Backspace] Delete  [Esc] Back"
+        } else if hints.width < 79 {
+            if p.wording.more {
+                lines.insert(0, hotkeys("[t] Style  [r] Rewrite  [x] Reject"));
+            }
+            "[Enter] Add to review  [e] Edit  [m] More  [Esc] Back"
         } else {
             "[Enter] Add to review  [e] Edit  [t] Style  [r] Rewrite  [x] Reject  [Esc] Back"
         }
@@ -2685,6 +2854,13 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
         if p.batch {
             if p.eligible() == 0 {
                 "[Esc] Back"
+            } else if hints.width < 72 {
+                lines.push(hotkeys(if p.installed {
+                    "[p] Pause on start  [PgDn] Context"
+                } else {
+                    "[d] Depth  [p] Pause on start"
+                }));
+                "[Enter] Start reviews  [Esc] Cancel"
             } else if p.installed {
                 "[Enter] Start reviews  [p] Pause on start  [PgDn] Context  [Esc] Cancel"
             } else {
@@ -2741,7 +2917,7 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
             }
             hits.add(
                 Rect {
-                    width: hints.width.min(16),
+                    width: if hints.width >= 16 { 16 } else { 0 },
                     ..hints
                 },
                 Target::Shortcut(Command::Findings),
@@ -2842,6 +3018,7 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                             ));
                         }
                         lines.push(hotkeys("[Space] Select for a bulk decision"));
+                        lines.push(hotkeys("[i] Investigate  [Up/Down] Skip"));
                         for action in [
                             "[s] Accept without requesting wording",
                             "[b] Toggle blocking",
@@ -2889,7 +3066,13 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                 && p.visible(workspace, change)
                     .is_some_and(|r| !r.findings.is_empty())
             {
-                "[a] Accept  [d] Dismiss  [i] Investigate  [m] More  [Up/Down] Skip  [Esc] Back"
+                if hints.width < 64 {
+                    "[a] Accept  [d] Dismiss  [m] More  [Esc] Back"
+                } else if hints.width < 79 {
+                    "[a] Accept  [d] Dismiss  [i] Investigate  [m] More  [Esc] Back"
+                } else {
+                    "[a] Accept  [d] Dismiss  [i] Investigate  [m] More  [Up/Down] Skip  [Esc] Back"
+                }
             } else {
                 "[Up/Down] Finding  [Tab] Coverage  [F3] Size  [Esc] Back"
             }
@@ -2902,7 +3085,11 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
         .min(u16::MAX as usize) as u16;
     p.scroll.row = p.scroll.row.min(p.scroll.last);
     frame.render_widget(content.scroll((p.scroll.row, 0)), body);
-    frame.render_widget(hotkeys(keys), hints);
+    let mut actions = keys.split("  ").collect::<Vec<_>>();
+    while actions.len() > 2 && actions.join("  ").len() > usize::from(hints.width) {
+        actions.remove(actions.len() - 2);
+    }
+    frame.render_widget(hotkeys(&actions.join("  ")), hints);
 }
 
 fn context_panel(frame: &mut Frame, c: &mut Controls, hits: &mut Hits) {
@@ -3929,6 +4116,85 @@ mod tests {
     }
 
     #[test]
+    fn resize_preserves_split_preferences_and_selection() {
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let mut c = Controls::default();
+        c.prefs.theme = Theme::Mono;
+        app.changes[0].files[0].lines[1].text = "long line ".repeat(64);
+        let view = app.state.review.as_mut().unwrap();
+        view.split = true;
+        view.origin = Some(0);
+        view.line = 1;
+        view.options.wrap = false;
+        view.horizontal = 8;
+        let initial = app.state.clone();
+        for width in [120, 96, 95, 80, 79, 64, 120] {
+            app.state.review.as_mut().unwrap().split = width >= 80;
+            let before = app.state.clone();
+            let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let text: String = term
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert_eq!(
+                text.contains("CHANGELOG.md"),
+                width >= 96,
+                "{width}: {text}"
+            );
+            assert_eq!(
+                text.contains("Before") && text.contains("After"),
+                width >= 80,
+                "{width}: {text}"
+            );
+            assert!(text.contains("Wrap"), "{text}");
+            assert_eq!(app.state, before);
+            app.state.review.as_mut().unwrap().focus = Pane::Files;
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let files: String = term
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(files.contains("CHANGELOG.md"));
+            app.state.review.as_mut().unwrap().focus = Pane::Code;
+        }
+        assert_eq!(initial, app.state);
+        let view = app.state.review.as_mut().unwrap();
+        view.horizontal = 0;
+        view.split = false;
+        let mut term = Terminal::new(TestBackend::new(64, 24)).unwrap();
+        let mut hits = Hits::default();
+        let mut tiny = Terminal::new(TestBackend::new(15, 12)).unwrap();
+        tiny.draw(|f| draw(f, &app, &mut c, &mut hits)).unwrap();
+        term.draw(|f| draw(f, &app, &mut c, &mut hits)).unwrap();
+        let cells = &term.backend().buffer().content;
+        let text: String = cells.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("Wrap >"));
+        let index = text.chars().take_while(|ch| *ch != 'W').count();
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let _ = crate::mouse::Pointer::default().handle(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: (index % 64) as u16,
+                row: (index / 64) as u16,
+                modifiers: KeyModifiers::NONE,
+            },
+            &hits,
+            &mut c,
+            &mut app,
+        );
+        assert_eq!(c.submitted.as_deref(), Some("wrap"));
+    }
+    #[test]
     fn brackets_follow_focus_and_respect_hidden_previews() {
         use crossterm::event::KeyCode::Char;
         let mut app = App::load(&Demo);
@@ -4067,6 +4333,63 @@ mod tests {
         }
     }
 
+    #[test]
+    fn compact_preview_keeps_revisions_in_details() {
+        let mut app = App::load(&Demo);
+        let hash = "a".repeat(40);
+        let row = rednib_core::inbox::Pull {
+            id: 1,
+            number: 9,
+            title: "A change with a long title ".repeat(3),
+            repo: "org/ui".into(),
+            body: "Preserve the cursor".into(),
+            source: "topic".into(),
+            fork: Some("ren/ui".into()),
+            target: "main".into(),
+            revision: hash.clone(),
+            author: "ren".into(),
+            ci: Some("passed".into()),
+            ..Default::default()
+        }
+        .row(0);
+        app.changes = vec![row];
+        app.state.selected = Some(1);
+        let mut c = Controls::default();
+        c.connected_inbox = true;
+        for width in [80, 120] {
+            let mut t = Terminal::new(TestBackend::new(width, 36)).unwrap();
+            let mut render = |c: &mut Controls| {
+                t.draw(|f| draw(f, &app, c, &mut Hits::default())).unwrap();
+                t.backend()
+                    .buffer()
+                    .content
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>()
+            };
+            let text = render(&mut c);
+            assert!(
+                text.contains("Preserve the cursor")
+                    && text.contains("ren/ui:topic -> main")
+                    && text.contains("CI passed")
+            );
+            assert!(!text.contains(&hash) && !text.contains("review unknown"));
+            c.inspect = true;
+            c.review_info = true;
+            assert!(render(&mut c).contains(&hash));
+            c.inspect = false;
+        }
+        assert!(app.state.review.is_none() && c.local.active.is_none());
+        app.changes[0].number = None;
+        app.changes[0].inbox_row = None;
+        assert!(!screen(&app, 120, 36).contains("#0"));
+        app.changes.clear();
+        assert!(
+            c.binding(&app, Command::Details)
+                .disabled(&app, &c)
+                .is_some()
+        );
+    }
     #[test]
     fn boundary_clearance() {
         let mut app = App::load(&Demo);
@@ -4307,6 +4630,9 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(text.contains("1N 2C 1A"), "{text}");
+        c.dialog = Some(Default::default());
+        assert_eq!(c.results(&app)[0].label, "Resume unfinished text");
+        c.dialog = None;
         c.findings.demo = true;
         c.local.editor = Some(crate::editor::Editor::new(item(Instruction), None));
         term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
@@ -4368,7 +4694,7 @@ mod tests {
             let x = column("Shortcut");
             assert_eq!(column("[Ctrl+F]"), x);
             assert_eq!(column("[Ctrl+Alt+F]"), x);
-            assert!(line("Description").contains("Search"));
+            assert!(line("Description").contains("Draft public"));
         }
     }
     #[test]
@@ -4398,6 +4724,61 @@ mod tests {
     }
 
     #[test]
+    fn empty_inbox_requires_a_successful_read() {
+        use rednib_infra::github::Failure::*;
+        let mut app = App::load(&Demo);
+        app.changes.clear();
+        app.state = Default::default();
+        let mut c = Controls::default();
+        c.connected_inbox = true;
+        assert!(
+            c.binding(&app, Command::Review(Action::TogglePreview))
+                .disabled(&app, &c)
+                .is_some()
+        );
+        assert!(empty_inbox(&c).contains("Waiting"));
+        let render = |c: &mut Controls| {
+            let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            term.draw(|f| draw(f, &app, c, &mut Hits::default()))
+                .unwrap();
+            term.backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        c.refresh_status = Some("Loading pull requests".into());
+        assert!(render(&mut c).contains("Loading proposed"));
+        for (result, message) in [
+            (Err(Credentials), "Sign-in required"),
+            (Err(Offline), "Offline"),
+            (Err(Denied), "Access unavailable"),
+            (Err(Limited), "Rate limit reached"),
+            (Err(Invalid), "Inbox unavailable"),
+            (Ok(()), "No proposed changes"),
+        ] {
+            c.refresh_status = None;
+            c.inbox_read = Some(result);
+            let screen = render(&mut c);
+            assert!(
+                screen.contains(message) && !screen.contains("Toggle preview"),
+                "{screen}"
+            );
+            assert_eq!(screen.contains("No proposed changes"), result.is_ok());
+            assert_eq!(screen.contains("[r] Retry"), result.is_err());
+        }
+        c.inbox_back = Some("filter");
+        let screen = render(&mut c);
+        assert!(screen.contains("Clear filter") && screen.contains("No changes match"));
+        c.inbox_label = "Repositories";
+        assert!(render(&mut c).contains("No repositories"));
+        c.inbox_read = Some(Err(Denied));
+        assert!(render(&mut c).contains("Repository list unavailable"));
+        c.refresh_status = Some("Loading repositories".into());
+        assert!(render(&mut c).contains("Reading repository list"));
+    }
+    #[test]
     fn preview_follows_selection_and_can_be_hidden() {
         let mut app = App::load(&Demo);
         assert!(screen(&app, 120, 36).contains("Review requested"));
@@ -4407,7 +4788,7 @@ mod tests {
         let _ = app.dispatch(Action::TogglePreview);
         assert!(!screen(&app, 70, 30).contains("verified_bytes"));
         app.changes.clear();
-        assert!(screen(&app, 70, 30).contains("No proposed changes"));
+        assert!(screen(&app, 70, 30).contains("Connect GitHub"));
     }
     #[test]
     fn inline_hint_italicizes_only_the_single_item_preview() {

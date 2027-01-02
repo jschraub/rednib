@@ -253,6 +253,22 @@ fn authenticated(mut cli: Command, token_env: Option<&str>) -> Result<Command, F
     Ok(cli)
 }
 
+pub fn check_login(login: &str) -> Result<(), Failure> {
+    let response: Response = graphql(
+        authenticated(Command::new("glab"), None)?,
+        serde_json::json!({"query":"query RedNibAccount { currentUser { id username } }"}),
+    )?;
+    if !response.errors.is_empty() {
+        return Err(Failure::Invalid);
+    }
+    verified(
+        response.data.and_then(|data| data.current_user),
+        login,
+        &mut None,
+    )
+    .map(|_| ())
+}
+
 fn verified(viewer: Option<Viewer>, login: &str, uid: &mut Option<u64>) -> Result<u64, Failure> {
     let viewer = viewer.ok_or(Failure::Rejected)?;
     let user = id(&viewer.id, "User")?;

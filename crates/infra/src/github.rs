@@ -779,6 +779,11 @@ impl Remote {
             created: self.created_at,
             updated: self.updated_at,
             revision: self.head.sha,
+            fork: self
+                .head
+                .repo
+                .filter(|r| r.id != repo.id)
+                .map(|r| r.full_name),
             target_revision: self.base.sha,
             source: self.head.branch,
             target: self.base.branch,
@@ -999,7 +1004,7 @@ mod tests {
     fn native_membership_survives_cache_and_partial_visibility() {
         let mut row = serde_json::json!({
             "id":91,"number":9,"state":"open","user":{"login":"ren"},"title":"Keep focus",
-            "draft":false,"created_at":"","updated_at":"","head":{"sha":"a".repeat(40),"ref":"topic"},
+            "draft":false,"created_at":"","updated_at":"","head":{"sha":"a".repeat(40),"ref":"topic","repo":{"id":2,"full_name":"ren/ui"}},
             "base":{"sha":"b".repeat(40),"ref":"parent","repo":{"id":1,"full_name":"org/ui"}},
             "assignees":[],"labels":[],"requested_reviewers":[],
             "stack":{"id":313,"number":42,"position":2,"size":3,"base":{"ref":"main","sha":"c".repeat(40)}}
@@ -1015,6 +1020,10 @@ mod tests {
         cache.commit(7, "org/ui", &pulls, 1).unwrap();
         let cached = cache.load("org/ui").unwrap().unwrap();
         let pull = &cached.pulls[0];
+        assert_eq!(
+            pull.row(1).inbox_row.unwrap().branches,
+            "ren/ui:topic -> parent"
+        );
         let member = pull.row(1).inbox_row.unwrap().stack.unwrap();
         assert_eq!(
             (member.id, member.number, member.position, member.size),

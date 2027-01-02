@@ -79,6 +79,10 @@ On persistence failure, retain unsaved edits in memory, warn persistently, block
 
 Two terminals connected to the same local review can edit it together. Saved annotations and progress appear while browsing, without moving either cursor. Editors and submission previews keep their original snapshot until the action finishes. If two terminals change the same comment, keep the first save and retain the other version as unfinished text. Use **Resume unfinished text** to inspect it. Unfinished text stays out of submission.
 
+**Unsaved** means the latest edit is still in memory. **Unfinished** means RedNib saved it locally for later. **Unpublished** marks saved local feedback. On **Save failed**, Ctrl+S retries and Ctrl+X rescues the text to a private file. **Read-only** means this terminal cannot edit the review.
+
+For competing edits to a saved annotation, open **Compare edits** in Commands. It shows both versions and their anchors. Press Esc, choose **Resume unfinished text** and enter the draft number. Ctrl+S saves it separately. Ctrl+D discards only the unfinished version. Conflict links are recorded for new conflicts. Older detached drafts remain available through **Resume unfinished text**.
+
 Use **Take over local review** for exclusive editing. Other terminals keep their views and can take ownership back. A live submission blocks takeover.
 
 On exit with active runs, offer to wait, cancel and exit, or return. Persist queued work and interrupted runs. Label partial results incomplete and retain findings, conversation, reviewer questions, revision and the minimum state needed for recovery. Offer inspection, supported resume, restart as a new run or discard. Confirm before restarting interrupted work.

@@ -49,6 +49,8 @@ Expand context by lines, enclosing function or full file. Merge overlapping cont
 
 Use conspicuous, clickable horizontal fold dividers with the hidden range and line count. Keep wrapped continuations, folds and inline details aligned across both revisions. When space runs short, move Files to a separate picker first, then temporarily use unified view. Restore the preferred layout when space returns.
 
+At 96–119 columns Files uses a compact tree. Below 96, press `e` to open Files and Enter to return to code. Below 80 the diff temporarily uses unified view. Resizing leaves the saved split preference and pane widths intact. With wrapping off, click **Wrap** in the code header or choose **Toggle wrap** in Commands. In compact findings and wording dialogs, `m` shows more actions.
+
 Show compact summaries beneath the last line of each anchor. Group by location and type. Indicate the full range on focus. Collapse resolved threads and keep outdated discussions accessible at their original revision. Reading mode temporarily hides annotations and secondary controls without losing work.
 
 Support line, range, hunk and recognized function selection, plus independent investigation references. Keep selected code visible during inline composition. Allow expanding the editor below or to full screen. Start replacements from selected source, preview a miniature diff and require separate inclusion. Offer **Mark reviewed** and **Mark reviewed and advance**. Keep reviewed sections visible by default.
@@ -82,7 +84,8 @@ Enter on any line in an anchor opens the attached item inline. Clicking a summar
 - Left/Right switches types. Rotate the summary list by whole groups. Show the expanded item first, the remaining items of its type below it, then other groups in tab order.
 - Up/Down switches items within the current type on this line. Both axes wrap. Remember the current item per type until Escape returns to the original selection and restores pane navigation. PgUp/PgDn scroll long content.
 - Keep author and reviewer responses together in their discussion thread. Navigate threads as items. Retain participant names, roles, publication and resolution status. Keep unpublished replies distinct.
-- `e` resumes unfinished text or edits a saved draft, note or unsent question in place. Keep its destination fixed. Escape cancels edits to saved text. Ctrl+S saves locally.
+- `e` resumes unfinished text or edits a saved draft, note or unsent question in place. Its saved destination stays fixed. Escape keeps unfinished edits. Ctrl+S saves locally.
+- In a new annotation, press Tab or Shift+Tab or click Draft, Private note or Question. Brackets mark the current destination. **Save for later** keeps a question local. To change a saved item, choose **Convert annotation** or **Copy annotation** in Commands. When moving private text into a review draft, Ctrl+S opens a preview. Esc returns to editing. Press Ctrl+S in the preview to save locally. Publication still requires a separate submission.
 
 ### Assisted review alongside code
 

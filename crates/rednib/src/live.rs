@@ -127,8 +127,8 @@ impl Source {
                         Some(false) => "no",
                         None => "unknown",
                     };
-                    row.description = format!(
-                        "Comment: {} / Approve: {}\nConflicts: {} / Discussions: {}{}\n{}",
+                    row.inbox_row.as_mut()?.details = format!(
+                        "Comment: {} / Approve: {}\nConflicts: {} / Discussions: {}{}",
                         label(access.create_note),
                         label(access.can_approve),
                         label(p.conflicts),
@@ -138,10 +138,12 @@ impl Source {
                         } else {
                             ""
                         },
-                        row.description
                     );
                 }
                 let meta = row.inbox_row.as_mut()?;
+                if p.outcome.is_none() && p.attention.as_deref() == Some("mention") {
+                    meta.reason = "Mentioned".into();
+                }
                 meta.compact = view.compact;
                 meta.show_repo = self.repo.as_deref() == Some("monitored");
                 if self.section != Section::Inbox || self.target.is_some() {
@@ -155,7 +157,9 @@ impl Source {
                     return None;
                 }
                 if let Some(trigger) = &local.hidden {
-                    row.description = format!("Hidden until {trigger:?} / {}", row.description);
+                    meta.reason = "Hidden".into();
+                    meta.details
+                        .push_str(&format!("\nHidden until {trigger:?}"));
                 }
                 if let Some(label) = &local.reviewed {
                     let state = if local.seen.as_ref() != Some(&p.revision) {
@@ -179,7 +183,9 @@ impl Source {
                     if reasons.is_empty() && !local.followed {
                         return None;
                     }
-                    row.description = format!("{} / {}", reasons.join(", "), row.description);
+                    if !reasons.is_empty() {
+                        meta.details.push_str(&format!("\n{}", reasons.join(", ")));
+                    }
                 }
                 let (rank, reason) = local.priority(p, &self.config.priority)?;
                 let seen = if local.seen.as_ref() == Some(&p.revision) && local.updated == p.updated
@@ -188,11 +194,17 @@ impl Source {
                 } else {
                     "New"
                 };
-                row.description = format!(
-                    "{seen} / {reason} / {} / {}",
-                    self.config.priority.size(p),
-                    row.description
-                );
+                if local.hidden.is_none() && p.attention.as_deref() != Some("mention") {
+                    meta.reason = match reason {
+                        "Direct" => "Review requested",
+                        "Team" => "Team review requested",
+                        "Monitored" if local.followed => "Following",
+                        _ => reason,
+                    }
+                    .into();
+                }
+                meta.details
+                    .push_str(&format!("\n{seen} / {}", self.config.priority.size(p)));
                 Some((
                     (rank, p.requested_at.as_ref().unwrap_or(&p.created), p.id),
                     row,
@@ -769,6 +781,7 @@ impl Live {
         fold_stacks(&mut app.changes, &cache, &source, None);
         app.state = State::initial(&app.changes);
         c.picker = Default::default();
+        c.inbox_read = None;
         source.navigation(c);
         let mut live = Self {
             previewed: None,
@@ -846,14 +859,17 @@ impl Live {
             }
             return Some("Loading pull requests...".into());
         };
-        let age = now().saturating_sub(updated).max(0);
-        let elapsed = match age {
-            0..60 => format!("{age}s"),
-            _ => rednib_core::inbox::compact_age(age),
-        };
+        let elapsed = Self::cache_age(updated);
         Some(format!(
             "Refreshing...  Showing cached results ({elapsed} old)"
         ))
+    }
+    fn cache_age(updated: i64) -> String {
+        let age = now().saturating_sub(updated).max(0);
+        match age {
+            0..60 => format!("{age}s"),
+            _ => rednib_core::inbox::compact_age(age),
+        }
     }
     fn refresh(&mut self, c: &mut Controls) {
         if self.source.target.is_none()
@@ -969,6 +985,7 @@ impl Live {
                 {
                     self.source.uid = Some(uid);
                     self.updated = Some(s.updated);
+                    c.inbox_read = Some(Ok(()));
                     c.workspace = format!(
                         "{} / @{} / {scope} / shared",
                         self.source.workspace, self.source.login
@@ -1113,6 +1130,7 @@ impl Live {
         let repo_id = self.pulls.first().map_or(0, |p| p.repo_id);
         self.pulls.clear();
         self.updated = None;
+        c.inbox_read = None;
         self.source.navigation(c);
         c.repository = None;
         // A restored inbox can be opened before the first repository listing.
@@ -1573,10 +1591,10 @@ impl Live {
         let Some(session) = &c.local.active else {
             return;
         };
-        let mut note = format!(
-            "Published {} / {count} items / review {}",
-            verdict.event(),
-            session.id
+        let mut note = crate::board::completion(
+            &verdict,
+            count,
+            !session.work.selection.summary.trim().is_empty(),
         );
         let mut next = self.decisions.clone();
         if let Some(p) = self.pulls.iter().find(|p| p.id == session.source.id) {
@@ -1857,6 +1875,7 @@ impl Live {
         c.picker.searching = false;
         c.picker.query.clear();
         self.updated = snapshot.as_ref().map(|s| s.updated);
+        c.inbox_read = None;
         self.pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
         self.source.target = None;
         self.follow_on_open = false;
@@ -2115,6 +2134,7 @@ impl Live {
         };
         self.pending = None;
         let label = self.source.repo.as_deref().unwrap_or("Choose repository");
+        c.inbox_read = Some(Err(Failure::Invalid));
         c.workspace = format!(
             "{} / @{} / {label}",
             self.source.workspace, self.source.login
@@ -2123,6 +2143,7 @@ impl Live {
             match self.cache.bind_identity(*uid) {
                 Ok(true) => (),
                 Ok(false) => {
+                    c.inbox_read = Some(Err(Failure::Mismatch));
                     c.notice = self.source.advice(Failure::Mismatch).into();
                     return true;
                 }
@@ -2134,6 +2155,7 @@ impl Live {
         }
         match result {
             Ok(Page::Repositories(uid, repos)) => {
+                c.inbox_read = Some(Ok(()));
                 self.source.uid = Some(uid);
                 let selected = app
                     .state
@@ -2156,6 +2178,7 @@ impl Live {
             )) => {
                 let t = now();
                 if self.source.target.is_some() {
+                    c.inbox_read = Some(Ok(()));
                     self.source.uid = Some(uid);
                     if app.state.review.is_some() {
                         self.accept_metadata(pulls, app, c);
@@ -2176,6 +2199,7 @@ impl Live {
                     return true;
                 }
                 if let Some((scope, error)) = failures.first() {
+                    c.inbox_read = Some(Err(*error));
                     self.retry = t + 60;
                     if failures.iter().any(|(_, e)| *e == Failure::Limited) {
                         self.limited_until = t + 3600;
@@ -2193,6 +2217,7 @@ impl Live {
                     return true;
                 }
                 if failures.is_empty() {
+                    c.inbox_read = Some(Ok(()));
                     let previous: std::collections::HashMap<_, _> =
                         self.pulls.iter().map(|p| (p.id, p)).collect();
                     for p in &pulls {
@@ -2210,6 +2235,7 @@ impl Live {
                 self.render(app);
             }
             Err(e) => {
+                c.inbox_read = Some(Err(e));
                 if e == Failure::Limited {
                     self.limited_until = now() + 3600;
                 }
@@ -2221,11 +2247,11 @@ impl Live {
                     self.retry = now() + 60;
                 }
                 c.workspace = format!(
-                    "{} / {label}: {} [r] Retry",
-                    if self.updated.is_some() {
-                        "Stale"
+                    "{}: {}",
+                    if let Some(t) = self.updated {
+                        format!("Stale / {label} · cached {} old", Self::cache_age(t))
                     } else {
-                        "No cache"
+                        format!("No cache / {label}")
                     },
                     self.source.advice(e)
                 );
@@ -2360,12 +2386,18 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
     mentioned.conflicts = Some(false);
     assert!(
         live.source.rows(&[mentioned], &live.decisions)[0]
-            .description
+            .inbox_row
+            .as_ref()
+            .unwrap()
+            .details
             .contains("Conflicts: no / Discussions: 0 / Mentioned")
     );
     assert!(
         live.source.rows(&[missing], &live.decisions)[0]
-            .description
+            .inbox_row
+            .as_ref()
+            .unwrap()
+            .details
             .contains("Approve: unknown\nConflicts: unknown / Discussions: unknown")
     );
     for (uid, expected) in [
@@ -2381,7 +2413,10 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
     }
     assert!(
         app.changes[0]
-            .description
+            .inbox_row
+            .as_ref()
+            .unwrap()
+            .details
             .contains("Comment: yes / Approve: no")
     );
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
@@ -2599,6 +2634,32 @@ esac"#);
     assert_eq!(queries.lines().count(), 2);
     assert!(queries.contains("includeSubgroups: true") && !queries.contains("team/skip"));
     let mut source = monitor.source.clone();
+    {
+        use rednib_core::{
+            inbox::{Mode, Stage},
+            queue::Until,
+        };
+        let mut monitored = source.clone();
+        monitored
+            .config
+            .discovery
+            .modes
+            .insert(Mode::Team, Stage::Both);
+        let mut p = monitor.pulls[0].clone();
+        p.team = true;
+        p.direct = false;
+        p.active = false;
+        p.attention = None;
+        let mut decisions = Decisions::new();
+        let rows = monitored.rows(std::slice::from_ref(&p), &decisions);
+        let meta = rows[0].inbox_row.as_ref().unwrap();
+        assert!(meta.show_repo && meta.details.contains("Team request"));
+        assert_eq!(meta.reason, "Team review requested");
+        monitored.hidden = true;
+        decisions.entry(p.id).or_default().hidden = Some(Until::Commit("b".repeat(40)));
+        let rows = monitored.rows(&[p], &decisions);
+        assert_eq!(rows[0].inbox_row.as_ref().unwrap().reason, "Hidden");
+    }
     source.config.gitlab_dependencies = true;
     assert!(source.read(vec![]).is_ok());
     let mut two = vec![monitor.pulls[0].clone(); 2];
@@ -2646,6 +2707,8 @@ esac"#);
     assert!(cached.refresh_status().unwrap().contains("cached"));
     wait(&mut cached, &mut app, &mut c);
     assert!(c.workspace.contains("Stale / team/api") && !c.workspace.contains("private"));
+    assert_eq!(c.inbox_read, Some(Err(Failure::Limited)));
+    assert!(Live::cache_age(now() - 7200).ends_with('h'));
     assert_eq!(app.changes[0].id, 31);
     assert!(cached.limited_until > now());
     let mut linked = cached.source.clone();
@@ -2666,6 +2729,7 @@ esac"#);
     cached.retry(&mut c);
     wait(&mut cached, &mut app, &mut c);
     assert!(app.changes.is_empty());
+    assert_eq!(c.inbox_read, Some(Ok(())));
     cached.source.section = Section::History;
     cached.render(&mut app);
     assert_eq!(app.changes[0].number, Some(12));
@@ -3420,6 +3484,45 @@ fn refresh_during_composition_keeps_the_pinned_view() {
     assert!(live.schedule(&mut app, &mut c));
     assert_eq!(live.source.uid, Some(7));
     check_stack_navigation(&mut live);
+    app.state.review = None;
+    live.updated = None;
+    live.source.repo = Some("org/ui".into());
+    live.source.target = None;
+    let deliver = |live: &mut Live, app: &mut App, c: &mut Controls, result| {
+        let (tx, rx) = mpsc::channel();
+        live.pending = Some(rx);
+        tx.send(result).unwrap();
+        assert!(live.consume_refresh(app, c));
+    };
+    deliver(&mut live, &mut app, &mut c, Err(Failure::Credentials));
+    assert!(c.workspace.contains("No cache") && c.inbox_read == Some(Err(Failure::Credentials)));
+    deliver(
+        &mut live,
+        &mut app,
+        &mut c,
+        Ok(Page::Pulls(
+            7,
+            Discovery {
+                failures: vec![("org/ui".into(), Failure::Denied)],
+                ..Default::default()
+            },
+        )),
+    );
+    assert_eq!(c.inbox_read, Some(Err(Failure::Denied)));
+    live.repositories = vec![Repo {
+        id: 1,
+        full_name: "org/ui".into(),
+        pushed_at: None,
+    }];
+    live.show_repositories(&mut app, &mut c);
+    assert!(c.inbox_read.is_none());
+    deliver(
+        &mut live,
+        &mut app,
+        &mut c,
+        Ok(Page::Repositories(7, vec![])),
+    );
+    assert_eq!(c.inbox_read, Some(Ok(())));
 }
 
 #[cfg(test)]

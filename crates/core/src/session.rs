@@ -20,6 +20,9 @@ pub struct Work {
     pub unfinished: Vec<(Option<usize>, crate::annotation::Item)>,
     // Creation versions survive removal of earlier drafts. Legacy slots use negative IDs.
     pub draft_ids: Vec<i64>,
+    /// Detached draft ID → saved item index. Neither side is copied into metadata.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub conflicts: BTreeMap<i64, usize>,
     pub answers: Vec<Answer>,
     /// Journal version and the exact outstanding request. A restarted
     /// request gets a fresh version even when its wording is unchanged.
@@ -101,17 +104,20 @@ impl Work {
             version
         };
         if matches!(action, Edit::Cancel) {
+            self.conflicts.remove(&draft_id);
             return Ok(Edited::Cancelled);
         }
         if let Edit::Save(item) = action
             && !conflict
         {
+            self.conflicts.remove(&draft_id);
             self.selection.acknowledged = false;
             if let Some(i) = index {
                 self.selection.fallback.remove(&(i + 1));
-                for (id, _) in &mut self.unfinished {
+                for (slot, (id, _)) in self.unfinished.iter_mut().enumerate() {
                     if *id == Some(i) {
-                        *id = None
+                        self.conflicts.insert(self.draft_ids[slot], i);
+                        *id = None;
                     }
                 }
                 *self.items.get_mut(i).ok_or("Missing review item")? = item.clone();
@@ -128,6 +134,9 @@ impl Work {
         self.unfinished
             .insert(i, (if conflict { None } else { index }, item.clone()));
         Ok(if conflict {
+            if let Some(original) = index {
+                self.conflicts.insert(draft_id, original);
+            }
             Edited::Conflict(i)
         } else {
             Edited::Kept(i)
@@ -190,8 +199,19 @@ fn concurrent_legacy_drafts_survive_slot_shifts_and_conflicts() {
         latest.apply_edit(&editing, Some(0), Some(0), Edit::Save(&item), 6),
         Ok(Edited::Conflict(0))
     );
-    assert_eq!(latest.unfinished, vec![(None, item)]);
-    assert_eq!(latest.items, vec![changed]);
+    assert_eq!(latest.conflicts.get(&latest.draft_id(0)), Some(&0));
+    assert_eq!(latest.unfinished, vec![(None, item.clone())]);
+    assert_eq!(latest.items, vec![changed.clone()]);
+    let snapshot = latest.clone();
+    latest
+        .apply_edit(&snapshot, None, Some(0), Edit::Cancel, 7)
+        .unwrap();
+    assert!(latest.conflicts.is_empty() && latest.items == [changed]);
+    latest = snapshot.clone();
+    latest
+        .apply_edit(&snapshot, None, Some(0), Edit::Save(&item), 7)
+        .unwrap();
+    assert!(latest.conflicts.is_empty() && latest.items.len() == 2);
 }
 use std::collections::{BTreeMap, BTreeSet};
 type Marks = BTreeMap<String, BTreeSet<usize>>;

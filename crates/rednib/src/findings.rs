@@ -1688,6 +1688,20 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
     controls.findings.toggle(second);
     controls.prepare_agent(&app);
     assert_eq!(controls.findings.eligible(), 2);
+    for installed in [true, false] {
+        controls.findings.installed = installed;
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(64, 24)).unwrap();
+        t.draw(|f| crate::ui::draw(f, &app, &mut controls, &mut crate::mouse::Hits::default()))
+            .unwrap();
+        let text = t
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(text.contains("[Enter] Start reviews") && text.contains("[Esc] Cancel"));
+    }
     controls.findings_key(&app, KeyCode::Enter);
     assert_eq!(controls.findings.runs.len(), 2);
     assert_eq!(controls.findings.active_count(), 2);
@@ -1714,6 +1728,20 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
     check_decisions(&mut controls, &app);
     let mut open = App::load(&Demo);
     let _ = open.dispatch(rednib_core::Action::Open);
+    let mut attached = App::load(&Demo);
+    let finding = &controls
+        .findings
+        .visible("default", first)
+        .unwrap()
+        .findings[0];
+    attached.state.review = Some(
+        finding
+            .view(first, open.state.review.as_ref().unwrap())
+            .unwrap(),
+    );
+    let _ = controls.invoke(&mut attached, crate::controls::Command::Palette);
+    assert_eq!(controls.results(&attached)[0].label, "Review findings");
+    controls.dialog = None;
     controls.findings.details = false;
     controls.findings.selected = 0;
     controls.storage = Some("default".into());
@@ -1731,6 +1759,24 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
     controls.show_findings(&open);
     controls.findings.selected = 0;
     controls.findings_key(&open, KeyCode::Char('m'));
+    let compact = |c: &mut Controls, width| {
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+        t.draw(|f| crate::ui::draw(f, &open, c, &mut crate::mouse::Hits::default()))
+            .unwrap();
+        t.backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    for width in [48, 64, 79, 80, 95, 96, 120] {
+        let text = compact(&mut controls, width);
+        assert!(
+            text.contains("[a] Accept") && text.contains("[Esc] Back"),
+            "{text}"
+        );
+    }
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
     let mut draw = |c: &mut Controls| {
         terminal
@@ -1916,6 +1962,15 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
     assert!(draw(&mut controls).contains("Review wording"));
     press(&mut controls, 'w');
     assert!(draw(&mut controls).contains("Writing…"));
+    assert!(compact(&mut controls, 80).contains("[m] More"));
+    controls.findings_key(&open, KeyCode::Char('m'));
+    for width in [64, 79, 80] {
+        let text = compact(&mut controls, width);
+        for label in ["[Enter] Add to review", "[Esc] Back", "[r] Rewrite"] {
+            assert!(text.contains(label), "{text}");
+        }
+    }
+    controls.findings_key(&open, KeyCode::Char('m'));
     for key in ['t', 'r', 'e', '!', 'λ'] {
         press(&mut controls, key);
     }
