@@ -50,6 +50,8 @@ Choose **Combined stack diff** inside a member to inspect the changes from the s
 
 In the combined diff, choose **Identify stack origin** to compare the open file against each pinned member. RedNib identifies a PR only when its patch matches exactly and no other member touched either filename. Otherwise, choose the member and line yourself. Esc cancels the lookup.
 
+For a complete native GitHub stack, choose **Agent review with stack context** from the inbox. Inspect every revision and patch list before pressing Enter. Each OpenCode review receives the other members’ listed patches as background. Only the primary PR supplies its title, description and findings locations. RedNib checks stack membership again before each request. The limit is 16 members and 512 KiB of patch text and paths in total. Use `A` for independent reviews.
+
 Press **Ctrl+P** or click **Commands** at the top right, beside the agent status. Narrow screens show just the clickable shortcut. Type words in any order to search names, descriptions, categories and shortcuts. Use **Tab** and **Shift+Tab** to cycle through matching categories, or click the category beside the search field. **Ctrl+U** clears the search. **Esc** cancels.
 
 Choose **Filter inbox** and enter the search text, or choose **Snooze** and enter the number of minutes. The palette also works inside GitHub discussions and the submission preview. The `:` forms below remain available as shortcuts.

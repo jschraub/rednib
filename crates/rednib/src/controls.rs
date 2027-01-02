@@ -19,6 +19,7 @@ pub enum Command {
     Summary,
     Readiness,
     StartAgent,
+    StackAgent,
     AgentQueue(QueueAction),
     Findings,
     Overview,
@@ -130,8 +131,8 @@ impl Binding {
                 "context" | "function" | "expand all" | "reveal all" | "wrap" | "inspect" | "link"
                 | "reading" | "full before" | "full after",
             ) => "Diff",
-            Explore(_) | Details | Setup | Context | Readiness | StartAgent | Findings
-            | Overview | AgentQueue(_) => "Review",
+            Explore(_) | Details | Setup | Context | Readiness | StartAgent | StackAgent
+            | Findings | Overview | AgentQueue(_) => "Review",
             Startup | Review(Action::Quit) | Palette | Help | Reload | Inspect | Queue | Mouse => {
                 "General"
             }
@@ -180,6 +181,7 @@ impl Binding {
             }
             Readiness => "Check the selected agent without sending code.",
             StartAgent => "Inspect the selected context before starting a review.",
+            StackAgent => "Review each member with the other members’ eligible patches as context.",
             Findings => "Inspect findings as they arrive, including evidence and coverage.",
             AgentQueue(action) => match action {
                 QueueAction::Discard => "Remove interrupted results without restarting inference.",
@@ -406,13 +408,23 @@ impl Binding {
             {
                 Some("Select a change first")
             }
+            Command::StackAgent
+                if pane.is_some()
+                    || controls.gitlab
+                    || !controls.findings.installed
+                    || !controls.connected_inbox
+                    || membership(app)
+                        .is_none_or(|m| m.origin != rednib_core::inbox::StackOrigin::Native) =>
+            {
+                Some("Select a native GitHub stack with OpenCode enabled")
+            }
             Command::StartAgent if controls.gitlab && pane.is_none() => {
                 Some("Open a GitLab diff first")
             }
             Command::StartAgent if !controls.findings.enabled() => {
                 Some("Managed assistance disabled / Check agent readiness")
             }
-            Command::StartAgent if controls.findings.running() => {
+            Command::StartAgent | Command::StackAgent if controls.findings.running() => {
                 Some("An agent review is running")
             }
             Command::Setup
@@ -516,6 +528,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         (StackOverview,"Stack overview","dependencies progress discussions findings",""),
         (StackDiff,"Combined stack diff","base tip comparison read only",""),
         (StackOrigin,"Identify stack origin","combined file attribution member",""),
+        (StackAgent,"Agent review with stack context","per member GitHub OpenCode",""),
         (ContinueStack,"Continue stack review","next unfinished resume",""),
         (PinStack,"Pin or unpin stack","group favorite priority",""),
         (StackStep(false),"Previous stack member","parent pull request","{"),
@@ -1522,6 +1535,7 @@ impl Controls {
             Command::Explore(action) => self.submitted = Some(action.into()),
             Command::Setup => self.open_setup(app),
             Command::StartAgent => self.prepare_agent(app),
+            Command::StackAgent => self.submitted = Some("prepare stack agent".into()),
             Command::AgentQueue(action) => self.queue_action(app, action),
             Command::Findings => self.show_findings(app),
             Command::Summary => self.open_summary(),

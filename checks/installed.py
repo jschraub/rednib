@@ -73,9 +73,10 @@ def crash(test,home,host):
     print("Process killed during inference; recovered incomplete review without replay")
 
 
-def batch(test, live=False):
+def batch(test, live=False, stack=False, capture=False):
     args = [test, "--ignored", "--exact", "manual_review", "--nocapture"]
-    with tempfile.TemporaryDirectory() as directory, recording_host("agent-batch") as host, service(Path(directory),live):
+    assert not (live and stack)
+    with tempfile.TemporaryDirectory() as directory, recording_host("agent-stack" if stack or capture else "agent-batch") as host, service(Path(directory),live):
         home = Path(directory)
         model = "gpt-6.3-astra" if live else "fixture"
         config(home, f'[review]\nmodel="openai/{model}"\n')
@@ -98,13 +99,31 @@ def batch(test, live=False):
             step(fd,DOWN)
             step(fd,b" ")
             wait("[x]",2)
-            step(fd,b"A")
-            wait("2 eligible")
+            def prepare():
+                if stack:
+                    palette_action(fd,b"agent review with stack context")
+                    wait("Stack context:")
+                else:
+                    step(fd,b"A")
+                wait("2 eligible")
+            prepare()
+            if capture:
+                from terminal import FRAME
+                while b"2 eligible" not in headers[fd].rsplit(FRAME,1)[0] or not headers[fd].endswith(FRAME):
+                    if not select.select([fd],[],[],3)[0]:
+                        raise AssertionError("Incomplete confirmation frame")
+                    headers[fd].extend(os.read(fd,65536))
+                frame=bytes(headers[fd]).split(b"\x1b[?1049h",1)[1]
+                step(fd,b"\x1b")
+                wait("[x]",2,absent="2 eligible")
+                del headers[fd]
+                os.write(fd,b"q")
+                assert not host.writes and not (home/"requests").exists()
+                return frame
             step(fd,b"\x1b")
             wait("[x]",2,absent="2 eligible")
             assert not (home/"requests").exists()
-            step(fd,b"A")
-            wait("2 eligible")
+            prepare()
             step(fd,b"\r")
             wait("1 finding",2)
             step(fd,b"\r")
@@ -122,6 +141,7 @@ def batch(test, live=False):
         if not live:
             prompts=(home/"requests").read_text().splitlines()
             assert len(prompts)==2 and all(("TestReview" in p)!=("SecondReview" in p) for p in prompts)
+            assert all(("Stack context only / #" in p)==stack for p in prompts)
             assert (home/"renewal").exists()
         assert not host.writes
         with sqlite3.connect(next(home.rglob("reviews.sqlite"))) as db:
@@ -191,6 +211,7 @@ def verify(live):
     if not live:
         skill_flow(test)
         batch(test)
+        batch(test,stack=True)
     with tempfile.TemporaryDirectory() as directory, recording_host("agent") as host, service(Path(directory),live):
         home = Path(directory)
         model = "gpt-6.3-astra" if live else "fixture"

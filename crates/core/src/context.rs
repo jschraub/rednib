@@ -154,6 +154,13 @@ fn recording_runtime_receives_only_approved_material_on_the_original_pins() {
         Ok(())
     };
     let approved = preview.approve().unwrap();
+    assert!(
+        preview
+            .approve()
+            .unwrap()
+            .include_peer(1, &approved)
+            .is_err()
+    );
     assert!(send(&approved, "two", &c).is_err());
     send(&approved, "one", &c).unwrap();
     c.comparison.as_mut().unwrap().pins.head = pins.target.clone();
@@ -183,6 +190,24 @@ pub struct Approval {
     material: Vec<Material>,
 }
 impl Approval {
+    /// Peer patches are untrusted context, never additional evidence paths,
+    /// repository permissions, private annotations or reviewer instructions.
+    pub fn include_peer(&mut self, number: u64, peer: &Approval) -> Result<(), &'static str> {
+        if self.workspace != peer.workspace || self.project != peer.project || self.id == peer.id {
+            return Err("Choose distinct members of the same project");
+        }
+        for (path, patch) in &peer.patches {
+            self.material.push(Material {
+                kind: Kind::Contributor,
+                label: format!(
+                    "Stack context only / #{number} @ {} / {path}",
+                    peer.pins.head.id()
+                ),
+                text: patch.clone(),
+            });
+        }
+        Ok(())
+    }
     pub fn target(&self) -> (&str, &str, u64) {
         (&self.workspace, &self.project, self.id)
     }
