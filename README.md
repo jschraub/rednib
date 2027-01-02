@@ -1,14 +1,32 @@
 # RedNib
 
-RedNib is a Rust terminal application for reviewing proposed changes on Linux and macOS. It supports a GitHub.com inbox, pinned comparisons, repository exploration and local review sessions. GitHub publication is experimental. The automated tests use a simulated host. Live publication remains unverified.
+Review GitHub.com pull requests and GitLab.com merge requests from a Linux or macOS terminal. RedNib pins the comparison while you read, keeps drafts and notes on your machine, and shows the outgoing review before you send it. You can review without an agent or a checkout of the repository under review.
 
-Start with a queue of review requests, read the diff, and submit feedback from the terminal. Reviewers can ask an agent to check a change against their usual criteria and instructions specific to that review. The reviewer controls what gets published. Manual review works independently of agent setup.
+**[Walk through a first review](docs/first-review.md)** with a synthetic change or a real PR or MR. The walkthrough ends with your work saved locally.
 
-The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next comes GitLab with Claude Code on macOS. Standalone Codex support follows.
+From the RedNib source directory with stable Rust and Cargo:
+
+```sh
+cargo build --locked
+./target/debug/rednib --demo
+```
+
+Press Enter to open the highlighted change. Use Ctrl+P to search **Commands**, Esc to go back and `q` to quit. The examples below use `rednib` for the executable you built.
 
 ## Project status
 
-Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` to return from pull request details to the inbox, then again to choose another repository. The Vim preset also accepts `b` for Back. On an unconfigured launch, open **Commands** with Ctrl+P and choose **Connect GitHub account**. No Git checkout of the reviewed repository is needed.
+RedNib is in development. [V1 progress](https://github.com/jschraub/rednib/issues/24) tracks the remaining installation and live verification work.
+
+| Workflow | Available today |
+| --- | --- |
+| Manual review | Browse with an existing `gh` or `glab` sign-in. [Read a comparison](#read-a-comparison), [write feedback](#write-a-local-review) and [resume or export locally](#recover-and-export-offline). |
+| Publication | Experimental on both hosts. Automated tests use simulated endpoints. **F8 in a connected confirmation preview can publish real feedback.** |
+| Agent review | [Try simulated findings](#try-simulated-findings) in the demo. Live OpenCode requires the [Linux preview build and explicit setup](docs/agents.md#opencode-launch-decision). Claude Code integration has simulated coverage only. |
+| Stacks | [Navigate related changes](#review-a-stack) individually. Combined diffs and stack-aware agent reviews require a complete native GitHub stack. |
+
+### Choose a repository
+
+Run `rednib --github LOGIN` to choose a repository or `rednib --gitlab LOGIN GROUP/PROJECT` to browse a GitLab.com project. Replace the placeholders with your signed-in account and project path. On an unconfigured launch, **Ctrl+P → Connect GitHub account** opens GitHub setup. See [workspace settings](docs/workspaces.md) for named accounts and monitored projects.
 
 **Ctrl+P → Startup preferences** selects the starting screen for this workspace. Use Up/Down and Enter to save, or Esc to cancel.
 
@@ -29,6 +47,8 @@ To remove an accidental visit, select the repository under **Recently opened** a
 **Pushed** and PR **Age** use minutes (`m`), hours (`h`), days (`d`), weeks (`w`) and years (`y`). At 365 days, ages switch to years rounded to the nearest tenth. Age filters always use days.
 
 In the PR inbox, **✎** between the number and title marks a draft. With icons disabled, the column shows **D**.
+
+### Review a stack
 
 GitHub reports native stack order. Click the stack label or choose **Toggle stack navigator** in Commands to fold the group. Filtering reveals matching members. **Pin or unpin stack** moves the group as a unit. `P` still pins just the highlighted PR.
 
@@ -64,7 +84,9 @@ For one review of the cumulative changes, choose **Start local review** on a mem
 
 Reopen **Stack integration review** from the same member to inspect the saved report. Left and Right select findings. `N` copies the message to a private stack note for placement. `R` previews a replacement run. The report stays separate from individual member findings. RedNib never restarts an interrupted request automatically.
 
-Press **Ctrl+P** or click **Commands** at the top right, beside the agent status. Narrow screens show just the clickable shortcut. Type words in any order to search names, descriptions, categories and shortcuts. Use **Tab** and **Shift+Tab** to cycle through matching categories, or click the category beside the search field. **Ctrl+U** clears the search. **Esc** cancels.
+### Find a command
+
+Press **Ctrl+P** or click **Commands** at the top right. Narrow screens show just the clickable shortcut. Type words in any order to search names, descriptions, categories and shortcuts. Use **Tab** and **Shift+Tab** to cycle through matching categories, or click the category beside the search field. **Ctrl+U** clears the search. **Esc** cancels.
 
 Choose **Filter inbox** and enter the search text, or choose **Snooze** and enter the number of minutes. The palette also works inside GitHub discussions and the submission preview. The `:` forms below remain available as shortcuts.
 
@@ -274,11 +296,9 @@ Choose `--workspace NAME` with multiple named workspaces. Press `w` to cycle. Se
 
 `rednib init` creates a minimal file without replacing an existing one. `config validate`, `config show [OWNER/REPO]` and `config schema` work offline. Use `--config PATH` or `--workspace NAME`. See [workspace examples](docs/workspaces.md). The Configuration palette action shows effective interface settings and review defaults. Start with `--demo` to suppress configured GitHub access.
 
-Select a repository with Enter or use `rednib --github LOGIN OWNER/REPO`. Enter opens pull request metadata. Escape cancels pending results or returns to the list. Full hosted diffs follow in M3.
+Select a repository with Enter or use `rednib --github LOGIN OWNER/REPO`. Press Enter on a PR to load the hosted comparison. The inbox stays visible while it loads. Esc cancels a pending load or returns from the diff.
 
 Use `rednib --github LOGIN` to connect the default workspace through an existing `gh` sign-in. RedNib asks for that user's token, checks `/user` on GitHub.com and leaves the active CLI account unchanged. Press `r` to reconnect. `--demo` runs the offline walkthrough.
-
-RedNib is in early development. Follow the [V1 roadmap](https://github.com/jschraub/rednib/issues/24) and [Wayfinder map](https://github.com/jschraub/rednib/issues/1).
 
 ### Local development
 
@@ -286,13 +306,9 @@ For repeatable demo screenshots, run `python3 checks/screenshots.py --verify`
 after building. The [capture guide](.opencode/skills/rednib-screenshots/SKILL.md)
 lists font and Python requirements and shows how to compare PR revisions.
 
-Use current stable Rust. Press `q` to quit. With no arguments a configured workspace connects automatically. Use `--demo` to stay offline.
-
-Complete automated testing is a project goal. Cover new behavior, failures and
-boundaries. Reproduce each bug in a regression test. Run `cargo test --locked
---workspace` for Rust tests. After `cargo build --locked`, run `python3
-checks/terminal.py target/debug/rednib` to check terminal restoration with a
-disposable home.
+Run `cargo test --locked --workspace` for Rust tests. After `cargo build --locked`,
+run `python3 checks/terminal.py target/debug/rednib` to exercise review workflows
+and check terminal restoration with disposable homes.
 
 CI runs the Linux and macOS checks on pull requests and pushes to `main`.
 New revisions cancel older runs for the same PR. Only `main` populates the
@@ -310,6 +326,8 @@ fixture lines separately. Platform-specific code outside the Linux build,
 unmapped lines, decision outcomes and external workflows need separate tests.
 Run the [isolated agent checks](docs/agents.md#required-validation-before-enabling-an-integration)
 separately on supported Linux systems.
+
+### Keyboard, mouse and appearance
 
 Use arrows to browse, Enter to open, `e` to focus Files, Right to return to code without opening, and Escape to go back. Search commands with Ctrl+P or bindings with `?`. Press F5 to reload optional settings from `$XDG_CONFIG_HOME/rednib/config.toml` (default `~/.config/rednib/config.toml`). Invalid edits leave the active map intact.
 
@@ -340,16 +358,20 @@ accent = "#72D6C9"
 
 Interface choices are saved separately in `$XDG_STATE_HOME/rednib/interface.toml` (default `~/.local/state/rednib/interface.toml`). Top-level `mouse`, `footer`, `icons` and `theme` in `config.toml` override saved choices on launch and reload. Themes: `terminal`, `dark`, `light`, `enhanced` (Powerline font), `mono`, `ascii`. `NO_COLOR` disables color.
 
-### Verify M1
+### Verify terminal behavior
 
 Run `cargo build --release --locked` and `python3 checks/terminal.py target/release/rednib`. The script uses temporary homes, runs the isolated render-failure test and measures 100 adjacent moves each with the preview visible and hidden at 120×36. Timing ends at the PTY frame marker. It excludes network latency and terminal painting.
 
-For live verification, repeat locally in Ghostty and over SSH, with and without tmux where available:
+Run `./target/release/rednib --demo` locally in Ghostty and over SSH, with and without tmux where available:
 
 1. Select the second row. Check contrast and the `>` pointer with and without color.
 2. Open it, press `e`, browse to `CHANGELOG.md` and press Enter. Resize below 56 columns and back. Check the active file and selection.
 3. Search for Quit in Ctrl+P. Press Esc to close the palette, then Esc again to return to the original inbox row.
 4. Click, double-click, scroll over Files and drag a divider. Toggle capture with `m` and try native text selection. Quit and check the shell cursor and input.
+
+## Design and implementation references
+
+The [Wayfinder map](https://github.com/jschraub/rednib/issues/1) and specifications below include planned behavior. For commands you can use now, start with the [first review walkthrough](docs/first-review.md).
 
 - [Reviewer experience and command palette](docs/experience.md)
 - [Visual design and terminal interaction](docs/interaction.md)

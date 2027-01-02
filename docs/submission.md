@@ -2,7 +2,23 @@
 
 [Decision history](https://github.com/jschraub/rednib/issues/11) · [Review sessions](sessions.md) · [Inbox](inbox.md)
 
+## Check a connected review before sending
+
+Press `P` in the diff to open **Submit review**. Use Ctrl+P inside the preview to choose a verdict or edit the summary. **Esc** returns to the diff. **F8** confirms the displayed operations. For a practice run, [walk through a first review](first-review.md#check-the-outgoing-review) and stop at Esc.
+
+| If the preview stops you | What to check |
+| --- | --- |
+| Reviewing your own GitHub PR | Choose **Comment only**. Include a summary, inline comment or reply. |
+| Requesting changes on GitHub | Add a summary explaining what needs to change. |
+| Approving with a marked blocker | Revisit the concern and explicitly acknowledge it if you still intend to approve. |
+| Looking for a formal change request on GitLab | Choose **Comment only** explicitly if a comment meets your intent. |
+| Reviewing a stack | **Stack submission preview** shows saved decisions for other members. F8 applies only to the open member. Switch members to prepare another submission. |
+
+Publication is experimental. Automated tests exercise simulated hosts. A connected review uses the real host and its permissions.
+
 ## Preview and confirm
+
+The sections below describe the submission design, including work still under verification. See the [current workflow](#check-a-connected-review-before-sending) for the controls available in a connected review.
 
 Open one preview from the review workspace, comments, findings, keyboard shortcut or command palette. **Mark all reviewed and submit** also opens this preview. Neither action publishes. Show the host, repository, change, revision, authenticated reviewer, outgoing comments, summary, verdict and exceptions together. Use provider terminology on individual reviews.
 
