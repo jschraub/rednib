@@ -173,6 +173,66 @@ fn full(path: String, side: Side, bytes: Vec<u8>) -> Result<Diff, String> {
     })
 }
 impl Explorer {
+    pub fn combined(
+        &mut self,
+        v: &Review,
+        current: &Change,
+        stack: rednib_infra::github::stacks::Stack,
+    ) -> Result<String, &'static str> {
+        if self.preview.is_some()
+            || current.tree_revision.is_some()
+            || self.job.is_some()
+            || !self.back.is_empty()
+        {
+            return Err("Return to the pinned comparison");
+        }
+        let access = self
+            .access
+            .clone()
+            .filter(|a| a.pull.id == current.id && a.repo == current.project)
+            .ok_or("Open the connected stack member")?;
+        let number = current
+            .inbox_row
+            .as_ref()
+            .unwrap()
+            .stack
+            .as_ref()
+            .unwrap()
+            .number;
+        self.start(v, move |stop| {
+            let api = access.connect(stop)?;
+            let diff = stack.comparison(&api).map_err(|e| match e {
+                rednib_infra::github::Failure::Mismatch => {
+                    "Stack changed or diverged / refresh the inbox"
+                }
+                other => other.advice(),
+            })?;
+            let note = format!("Esc Return / {} / {}", diff.pins.label(), diff.coverage());
+            let row = Change {
+                id: access.pull.id,
+                project: access.repo,
+                title: format!("Stack #{number} / Combined / Read-only"),
+                files: diff
+                    .files
+                    .iter()
+                    .map(|p| {
+                        if p.withheld(&access.policy.collapse) {
+                            Diff {
+                                path: p.filename.clone(),
+                                lines: vec![],
+                            }
+                        } else {
+                            p.diff()
+                        }
+                    })
+                    .collect(),
+                comparison: Some(diff),
+                ..Default::default()
+            };
+            Ok(Response::Revision(Box::new((row, access.pull)), note, true))
+        });
+        Ok("Checking stack revisions / Esc Cancel".into())
+    }
     pub fn reset_view(&mut self) {
         *self = Self {
             access: self.access.take(),
@@ -758,6 +818,9 @@ impl Explorer {
             Err(e) => e,
             Ok(Response::Note(note)) => note,
             Ok(Response::Revision(row, note, preview)) => {
+                if row.0.id != c.id || row.0.project != c.project {
+                    return Some("Cancelled after switching reviews".into());
+                }
                 if preview {
                     if row.0.files.is_empty() {
                         return Some("No changes in this comparison".into());
