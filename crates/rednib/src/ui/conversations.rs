@@ -20,6 +20,17 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, c: &mut Controls, hits: &mut H
         " [Up/Down] Select thread  [Enter] Jump  [r] Reply  [i] Details  [Esc] Back "
     };
     let host = if c.gitlab { " GitLab /" } else { " GitHub /" };
+    let bar = Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1);
+    let heading = format!("{host}{title}");
+    for (label, key) in [
+        ("[Enter] Jump", KeyCode::Enter),
+        ("[r] Reply", KeyCode::Char('r')),
+        ("[i] Details", KeyCode::Char('i')),
+        ("[Esc] List", KeyCode::Esc),
+        ("[Esc] Back", KeyCode::Esc),
+    ] {
+        clickable(hits, bar, &heading, label, Target::Board(key));
+    }
     let block = rule(Borders::ALL, c.prefs.theme)
         .title(host)
         .title(hotkeys(title));

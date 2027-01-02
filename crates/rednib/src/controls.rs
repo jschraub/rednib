@@ -954,7 +954,7 @@ pub struct Dialog {
     pub(crate) focused: Option<(usize, Command)>,
     pub assigning: Option<&'static str>,
     pub shortcut_notice: String,
-    actions: Vec<Binding>,
+    pub(crate) actions: Vec<Binding>,
     pub category: Option<&'static str>,
     pub help: bool,
     pub query: String,
@@ -1768,6 +1768,27 @@ impl Controls {
             {
                 self.picker
                     .toggle(app, app.state.index(&app.changes).unwrap());
+            }
+            Command::Task(task) if task.action == "offline choices" => {
+                let actions = self
+                    .available(app)
+                    .iter()
+                    .filter_map(|b| {
+                        let Command::Task(t) = b.command else {
+                            return None;
+                        };
+                        t.action.starts_with("offline save").then(|| Binding {
+                            command: b.command,
+                            label: b.label,
+                            aliases: b.aliases,
+                            keys: b.keys.clone(),
+                        })
+                    })
+                    .collect();
+                self.dialog = Some(Dialog {
+                    actions,
+                    ..Default::default()
+                });
             }
             Command::Task(task) => task.start(self),
             Command::Modal(_) => unreachable!(),

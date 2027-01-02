@@ -173,9 +173,54 @@ class Host(BaseHTTPRequestHandler):
 
 
 def workflow(test):
+    for width in (80,120):
+        pointer_choices(test,width)
     for mode in ("opening", "cached", "retarget", "stale", "switched", "parallel", "success", "lost", "crash", "verify", "ambiguous", "pending", "push", *replies, *corrections):
         scenario(test, mode)
     scenario(test,"conversations")
+
+
+def pointer_choices(test,width):
+    from terminal import headers
+    with tempfile.TemporaryDirectory() as home, recording_host("conversations") as host:
+        args=[test,"--ignored","--exact","manual_review","--nocapture"]
+        with session(args,home,width,port=host.server_port,height=24) as (fd,process,data):
+            headers[fd]=bytearray(data)
+            def find(label):
+                for row in range(1,25):
+                    line=header(headers[fd],width,row)
+                    if label in line:
+                        return (line.index(label)+1,row)
+            def click(label):
+                pos=find(label)
+                assert pos,label
+                step(fd,f"\x1b[<0;{pos[0]};{pos[1]}M".encode())
+            for label,key in [("TestReview",None),("example.rs",b"\r")]:
+                if key: step(fd,key)
+                if not find(label): receive(fd,label.encode())
+            step(fd,b"c")
+            paste(fd,b"Local draft")
+            step(fd,b"\x13")
+            command(fd,b"submit")
+            while not find("[c] Comment only"): receive(fd,FRAME)
+            click("[c] Comment only")
+            click("[Space] Exclude")
+            assert find("[Space] Include")
+            step(fd,b" ")
+            assert find("[Space] Exclude")
+            click("[Esc] Back")
+            palette_action(fd,b"choose offline content")
+            click("Save offline discussions")
+            assert find("Type yes")
+            click("[Esc] Cancel")
+            command(fd,b"threads")
+            while not find("[i] Details"): receive(fd,FRAME)
+            click("[i] Details")
+            click("[Esc] Back")
+            assert find("[i] Details")
+            del headers[fd]
+            process.terminate()
+        assert not host.writes and not Path(home,"requests").exists()
 
 
 @contextmanager
