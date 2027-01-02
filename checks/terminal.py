@@ -1917,6 +1917,7 @@ def review_setup(binary, home):
         step(fd, b"\r")
         palette_action(fd, b"review setup")
         assert "Thorough" in screen() and "[x] Security" in screen(), screen()
+        assert screen().count("Focus")==1 and "Inherited from" in screen(),screen()
         assert not (home / ".local/state/rednib/default/reviews.sqlite").exists()
         step(fd, b"\x1b[C")
         assert "Standard" in screen() and "[ ] Security" in screen(), screen()

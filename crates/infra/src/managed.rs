@@ -184,11 +184,15 @@ pub fn preflight(
 /// A simulation can check local requirements without probing an account.
 /// This never grants permission to send context.
 pub fn check_guidance(review: &Review) -> Result<(), &'static str> {
+    preview_guidance(review).map(drop)
+}
+
+pub fn preview_guidance(review: &Review) -> Result<Vec<String>, &'static str> {
     let mut blockers = vec![];
-    read_guidance(review, &skills_root(), &mut blockers);
+    let text = read_guidance(review, &skills_root(), &mut blockers);
     blockers
         .first()
-        .map_or(Ok(()), |failure| Err(failure.reason()))
+        .map_or(Ok(text), |failure| Err(failure.reason()))
 }
 
 pub fn personal_skill(name: &str) -> Option<String> {

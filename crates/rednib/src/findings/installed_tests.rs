@@ -486,6 +486,31 @@ fn check_inbox(root: &Path) {
     assert!(draw(&mut c, &app).contains("Open this local review"));
     assert_eq!(c.findings.eligible(), 0);
     c.findings_key(&app, Esc);
+    let before = fs::read(root.join("requests")).unwrap();
+    for change in &app.changes {
+        c.findings.toggle(change);
+    }
+    prepare(&mut c, &mut app, &mut live);
+    for width in [80, 120] {
+        let mut term =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &app, &mut c, &mut crate::mouse::Hits::default()))
+            .unwrap();
+        let text = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(
+            text.contains("1 eligible · 1 skipped") && text.contains("Open this local review"),
+            "{text}"
+        );
+    }
+    c.findings_key(&app, Esc);
+    c.findings.marks.clear();
+    assert_eq!(before, fs::read(root.join("requests")).unwrap());
     stack(&mut c, &mut app, &mut live);
     assert_eq!(c.findings.eligible(), 0);
     assert!(draw(&mut c, &app).contains("Stack context unavailable"));

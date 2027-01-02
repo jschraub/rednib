@@ -34,6 +34,69 @@ pub enum QueueAction {
     CancelAll,
 }
 
+fn launch_details(lines: &mut Vec<String>, approval: &Approval, review: &Review) {
+    let pins = approval.pins();
+    lines.push(format!(
+        "Target {} → Head {}\nBase {}",
+        pins.target.id(),
+        pins.head.id(),
+        pins.base.id()
+    ));
+    lines.extend(approval.patch_paths().map(|s| format!("  {s}")));
+    if let Ok(texts) = rednib_infra::managed::preview_guidance(review) {
+        for (name, text) in review
+            .criteria
+            .iter()
+            .flatten()
+            .chain(review.skills.iter().flatten())
+            .zip(texts)
+        {
+            lines.push(format!("Guidance · {name}\n{text}"));
+        }
+    } else {
+        lines.push("Guidance unavailable · recheck settings before launch".into());
+    }
+}
+
+#[test]
+fn setup_distinguishes_overrides_and_shows_launch_inputs() {
+    let mut app = App::load(&Demo);
+    let _ = app.dispatch(rednib_core::Action::Open);
+    let mut c = Controls::default();
+    c.open_setup(&app);
+    c.setup.as_mut().unwrap().draft.review.depth = Some(Depth::Quick);
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    term.draw(|f| crate::ui::draw(f, &app, &mut c, &mut crate::mouse::Hits::default()))
+        .unwrap();
+    let text = term
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert_eq!(text.matches("Focus").count(), 1);
+    assert!(text.contains("Override · review") && text.contains("Quick"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("criteria.md");
+    let review = Review {
+        criteria: Some(vec![path.display().to_string()]),
+        ..Default::default()
+    };
+    let pinned = Demo::pinned(&app.changes[0]).unwrap();
+    let approval =
+        rednib_core::context::Preview::new("default", &pinned, &Default::default(), &review)
+            .approve()
+            .unwrap();
+    let mut lines = vec![];
+    launch_details(&mut lines, &approval, &review);
+    assert!(lines.last().unwrap().contains("unavailable"));
+    std::fs::write(path, "Check the parser").unwrap();
+    launch_details(&mut lines, &approval, &review);
+    assert!(lines.last().unwrap().contains("Check the parser"));
+    assert!(lines.join("\n").contains(approval.pins().head.id()));
+}
+
 fn limit(config: &Resolved) -> usize {
     // The demo process has one workspace and one supported agent.
     let global = config.settings.max_reviews.map_or(3, usize::from);
@@ -817,10 +880,15 @@ impl Controls {
         }
         lines.push(String::new());
         lines.push(format!(
-            "{} of {} selected reviews eligible",
+            "{} of {} selected reviews eligible · {} skipped",
             jobs.len(),
-            self.findings.marks.len()
+            self.findings.marks.len(),
+            self.findings.marks.len() - jobs.len()
         ));
+        for job in &jobs {
+            lines.push(format!("#{} · [PgDn] Context", job.id));
+            launch_details(&mut lines, &job.approval, &job.review);
+        }
         if jobs.iter().any(|job| {
             self.findings
                 .runs
@@ -1063,6 +1131,21 @@ impl Controls {
         {
             lines.push("Starting replaces the previous results.".into())
         }
+        lines.push("Only listed inputs are included. Unselected private items stay local.".into());
+        for m in material
+            .iter()
+            .filter(|m| m.kind == rednib_core::context::Kind::Reviewer)
+        {
+            lines.push(format!("{}:\n{}", m.label, m.text));
+        }
+        launch_details(
+            &mut lines,
+            &approval,
+            self.findings
+                .launch_settings
+                .as_ref()
+                .unwrap_or(&Review::default()),
+        );
         self.findings.pending = Some(approval);
         self.findings.launch = Some(lines);
         self.findings.show();

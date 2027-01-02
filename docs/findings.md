@@ -54,6 +54,8 @@ Use the [resolved criteria list](workspaces.md#resolve-preferences). Express pat
 
 Keep the editable review brief separate from the author's description, line questions and public summary. Add session guidance, one-run instructions and line questions to the selected criteria. For reusable instructions, reference Markdown from configuration.
 
+In **Review setup**, the profile names its source. Individual changes show **Override**. Use **Review choices** to reset them. Before starting, use Page Down to inspect the selected patches, revisions, private inputs and guidance. The batch preview lists skipped changes with reasons. Esc cancels the launch. Configured guidance is read again at launch, so check the preview again if those files change.
+
 ## Investigate a question
 
 Accept questions, hypotheses and instructions in ordinary language. Include the pinned selection, surrounding context and relevant diff. Support multiple references across files and explicitly selected conversations. Offer **Ask now** and **Save for later** in the same editor. Let reviewers edit, reorder, remove and run pending questions individually or together. Include them by default in full reviews with individual opt-outs.
