@@ -113,12 +113,12 @@ fn model(review: &Review) -> Result<&str> {
     if review.agent.as_deref().is_some_and(|v| v != "opencode") {
         return Err("Select OpenCode for this review");
     }
-    review
-        .model
-        .as_deref()
-        .and_then(|m| m.strip_prefix("openai/"))
+    review.model.as_deref().and_then(model_id).ok_or(MODEL)
+}
+pub(crate) fn model_id(model: &str) -> Option<&str> {
+    model
+        .strip_prefix("openai/")
         .filter(|id| crate::github::name(id))
-        .ok_or(MODEL)
 }
 async fn response(request: reqwest::RequestBuilder) -> Result<Value> {
     let mut r = request.send().await.map_err(|_| UNKNOWN)?;

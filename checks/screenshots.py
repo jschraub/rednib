@@ -196,7 +196,7 @@ def skill_sources(binary):
     screen = Screen()
     with tempfile.TemporaryDirectory() as directory, recording_host("agent") as host:
         home = Path(directory)
-        config(home, '[review]\nmodel="openai/fixture"\n')
+        config(home, '[review]\nagent="opencode"\nmodel="openai/fixture"\n')
         args = [binary.resolve(), "--ignored", "--exact", "manual_review", "--nocapture"]
         with service(home, False), session(args, home, port=host.server_port, opencode="fake") as (fd, _, data):
             headers[fd] = bytearray(data)

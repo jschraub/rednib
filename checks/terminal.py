@@ -95,7 +95,8 @@ def session(command, home, width=120, mono=False, failure=False, port=None, cras
         env["REDNIB_TEST_PORT"] = str(port)
     if opencode:
         assert port
-        env.update(REDNIB_OPENCODE="1", PATH="/usr/bin" if opencode=="live" else str(home))
+        if opencode == "live":
+            env["PATH"] = "/usr/bin"
     if mono:
         env["NO_COLOR"] = "1"
     try:

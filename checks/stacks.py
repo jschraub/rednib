@@ -17,7 +17,7 @@ def capture(binary):
         args = [binary.resolve(), "--ignored", "--exact", "manual_review", "--nocapture"]
         with tempfile.TemporaryDirectory() as directory, recording_host("agent-stack") as host, service(Path(directory), False):
             home = Path(directory)
-            config(home, '[review]\nmodel="openai/fixture"\n')
+            config(home, '[review]\nagent="opencode"\nmodel="openai/fixture"\n')
             (home/"mode").write_text("valid")
             with session(args, home, port=host.server_port, opencode="fake") as (fd, _, data):
                 data = data[data.index(b"\x1b[?1049h"):]

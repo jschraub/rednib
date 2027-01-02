@@ -170,12 +170,71 @@ fn gitlab_startup_uses_workspace_preferences_and_skips_github_resume() {
         Some("team/api")
     );
 }
-fn installed_enabled(demo: bool) -> bool {
-    cfg!(all(
-        target_os = "linux",
-        any(test, feature = "opencode-preview")
-    )) && !demo
-        && std::env::var("REDNIB_OPENCODE").as_deref() == Ok("1")
+fn configure_assistance(controls: &mut Controls) {
+    let enabled = cfg!(target_os = "linux")
+        && !controls.findings.demo
+        && controls
+            .resolved
+            .as_ref()
+            .is_some_and(|cfg| cfg.opencode_enabled());
+    controls.findings.installed = enabled;
+    controls.questions.installed = enabled;
+}
+
+#[test]
+fn live_assistance_requires_explicit_workspace_or_global_settings() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("config.toml");
+    let enabled = "[review]\nagent='opencode'\nmodel='openai/fixture'";
+    let mut c = Controls::default();
+    c.config = Some(file.clone());
+    c.repository = Some("org/ui".into());
+    for (config, expected) in [
+        ("", false),
+        ("[review]\nagent='opencode'", false),
+        ("[review]\nmodel='openai/fixture'", false),
+        ("[review]\nagent='claude'\nmodel='openai/fixture'", false),
+        ("[review]\nagent='opencode'\nmodel='other/fixture'", false),
+        ("[review]\nagent='opencode'\nmodel='openai/'", false),
+        (
+            "[workspace.overrides.\"org/ui\".review]\nagent='opencode'\nmodel='openai/fixture'",
+            false,
+        ),
+        (
+            "[profiles.test]\nagent='opencode'\nmodel='openai/fixture'\n[review]\nprofile='test'",
+            false,
+        ),
+        (enabled, true),
+        (
+            "[workspace.review]\nagent='opencode'\nmodel='openai/fixture'",
+            true,
+        ),
+        (
+            "[review]\nagent='opencode'\nmodel='openai/fixture'\n[workspace.review]\nagent='claude'",
+            false,
+        ),
+        (
+            "[review]\nagent='opencode'\nmodel='openai/fixture'\n[workspace.review]\nmodel=''",
+            false,
+        ),
+    ] {
+        std::fs::write(&file, config).unwrap();
+        c.reload();
+        assert!(c.notice.is_empty(), "{}", c.notice);
+        assert_eq!(
+            c.resolved.as_ref().unwrap().opencode_enabled(),
+            expected,
+            "{config}"
+        );
+        configure_assistance(&mut c);
+        assert_eq!(c.findings.installed, expected && cfg!(target_os = "linux"));
+        assert_eq!(c.questions.installed, c.findings.installed);
+    }
+    std::fs::write(&file, enabled).unwrap();
+    c.reload();
+    c.findings.demo = true;
+    configure_assistance(&mut c);
+    assert!(!c.findings.installed && !c.questions.installed);
 }
 fn leave_review(controls: &mut Controls, offline: bool, resume: bool) {
     controls.board = Default::default();
@@ -211,12 +270,11 @@ fn run(
         let mut app = App::load(&Demo);
         let mut controls = Controls::default();
         controls.findings.demo = options.args == ["--demo"];
-        controls.findings.installed = installed_enabled(controls.findings.demo);
-        controls.questions.installed = controls.findings.installed;
         controls.config = Some(options.file.clone());
         controls.selected = options.workspace.clone();
         controls.repository = repository_arg(&options.args);
         controls.reload();
+        configure_assistance(&mut controls);
         if options.args != ["--demo"]
             && let Some(s) = &controls.resolved
             && let Some(root) = settings::location("XDG_STATE_HOME", ".local/state")

@@ -113,7 +113,7 @@ repositories = ["sam/api"]
 
 [review]
 agent = "opencode"
-# model = "openai/model-id"  # Optional exact review model.
+# model = "openai/model-id"  # Required for live OpenCode assistance.
 skills = ["code-review"]
 criteria = ["~/standards/coding-preferences.md"]
 
@@ -123,9 +123,9 @@ style = "./standards/comments.md"
 # model = "provider/model"  # Omit to use the review model.
 ```
 
-With `review.model` set, **Check OpenCode readiness** looks for the exact `openai/model-id` in `opencode models --standalone`. A listing cannot establish access, subscription billing or permission to send code. Missing or ambiguous choices never select a substitute. Omit the setting to leave the choice to the runtime. The launch check requires independent evidence for the exact provider and model.
+For [live OpenCode assistance on Linux](agents.md#opencode-launch-decision), set both `review.agent` and `review.model` globally or in the active workspace. The example above leaves the model commented out. With live assistance disabled, **Check agent readiness** can inspect the CLI model list. A listing cannot establish access, subscription billing or permission to send code.
 
-The writer checks the selected model against the runtime's approved writer models. An explicit model outside that list stops preparation. RedNib reads the Markdown style file again for each request. These checks run in isolated provider tests. The demo uses simulated wording and production assistance remains disabled.
+The writer inherits the review model unless you set `writing.model`. RedNib reads the Markdown style file again for each request. The demo uses simulated wording.
 
 Use an explicit top-level `include = ["work.toml"]` to split shared settings. Included files use the same TOML structure. A machine-local file can supply the connection and workspace selection while shared dotfiles contain only common preferences. Resolve paths relative to the declaring file, or accept absolute and home-relative paths.
 
