@@ -152,7 +152,7 @@ impl<'a> Stream<'a> {
             damaged: false,
         }
     }
-    fn invalid(&mut self, reason: &'static str, text: &str) {
+    pub(super) fn invalid(&mut self, reason: &'static str, text: &str) {
         self.damaged = true;
         self.report.fragments.push(Fragment {
             attempt: self.attempt,
@@ -160,18 +160,19 @@ impl<'a> Stream<'a> {
             text: text.to_owned(),
         });
     }
+    pub(super) fn retry(&mut self) {
+        self.attempt += 1;
+        self.damaged = false;
+        self.valid = false;
+        self.seen.clear();
+    }
     pub fn event(&mut self, line: &str) {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             self.invalid("Unreadable event", line);
             return;
         };
         match event["type"].as_str() {
-            Some("retry") => {
-                self.attempt += 1;
-                self.damaged = false;
-                self.valid = false;
-                self.seen.clear();
-            }
+            Some("retry") => self.retry(),
             Some("error") => self.invalid("Agent reported failure", ""),
             Some("text") => {
                 let part = &event["part"];
@@ -329,7 +330,7 @@ pub fn simulate(approval: Approval) -> Feed {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use rednib_core::{
         Change,
@@ -337,7 +338,7 @@ mod tests {
         context::Preview,
     };
     use serde_json::json;
-    fn approval() -> Approval {
+    pub(crate) fn approval() -> Approval {
         let pin = || "a".repeat(40).try_into().unwrap();
         let source = Change {
             id: 1,
@@ -379,7 +380,7 @@ mod tests {
         saved.started = 0;
         assert!(Feed::restore(&a, &saved).is_none());
     }
-    fn finding() -> Value {
+    pub(crate) fn finding() -> Value {
         json!({"path":"lib.rs","side":"After","first":1,"last":2,"message":"Missing bounds check","severity":"high","confidence":"medium","category":"correctness","evidence":"Index from request","remedy":"Validate index","limitations":[]})
     }
     fn text(id: &str, s: &str) -> String {
