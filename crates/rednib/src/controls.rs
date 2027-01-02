@@ -343,6 +343,7 @@ impl Binding {
             return Some("Open Repositories first");
         }
         match self.command {
+            Command::StackOverview if controls.explorer.can_identify() => None,
             Command::Stack
             | Command::PinStack
             | Command::StackOverview
@@ -1530,7 +1531,13 @@ impl Controls {
             return vec!["Open", "Search repositories", "Toggle pin"];
         }
         let mut labels = vec![];
-        if membership(app).is_some() {
+        if self.explorer.can_identify() {
+            labels.extend([
+                "Stack overview",
+                "Identify stack origin",
+                "Save private stack note",
+            ]);
+        } else if membership(app).is_some() {
             labels.extend([
                 "Continue stack review",
                 "Stack overview",
@@ -2126,6 +2133,10 @@ impl Controls {
                 return ControlFlow::Continue(());
             }
             match key.code {
+                KeyCode::Char('c') if self.stack_info.as_ref().is_some_and(|p| p.combined) => {
+                    self.stack_request = Some(StackRequest::Combined);
+                    self.inspect = false;
+                }
                 KeyCode::Enter
                     if let Some(picker) = &self.stack_info
                         && let Some((member, _)) =

@@ -2844,7 +2844,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             let block = rule(Borders::ALL, theme).title(hotkeys(
                 " Stack overview [Up/Down] Select [Enter] Open [Esc] Back ",
             ));
-            let [heading, list] = Layout::vertical([Length(2), Fill(1)]).areas(block.inner(area));
+            let [heading, list] = Layout::vertical([Length(3), Fill(1)]).areas(block.inner(area));
             frame.render_widget(block, area);
             frame.render_widget(
                 Paragraph::new(description_lines(&stack.heading).collect::<Vec<_>>()),

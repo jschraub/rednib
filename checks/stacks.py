@@ -114,13 +114,13 @@ def capture(binary):
                 os.write(fd, b"q")
                 assert not host.writes
                 return {"inferred": inbox.image()}
-            if any(flag in sys.argv for flag in ("--combined", "--origin", "--note")):
+            if any(flag in sys.argv for flag in ("--combined", "--origin", "--note","--navigate")):
                 data += step(fd, b"\r")
                 data = completed(fd, data, lambda d: b"example.rs" in d)
                 for ch in b"\x10combined stack diff":
                     data += step(fd, bytes([ch]))
                 after = binary == Path(sys.argv[2])
-                if after or "--origin" in sys.argv or "--note" in sys.argv:
+                if after or "--origin" in sys.argv or "--note" in sys.argv or "--navigate" in sys.argv:
                     data += step(fd, b"\r")
                     def combined(d):
                         current = Screen()
@@ -143,7 +143,7 @@ def capture(binary):
                     os.write(fd, b"q")
                     assert not host.writes
                     return {"note": view.image()}
-                if "--origin" in sys.argv and after:
+                if "--navigate" in sys.argv or ("--origin" in sys.argv and after):
                     host.single_origin = True
                     for ch in b"\x10identify stack origin\r":
                         data += step(fd, bytes([ch]))
@@ -154,6 +154,17 @@ def capture(binary):
                     data = completed(fd, data, identified)
                     assert len(host.compares) >= 5
                 view = screen()
+                if "--navigate" in sys.argv and after:
+                    assert "Return to #9" in view.text()
+                    for ch in b"\x10stack overview\r":
+                        data+=step(fd,bytes([ch]))
+                    assert "From #9" in screen().text(),screen().text()
+                    data+=step(fd,b"\r")
+                    data=completed(fd,data,lambda d:b"Verified member line" in d)
+                    assert "Stack 1/3" in screen().text()
+                    os.write(fd,b"q")
+                    assert not host.writes
+                    return {"combined":view.image()}
                 data += step(fd, b"\x1b")
                 assert "Stack 1/3" in screen().text(), screen().text()
                 os.write(fd, b"q")
