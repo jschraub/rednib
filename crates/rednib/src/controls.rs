@@ -2518,7 +2518,14 @@ agent="unknown"
         c.board.receipts = true;
         assert!(first(&c, &app, 2).contains(&"Publication receipts"));
         c.board.receipts = false;
-        c.board.data = Some(Default::default());
+        c.board.data = Some(rednib_core::discussion::Discussion {
+            threads: vec![rednib_core::discussion::Thread {
+                id: "active".into(),
+                viewer_can_reply: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
         assert_eq!(first(&c, &app, 1), ["Reply to thread"]);
         assert!(c.submitted.is_none() && !c.sending() && !c.findings.running());
     }
