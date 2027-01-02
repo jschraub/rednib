@@ -33,11 +33,20 @@ fn sources(s: &Session) -> Vec<Source> {
         })
     };
     for item in &s.work.items {
-        if rednib_core::context::permitted(&item.location().path)
-            && item.link.is_none()
+        let reply = matches!(item.link, Some(rednib_core::discussion::Link::Reply(_)));
+        if (rednib_core::context::permitted(&item.location().path)
+            || (reply && item.location().path.is_empty()))
+            && (item.link.is_none() || reply)
             && item.copied_from.is_none()
         {
-            add(item.destination.label(), &item.text);
+            add(
+                if reply {
+                    "Reviewer reply"
+                } else {
+                    item.destination.label()
+                },
+                &item.text,
+            );
         }
     }
     for answer in &s.work.answers {
@@ -283,8 +292,20 @@ fn stale_review_index_cannot_supply_activity() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = Journal::shared(dir.path()).unwrap();
     let mut source = rednib_infra::Demo::pinned(&rednib_infra::Demo.changes()[0]).unwrap();
-    let first = db.start("demo", &source, &Default::default()).unwrap();
+    let mut first = db.start("demo", &source, &Default::default()).unwrap();
+    let thread = rednib_core::discussion::Thread {
+        id: "1".into(),
+        viewer_can_reply: true,
+        ..Default::default()
+    };
+    let mut reply = thread.reply("head").unwrap();
+    reply.text = "Cover the empty case".into();
+    first.work.items.push(reply.clone());
+    reply.link = Some(rednib_core::discussion::Link::Imported("external".into()));
+    first.work.items.push(reply);
     let mut a = Analysis::new(&first, Default::default());
+    assert_eq!(a.sources.len(), 1);
+    assert!(a.text().contains("Reviewer reply"));
     assert!(a.advance(&db, &[]).is_err());
     source.id += 1;
     let second = db.start("demo", &source, &Default::default()).unwrap();

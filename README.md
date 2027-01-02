@@ -174,6 +174,8 @@ Open **Review skill recommendations** from Commands, including at the repository
 
 The next Agent review confirmation lists active wording. RedNib stores these rules in the workspace review database. It keeps reasons, source references and supporting notes separate. Overlap detection catches direct wording conflicts such as “Always check empty inputs” and “Never check empty inputs”. Review the wording yourself for conflicts expressed in different terms.
 
+If another terminal saves while you edit, Ctrl+K keeps your text as a separate pending revision. Both versions remain available after restart. Compare them and disapprove the unwanted version before applying its replacement.
+
 ### Recover and export offline
 
 Use `rednib sessions` to find an ID. Add `--workspace NAME` for a named workspace. Existing `restore_review = true` settings select **Last review** until you save a local startup preference.

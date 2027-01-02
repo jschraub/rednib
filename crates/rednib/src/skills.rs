@@ -166,6 +166,22 @@ impl Panel {
             Err(e) => self.notice = e.to_string(),
         }
     }
+    fn keep_copy(&mut self, db: &mut Journal, index: usize, text: String) -> io::Result<()> {
+        let (latest, _) = db.recommendations(self.label())?;
+        let (version, list) =
+            db.change_recommendations(self.label(), latest, Action::KeepCopy(index, text))?;
+        self.version = version;
+        self.list = list;
+        self.search = None;
+        self.selected = self
+            .rows()
+            .iter()
+            .position(|(i, _)| i + 1 == self.list.items().len())
+            .unwrap();
+        self.editing = None;
+        self.notice = "Saved separately / compare both versions before approval".into();
+        Ok(())
+    }
     fn key(&mut self, db: &mut Journal, key: KeyEvent) -> bool {
         use KeyCode::*;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -217,6 +233,12 @@ impl Panel {
                 Char('s') if ctrl => {
                     let text = text.clone();
                     self.save(db, Action::Edit(index.unwrap(), text));
+                }
+                Char('k') if ctrl => {
+                    let text = text.clone();
+                    if let Err(e) = self.keep_copy(db, index.unwrap(), text) {
+                        self.notice = e.to_string()
+                    }
                 }
                 Char('u') if ctrl => {
                     text.clear();
@@ -498,6 +520,35 @@ fn personal_rules_remain_editable_without_an_open_diff() {
     assert!(draw(&mut c, &app, &mut hits).contains("Disapproved"));
     press(&mut c, Tab);
     assert!(draw(&mut c, &app, &mut hits).contains("github:7"));
+    press(&mut c, Char('e'));
+    ctrl(&mut c, 'k');
+    assert!(draw(&mut c, &app, &mut hits).contains("already saved"));
+    ctrl(&mut c, 'u');
+    c.skills
+        .as_mut()
+        .unwrap()
+        .paste("Test truncated files\nwith Unicode paths");
+    let version = c.skills.as_ref().unwrap().version;
+    peer.change_recommendations(
+        "github:7",
+        version,
+        Action::Edit(0, "Check unreadable files".into()),
+    )
+    .unwrap();
+    ctrl(&mut c, 's');
+    assert!(draw(&mut c, &app, &mut hits).contains("Recommendations changed"));
+    ctrl(&mut c, 'k');
+    let text = draw(&mut c, &app, &mut hits);
+    assert!(
+        text.contains("Revise rule 1")
+            && text.contains("Check unreadable files")
+            && text.contains("with Unicode paths"),
+        "{text}"
+    );
+    let (_, saved) = peer.recommendations("github:7").unwrap();
+    assert_eq!(saved.items()[0].wording, "Check unreadable files");
+    assert_eq!(saved.items()[2].decision, Decision::Pending);
+    assert!(saved.items()[2].applied.is_none());
     press(&mut c, Char('x'));
     c.skills.as_mut().unwrap().owners[1].clear();
     press(&mut c, Char('r'));
