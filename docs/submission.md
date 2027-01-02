@@ -6,6 +6,8 @@ If a response is lost, open **Publication receipts** and press `v` or choose **C
 
 ## Preview and confirm
 
+Press `P` in a connected diff. Choose `c` for Comment only, `r` for Request changes on GitHub or `a` for Approve. `Tab` and `Shift+Tab` move between public drafts. `Space` or `Enter` toggles inclusion. Press `v` to inspect the full revision IDs. If you approve over a blocker, `k` acknowledges it for the current version. Changes require a fresh acknowledgement. Only `F8` publishes the displayed action. `Esc` returns to the diff.
+
 Open one preview from the review workspace, comments, findings, keyboard shortcut or command palette. **Mark all reviewed and submit** also opens this preview. Neither action publishes. Show the host, repository, change, revision, authenticated reviewer, outgoing comments, summary, verdict and exceptions together. Use provider terminology on individual reviews.
 
 Include eligible authored drafts, individually approved generated comments, approved code suggestions and intended replies by default. Exclude private notes, agent conversations, questions, findings and unapproved wording. Never add attribution or internal metadata automatically. Late agent results can notify the reviewer but cannot change a prepared submission.

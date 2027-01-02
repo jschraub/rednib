@@ -40,6 +40,16 @@ def header(data, width=120, target=1):
     return "".join(cells)
 
 
+def drain_until(fd, done, failure):
+    # A full PTY can block the repaint preceding the simulated host write.
+    deadline = time.monotonic() + 5
+    while not done():
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, failure
+        if select.select([fd], [], [], min(remaining, 0.05))[0]:
+            os.read(fd, 65536)
+
+
 def receive(fd, marker):
     data = bytearray()
     deadline = time.monotonic() + 5
@@ -109,7 +119,9 @@ def session(command, home, width=120, mono=False, failure=False, port=None, cras
                 assert b"\x1b[?1049h" in data
                 yield master, process, data
                 if crash:
-                    assert process.wait(timeout=5) == -signal.SIGKILL
+                    drain_until(master, lambda: process.poll() is not None,
+                                "client did not reach the simulated crash")
+                    assert process.returncode == -signal.SIGKILL
                     return
                 if not failure:
                     data = receive(master, b"\x1b[?1049l\x1b[?25h")

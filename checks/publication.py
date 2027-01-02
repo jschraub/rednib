@@ -7,6 +7,7 @@ import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from terminal import drain_until
 from terminal import session, command, receive, step, paste, header, DOWN, FRAME, palette_action, completed
 
 base, head = "a" * 40, "b" * 40
@@ -324,7 +325,7 @@ def scenario(test, mode):
                 process.terminate()
                 return
             if mode == "cancel":
-                assert host.accepted.wait(5)
+                drain_until(fd, host.accepted.is_set, "host did not receive the first reply")
                 os.write(fd, b"\x1b")
                 receive(fd, b"topping")
                 host.release.set()

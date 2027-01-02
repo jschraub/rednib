@@ -240,6 +240,10 @@ impl Plan {
         for problem in &self.problems {
             out += &format!("\nBlocked · {problem}");
         }
+        out + &self.outgoing()
+    }
+    pub fn outgoing(&self) -> String {
+        let mut out = String::new();
         for request in &self.requests {
             out += &format!(
                 "\n\n{}\n{}",
