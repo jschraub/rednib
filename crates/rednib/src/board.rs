@@ -985,6 +985,8 @@ with recording_host("success") as service,tempfile.TemporaryDirectory() as home:
     });
     c.board.data = Some(api.discussion("org/ui", 9, 91).unwrap());
     c.board.fresh = true;
+    assert_eq!(c.board_title().trim(), "GitHub / [Esc] Back");
+    assert!(c.preview_header().is_empty());
     c.board.preview = true;
     c.board.visible = true;
     preview::exercise_selection(&mut c);
