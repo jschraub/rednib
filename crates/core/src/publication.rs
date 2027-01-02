@@ -610,11 +610,62 @@ impl Preview {
     }
 }
 impl Operation {
+    fn gitlab_matches<'a>(
+        &self,
+        d: &'a Discussion,
+        head: &str,
+    ) -> Vec<&'a crate::discussion::Message> {
+        if d.head != head {
+            return vec![];
+        }
+        match self {
+            Self::Reply { thread, body } => d
+                .threads
+                .iter()
+                .filter(|t| t.id == *thread)
+                .flat_map(|t| t.messages.iter().skip(1))
+                .filter(|m| m.viewer_did_author && m.body == *body)
+                .collect(),
+            Self::Review {
+                comments,
+                summary,
+                verdict: Some(Verdict::Comment),
+            } => match comments.as_slice() {
+                [] => d
+                    .general
+                    .iter()
+                    .filter(|m| m.viewer_did_author && m.body == *summary)
+                    .collect(),
+                [row] => d
+                    .threads
+                    .iter()
+                    .filter(|t| {
+                        !t.is_outdated
+                            && t.path == row.path
+                            && t.diff_side == if row.left { "LEFT" } else { "RIGHT" }
+                            && t.line == Some(row.last)
+                            && t.start_line == Some(row.first)
+                    })
+                    .filter_map(|t| t.messages.first())
+                    .filter(|m| {
+                        m.viewer_did_author
+                            && m.body == row.body
+                            && m.original_commit.as_ref().is_some_and(|c| c.oid == head)
+                    })
+                    .collect(),
+                _ => vec![],
+            },
+            _ => vec![],
+        }
+    }
     pub fn matches<'a>(
         &self,
         d: &'a Discussion,
         head: &str,
     ) -> Vec<&'a crate::discussion::Message> {
+        if d.merge_access.is_some() {
+            return self.gitlab_matches(d, head);
+        }
         match self {
             Self::Correct(_) | Self::Resolution { .. } => vec![],
             Self::Reply { thread, body } => d
@@ -683,6 +734,21 @@ impl Record {
         if self.reviewer != d.reviewer || self.node != d.node {
             return vec![];
         }
+        if let Some(access) = &d.merge_access
+            && matches!(
+                self.action.op,
+                Operation::Review {
+                    verdict: Some(Verdict::Approve),
+                    ..
+                }
+            )
+        {
+            return if d.head == self.head && access.approved_by_viewer == Some(true) {
+                vec![format!("approval:{}:{}", d.reviewer, d.head)]
+            } else {
+                vec![]
+            };
+        }
         if let Operation::Correct(change) = &self.action.op {
             if let Some(m) = change.target(d)
                 && m.viewer_did_author
@@ -723,16 +789,18 @@ impl Record {
             .collect()
     }
 }
+impl Outcome {
+    pub fn published_id(&self) -> Option<&String> {
+        match self {
+            Self::Published(id) => Some(id),
+            _ => None,
+        }
+    }
+}
 pub fn verify(records: &mut [Record], d: &Discussion) {
     let mut used: BTreeSet<_> = records
         .iter()
-        .filter_map(|r| {
-            if let Outcome::Published(id) = &r.outcome {
-                Some(id.clone())
-            } else {
-                None
-            }
-        })
+        .filter_map(|r| r.outcome.published_id().cloned())
         .collect();
     for r in records.iter_mut().filter(|r| r.needs_check()) {
         if let [id] = r.candidates(d).as_slice()

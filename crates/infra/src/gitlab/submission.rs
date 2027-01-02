@@ -6,6 +6,8 @@ use rednib_core::{
     session::Session,
 };
 use serde_json::{Value, json};
+mod send;
+pub use send::Client;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
@@ -24,6 +26,9 @@ pub struct Plan {
     header: String,
 }
 impl Plan {
+    pub fn for_intent(&self, intent: &Intent) -> bool {
+        &self.intent == intent
+    }
     pub fn prepare(s: &Session, d: &Discussion, intent: &Intent) -> Self {
         let mut plan = Self {
             session: (s.id, s.version),
@@ -136,7 +141,9 @@ impl Plan {
                 label,
             });
         }
-        if !sel.summary.trim().is_empty() {
+        if !sel.summary.trim().is_empty() && !w.records.iter().any(|r|r.node==d.node && r.reviewer==d.reviewer && r.head==d.head &&
+            matches!(&r.outcome,rednib_core::publication::Outcome::Published(_)) && r.action.items.is_empty() &&
+            matches!(&r.action.op,rednib_core::publication::Operation::Review{summary,..} if summary==&sel.summary)) {
             plan.requests.push(Request {
                 item: None,
                 endpoint: format!("{prefix}/notes"),

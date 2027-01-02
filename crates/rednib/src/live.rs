@@ -2251,7 +2251,7 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
             .unwrap()
             .starts_with("https://gitlab.com/team/api/-/blob/")
     );
-    check_gitlab_threads(&c, &mut app, &fake, &original);
+    check_gitlab_threads(&c, &mut app, &fake, &original, &page);
     check_gitlab_updates(&mut c, &mut app, &fake, &original, &page);
     let mut moved = live.pulls.clone();
     moved[0].target_revision = "d".repeat(40);
@@ -2585,7 +2585,13 @@ esac"#);
 }
 
 #[cfg(test)]
-fn check_gitlab_threads(source: &Controls, app: &mut App, fake: &std::path::Path, original: &str) {
+fn check_gitlab_threads(
+    source: &Controls,
+    app: &mut App,
+    fake: &std::path::Path,
+    original: &str,
+    page: &str,
+) {
     let mut c = Controls::default();
     c.gitlab = true;
     c.storage = Some("discussions".into());
@@ -2720,6 +2726,63 @@ esac"#).replace("\"draft\":true",&format!(r#""draft":true,"diffHeadSha":"{}","di
     c.board.data.as_mut().unwrap().threads[1].is_outdated = true;
     assert!(action(&mut c, "thread 2").is_err());
     assert!(action(&mut c, "thread 0").is_err());
+    let post=script.replace("graphql) /bin/cat >/dev/null ;;",&format!(r#"graphql) case "$(/bin/cat)" in *RedNibDiff*) printf '%s\n' '{page}'; exit 0;; esac ;;
+--method)
+    [ "$5 $6 $7 $8" = "POST --input - projects/8/merge_requests/12/notes" ] || exit 1
+    /bin/cat >> "$HOME/submitted"
+    echo '{{"id":22,"author":{{"id":7}},"noteable_type":"MergeRequest","noteable_id":31,"body":"Reviewed"}}'
+    exit 0 ;;"#));
+    refresh(&mut c, "preview", &post);
+    action(&mut c, "summary Reviewed").unwrap();
+    action(&mut c, "comment-only").unwrap();
+    let submission = fake.parent().unwrap().join("submitted");
+    let preview = c.board_text("");
+    assert!(c.gitlab_ready(), "{preview}");
+    c.gitlab = false;
+    c.board_key(crossterm::event::KeyCode::F(8));
+    assert!(!c.sending());
+    c.board_text("");
+    c.board_key(crossterm::event::KeyCode::F(8));
+    assert!(!c.sending());
+    c.gitlab = true;
+    for changed in [
+        post.replace("RedNibDiff", "MissingDiff"),
+        post.replace("+new", "+intervening"),
+        post.replace("discussions*) echo", "discussions*) exit 1; echo"),
+    ] {
+        refresh(&mut c, "preview", &post);
+        c.board_text("");
+        std::fs::write(fake, changed).unwrap();
+        c.board_key(crossterm::event::KeyCode::F(8));
+        let start = std::time::Instant::now();
+        while c.sending() {
+            c.board_poll();
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::yield_now();
+        }
+        assert!(
+            !submission.exists() && c.board.completed.is_none(),
+            "{}",
+            c.notice
+        );
+    }
+    refresh(&mut c, "preview", &post);
+    terminal
+        .draw(|f| crate::ui::draw(f, app, &mut c, &mut crate::mouse::Hits::default()))
+        .unwrap();
+    assert!(!submission.exists());
+    c.board_key(crossterm::event::KeyCode::F(8));
+    let start = std::time::Instant::now();
+    while c.sending() {
+        c.board_poll();
+        assert!(start.elapsed().as_secs() < 5);
+        std::thread::yield_now();
+    }
+    assert!(c.board.completed.is_some(), "{}", c.notice);
+    assert_eq!(
+        std::fs::read_to_string(submission).unwrap(),
+        r#"{"body":"Reviewed"}"#
+    );
 }
 
 #[cfg(test)]

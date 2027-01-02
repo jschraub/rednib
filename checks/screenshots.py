@@ -163,6 +163,9 @@ def gitlab(binary, open_diff=False, threads=False, submission=False):
                 for key in (DOWN, b"c", b"\x1b[200~Please cover the empty file case.\x1b[201~", b"\x13", b"P"):
                     data += step(fd, key)
                 data = completed(fd, data, lambda d: "Discussions updated" in header(d, target=2))
+                if submission == "ready":
+                    for key in (b"\x10", *map(lambda ch: bytes([ch]), b"comment only"), b"\r"):
+                        data += step(fd, key)
             screen.update(data)
             if threads or submission:
                 step(fd,b"\x1b")
@@ -199,6 +202,7 @@ if __name__ == "__main__":
     parser.add_argument("--gitlab-diff", action="store_true", help="open the simulated GitLab diff")
     parser.add_argument("--gitlab-threads", action="store_true", help="inspect simulated GitLab replies")
     parser.add_argument("--gitlab-submission", action="store_true", help="preview a simulated GitLab review")
+    parser.add_argument("--gitlab-ready", action="store_true", help="select the explicit comment verdict")
     args = parser.parse_args()
     scene = gitlab if args.gitlab else capture
     if args.gitlab_diff:
@@ -207,6 +211,8 @@ if __name__ == "__main__":
         scene = lambda binary: gitlab(binary, True, True)
     if args.gitlab_submission:
         scene = lambda binary: gitlab(binary, True, submission=True)
+    if args.gitlab_ready:
+        scene = lambda binary: gitlab(binary, True, submission="ready")
     images = screenshots(args.binary, args.verify, scene)
     if args.before:
         before = screenshots(args.before, args.verify, scene)
