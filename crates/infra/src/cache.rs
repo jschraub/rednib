@@ -83,8 +83,19 @@ impl Cache {
             .collect()
     }
     pub fn set_group_collapsed(&self, group: &str, collapsed: bool) -> rusqlite::Result<()> {
-        let key = format!("collapsed-group:{group}");
-        if collapsed {
+        self.set_flag(format!("collapsed-group:{group}"), collapsed)
+    }
+    pub fn stack_pins(&self) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+        self.db
+            .prepare("SELECT substr(key, 5) FROM local WHERE login=? AND key GLOB 'pin:stack:*'")?
+            .query_map([&self.login], |row| row.get(0))?
+            .collect()
+    }
+    pub fn set_stack_pin(&self, group: &str, pinned: bool) -> rusqlite::Result<()> {
+        self.set_flag(format!("pin:{group}"), pinned)
+    }
+    fn set_flag(&self, key: String, enabled: bool) -> rusqlite::Result<()> {
+        if enabled {
             self.save(&key, &true)
         } else {
             self.db.execute(
@@ -303,6 +314,19 @@ mod tests {
         assert_eq!(first.local::<String>("last-repository").unwrap(), "org/ui");
         first.set_recent(4, true).unwrap();
         assert_eq!(open("sam").recent_repositories().unwrap(), [4, 6, 5, 3, 2]);
+    }
+    #[test]
+    fn stack_pins_survive_reopen_without_leaking_between_accounts() {
+        let home = tempfile::tempdir().unwrap();
+        let open = |login| Cache::open(home.path(), login).unwrap();
+        let group = "stack:org/ui:130";
+        open("sam").set_stack_pin(group, true).unwrap();
+        open("sam").set_group_collapsed(group, true).unwrap();
+        assert!(open("SAM").stack_pins().unwrap().contains(group));
+        assert!(open("ren").stack_pins().unwrap().is_empty());
+        open("sam").set_stack_pin(group, false).unwrap();
+        assert!(open("sam").stack_pins().unwrap().is_empty());
+        assert_eq!(open("sam").collapsed_groups().unwrap(), [group]);
     }
     #[test]
     fn identity_survives_without_snapshot() {

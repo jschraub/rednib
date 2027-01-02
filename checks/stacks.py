@@ -1,4 +1,4 @@
-"""python3 checks/stacks.py BASE_TEST_BINARY HEAD_TEST_BINARY OUT [--fold]"""
+"""python3 checks/stacks.py BASE_TEST_BINARY HEAD_TEST_BINARY OUT [--fold|--pin]"""
 import os
 from pathlib import Path
 import sys
@@ -20,15 +20,31 @@ def capture(binary):
         parent = dict(head, repo=parent["repo"])
     with tempfile.TemporaryDirectory() as home, recording_host("stack") as host:
         host.stack = list(reversed(rows))
+        if "--pin" in sys.argv:
+            host.stack.append(dict(pull, id=89, number=8, title="Update keyboard help"))
         args = [binary.resolve(), "--ignored", "--exact", "manual_review", "--nocapture"]
         with session(args, home, port=host.server_port) as (fd, _, data):
-            data = completed(fd, data, lambda d: b"Store recommendations" in d)
+            data = completed(fd, data, lambda d: b"Stack #42" in d if "--pin" in sys.argv else b"Store recommendations" in d)
             data = data[data.index(b"\x1b[?1049h"):]
             def screen():
                 view = Screen()
                 view.update(data)
                 return view
             inbox = screen()
+            if "--pin" in sys.argv:
+                data += step(fd, b"\x1b[B")
+                after = binary == Path(sys.argv[2])
+                if after:
+                    for ch in b"\x10pin or unpin stack\r":
+                        data += step(fd, bytes([ch]))
+                pinned = screen()
+                assert ("Pinned stack #42" in pinned.text()) == after, pinned.text()
+                order = [line[2:6].strip() for line in pinned.text().splitlines()[3:7]]
+                expected = ["#9", "#10", "#11", "#8"] if after else ["#8", "#9", "#10", "#11"]
+                assert order == expected, order
+                os.write(fd, b"q")
+                assert not host.writes
+                return {"pin": pinned.image()}
             folding = "--fold" in sys.argv
             enabled = folding or binary == Path(sys.argv[2])
             assert ("Stack #42" in inbox.text()) == enabled, inbox.text()

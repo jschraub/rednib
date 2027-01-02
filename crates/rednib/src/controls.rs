@@ -45,6 +45,7 @@ pub enum Command {
     Startup,
     Skills,
     Stack,
+    PinStack,
     StackStep(bool),
     AnalyzeSkills,
     AnnotationHints,
@@ -100,6 +101,7 @@ impl Binding {
             | MarkReview
             | ClearReviews
             | TogglePin
+            | PinStack
             | Refresh
             | Review(Action::TogglePreview) => "Inbox",
             Questions | Feedback | Summary | Skills | AnalyzeSkills | Stack | StackStep(_) => {
@@ -137,6 +139,7 @@ impl Binding {
             Startup => "Choose what opens when you launch RedNib in this workspace.",
             Skills => "Search, edit and decide which personal review guidance to keep.",
             Stack => "Expand or collapse the selected inbox stack or the navigator above Files.",
+            PinStack => "Keep this stack at the top of the inbox. Member pins stay independent.",
             StackStep(_) => "Move one position in the stack. Leave review tabs unchanged.",
             AnalyzeSkills => {
                 "Select your feedback, notes and questions to suggest a repository rule."
@@ -295,7 +298,10 @@ impl Binding {
             return Some("Open Repositories first");
         }
         match self.command {
-            Command::Stack if membership(app).is_none() => Some("Select a stacked pull request"),
+            Command::Stack | Command::PinStack if membership(app).is_none() => {
+                Some("Select a stacked pull request")
+            }
+            Command::PinStack if pane.is_some() => Some("Return to the inbox first"),
             Command::Stack
                 if pane.is_none()
                     && matches!(controls.inbox_label, "Filtered" | "Linked pull request") =>
@@ -478,6 +484,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
     use Command::*;
     let mut entries = vec![
         (Stack,"Toggle stack navigator","expand collapse files",""),
+        (PinStack,"Pin or unpin stack","group favorite priority",""),
         (StackStep(false),"Previous stack member","parent pull request","{"),
         (StackStep(true),"Next stack member","child pull request","}"),
         (AnalyzeSkills,"Suggest a review skill","preferences analyze feedback comments notes questions",""),
@@ -1403,6 +1410,7 @@ impl Controls {
                 self.submitted = Some("toggle stack".into())
             }
             Command::Stack => self.stack_expanded = !self.stack_expanded,
+            Command::PinStack => self.submitted = Some("pin stack".into()),
             Command::StackStep(next) => self.stack_step = Some(next),
             Command::Skills => self.open_skills(),
             Command::AnalyzeSkills => self.analyze_skills(),

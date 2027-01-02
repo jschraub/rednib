@@ -378,12 +378,22 @@ fn fold_stacks(
     source: &Source,
     selected: Option<u64>,
 ) -> Option<u64> {
-    if !source.views.current.query.is_empty()
-        || source.target.is_some()
-        || !rows
-            .iter()
-            .any(|row| row.inbox_row.as_ref().is_some_and(|m| m.stack.is_some()))
+    if !rows
+        .iter()
+        .any(|row| row.inbox_row.as_ref().is_some_and(|m| m.stack.is_some()))
     {
+        return selected;
+    }
+    let pins = cache.stack_pins().unwrap_or_default();
+    if !pins.is_empty() {
+        for row in rows.iter_mut() {
+            if stack_key(row).is_some_and(|key| pins.contains(&key)) {
+                row.inbox_row.as_mut().unwrap().stack_pinned = true;
+            }
+        }
+        rows.sort_by_key(|row| !row.inbox_row.as_ref().unwrap().stack_pinned);
+    }
+    if !source.views.current.query.is_empty() || source.target.is_some() {
         return selected;
     }
     let collapsed = cache.collapsed_groups().unwrap_or_default();
@@ -1034,13 +1044,18 @@ impl Live {
     }
 
     pub fn action(&mut self, action: &str, app: &mut App, c: &mut Controls) {
-        if action == "toggle stack" {
+        if matches!(action, "toggle stack" | "pin stack") {
             if app.state.review.is_none()
                 && let Some(index) = app.state.index(&app.changes)
                 && let Some(key) = stack_key(&app.changes[index])
             {
-                let folded = app.changes[index].inbox_row.as_ref().unwrap().folded;
-                if self.cache.set_group_collapsed(&key, !folded).is_ok() {
+                let row = app.changes[index].inbox_row.as_ref().unwrap();
+                let saved = if action == "pin stack" {
+                    self.cache.set_stack_pin(&key, !row.stack_pinned)
+                } else {
+                    self.cache.set_group_collapsed(&key, !row.folded)
+                };
+                if saved.is_ok() {
                     self.render(app);
                 } else {
                     c.notice = "Cannot save stack state / check local storage".into();
@@ -2934,6 +2949,31 @@ fn check_stack_navigation(live: &mut Live) {
             .collect::<String>()
     };
     assert!(draw(&app, &mut c, 120).contains("Stack #17  1/3"));
+    live.pulls.push(Pull {
+        id: 4,
+        repo: "org/ui".into(),
+        number: 4,
+        ..Default::default()
+    });
+    live.decisions.entry(4).or_default().pinned = true;
+    live.render(&mut app);
+    assert_eq!(app.changes[0].id, 4);
+    app.state.selected = Some(2);
+    let _ = c.invoke(&mut app, Command::PinStack);
+    let pin = c.submitted.take().unwrap();
+    live.action(&pin, &mut app, &mut c);
+    assert_eq!(
+        app.changes.iter().map(|r| r.id).collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+    assert_eq!(app.state.selected, Some(2));
+    assert!(draw(&app, &mut c, 120).contains("Pinned stack #17"));
+    assert!(app.changes[3].pinned && app.changes[..3].iter().all(|r| !r.pinned));
+    live.action(&pin, &mut app, &mut c);
+    assert_eq!(app.changes[0].id, 4);
+    live.pulls.pop();
+    live.render(&mut app);
+    app.state.selected = Some(1);
     check_folding(live, &mut app, &mut c);
     let _ = c.invoke(&mut app, Command::StackStep(false));
     assert!(c.stack_step.is_none());
@@ -2944,6 +2984,8 @@ fn check_stack_navigation(live: &mut Live) {
     app.changes[1].files = files.clone();
     let _ = app.dispatch(rednib_core::Action::Open);
     assert!(draw(&app, &mut c, 120).contains("+ Stack #17"));
+    let _ = c.invoke(&mut app, Command::PinStack);
+    assert!(c.submitted.is_none());
     let _ = c.invoke(&mut app, Command::Stack);
     let text = draw(&app, &mut c, 120);
     assert!(text.contains("{ #1") && text.contains("} #3"), "{text}");
