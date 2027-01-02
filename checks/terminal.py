@@ -1324,6 +1324,8 @@ def paused_agent_review(binary, home):
 
 def exit_test_process(binary, home):
     args = [binary, "--exact", "quit_with_active_review", "--nocapture"]
+    with tempfile.TemporaryDirectory() as isolated:
+        inline_assessment(args,Path(isolated),exit_test=True)
     with session(args, home, exit_test=True) as (fd, _, _):
         step(fd,b"\x10")
         step(fd,DOWN)
@@ -1529,6 +1531,52 @@ def batch_agent_review(binary, home):
         del headers[fd]
         os.write(fd, b"q")
     assert not (home / ".local/state/rednib/default/reviews.sqlite").exists()
+
+
+def inline_assessment(args, home, exit_test=False):
+    for restart in (False, True):
+        with session(args, home, exit_test=exit_test) as (fd, _, data):
+            headers[fd] = bytearray(data)
+            def screen():
+                return "\n".join(header(headers[fd],target=y) for y in range(1,37))
+            step(fd,b"\r")
+            if not restart:
+                step(fd,b"A")
+                step(fd,b"\r")
+                while "2 findings" not in header(headers[fd]):
+                    receive(fd,FRAME)
+            if "After 12-12" in screen():
+                step(fd,DOWN)
+            line=header(headers[fd],target=5)
+            step(fd,b"\r")
+            if restart:
+                step(fd,b"\x1b[C")
+            assert "Missing input case is untested" in screen(),screen()
+            if not restart:
+                assert "2 remaining" in screen() and "Investigate" in screen(),screen()
+                for key,state in [(b"i","Investigating"),(b"d","Dismissed"),(b"a","Accepted")]:
+                    step(fd,key)
+                    assert state in screen() and "2 of 2" in screen(),screen()
+                assert "1 remaining" in screen() and "Review wording" in screen()
+                assert "Blocking" not in screen()
+                with sqlite3.connect(next(home.rglob("reviews.sqlite"))) as db:
+                    assert not json.loads(db.execute("select work from reviews").fetchone()[0])["items"]
+                step(fd,b"w")
+                while "Proposed wording" not in screen():
+                    receive(fd,FRAME)
+                assert "Add to review" in screen()
+                step(fd,b"\r")
+            assert "Draft added" in screen(),screen()
+            step(fd,b"\x1b")
+            assert header(headers[fd],target=5)==line
+            step(fd,b"O")
+            assert "Accepted" in screen() and "Draft added" in screen()
+            step(fd,b"\x1b")
+            del headers[fd]
+            os.write(fd,b"q")
+        with sqlite3.connect(next(home.rglob("reviews.sqlite"))) as db:
+            work=json.loads(db.execute("select work from reviews").fetchone()[0])
+            assert len(work["items"])==1 and not work["records"]
 
 
 def retained_decision(binary, home):
@@ -2031,6 +2079,8 @@ if __name__ == "__main__":
         failed_autosave(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:
         retained_decision(binary, Path(home))
+    with tempfile.TemporaryDirectory() as home:
+        inline_assessment([binary,"--demo"], Path(home))
     for test_case in [annotation_hints, paused_agent_review, batch_agent_review, inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))

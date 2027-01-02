@@ -169,6 +169,15 @@ also opens the results.
 Up/Down moves between findings, Tab shows coverage, F3 changes size and
 Esc returns to the diff. Demo results last until another run for that PR or exit.
 
+In either view, press `a` to accept the concern, `d` to dismiss it or `i` to
+investigate it. The remaining count includes investigations. The position counts
+every finding in the report. Decisions keep the current finding selected unless
+you toggle automatic advancement with `n` in Review findings.
+
+After accepting, press `w` to review the wording. **Add to review** appears
+when the text is ready. Enter saves one local draft. Blocking is a separate
+decision (`b` in Review findings). Esc returns from wording to the finding.
+
 ### Write a local review
 
 Open a comparison and press `c` on a line or range. The editor opens just below the last selected line, in the corresponding pane of a split diff. Press F3 to expand it or return to the code. This starts a local review. Browsing alone leaves progress untouched. Use **Start local review** to pin the current comparison before writing.
