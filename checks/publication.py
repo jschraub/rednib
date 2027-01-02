@@ -41,6 +41,12 @@ class Host(BaseHTTPRequestHandler):
             self.reply(dict(base_commit=dict(sha=target), merge_base_commit=dict(sha=base),
                             files=[dict(filename="example.rs", status="modified",
                                         patch=getattr(self.server, "patch", "@@ -1 +1 @@\n-old\n+new"))]))
+        elif self.server.mode == "stack" and "/pulls" in path:
+            rows = self.server.stack
+            if path.endswith("/pulls"):
+                self.reply(rows)
+            else:
+                self.reply(next((r for r in rows if path.endswith(f"/pulls/{r['number']}")), []))
         elif path.endswith("/pulls"):
             if self.server.mode == "agent-batch":
                 self.reply([pull, dict(pull, id=92, number=10, title="SecondReview", head=dict(sha="d"*40, ref="next"))])

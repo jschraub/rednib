@@ -318,6 +318,12 @@ fn pull_list(
         if data.show_repo && !show_repo {
             spans.push(Span::styled(format!("{project} "), secondary));
         }
+        if let Some(m) = &data.stack {
+            spans.push(Span::styled(
+                format!("Stack #{}  {}/{}  ", m.number, m.position, m.size),
+                secondary,
+            ));
+        }
         if !data.badges.is_empty() {
             spans.push(Span::raw(safe(&data.badges)).bold());
         }
@@ -1024,6 +1030,43 @@ fn review(
         (Rect::default(), area)
     };
     if !tree.is_empty() {
+        let mut tree = tree;
+        if let Some(member) = crate::controls::membership(app)
+            && tree.height >= 5
+        {
+            let mut line = |text: String, command: Command| {
+                let rect = Rect { height: 1, ..tree };
+                clipped(frame, rect, Line::from(text), c.prefs.theme == Theme::Ascii);
+                hits.add(rect, Target::Shortcut(command));
+                tree.y += 1;
+                tree.height -= 1;
+            };
+            line(
+                format!(
+                    " {} Stack #{}",
+                    if c.stack_expanded { "-" } else { "+" },
+                    member.number
+                ),
+                Command::Stack,
+            );
+            if c.stack_expanded {
+                for next in [false, true] {
+                    if let Some(row) = crate::controls::neighbor(app, next) {
+                        let command = Command::StackStep(next);
+                        let binding = c.binding(app, command);
+                        line(
+                            format!(
+                                " {} #{}  {}",
+                                binding.keys.first().map_or("", String::as_str),
+                                row.number.unwrap_or_default(),
+                                safe(&row.title)
+                            ),
+                            command,
+                        );
+                    }
+                }
+            }
+        }
         c.rendered_files = tree.width;
         let patches = change.comparison.as_ref().filter(|_| {
             tree.width >= 40 && change.tree_revision.is_none() && !view.options.no_renames
@@ -1777,7 +1820,13 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         |row| {
             row.number.map_or_else(
                 || safe(&row.project),
-                |n| format!("{}{n}", if controls.gitlab { '!' } else { '#' }),
+                |n| {
+                    if let Some(m) = crate::controls::membership(app) {
+                        format!("#{n}  Stack {}/{}", m.position, m.size)
+                    } else {
+                        format!("{}{n}", if controls.gitlab { '!' } else { '#' })
+                    }
+                },
             )
         },
     );

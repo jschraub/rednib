@@ -44,6 +44,8 @@ pub enum Command {
     RemoveRecent,
     Startup,
     Skills,
+    Stack,
+    StackStep(bool),
     AnalyzeSkills,
     AnnotationHints,
     Monitored,
@@ -100,7 +102,9 @@ impl Binding {
             | TogglePin
             | Refresh
             | Review(Action::TogglePreview) => "Inbox",
-            Questions | Feedback | Summary | Skills | AnalyzeSkills => "Review",
+            Questions | Feedback | Summary | Skills | AnalyzeSkills | Stack | StackStep(_) => {
+                "Review"
+            }
             Find | FindChange | FindRepo | Next | Previous => "Search",
             Fold | Split | DiffSigns | AnnotationHints => "Diff",
             Explore("threads") => "Discussions",
@@ -132,6 +136,8 @@ impl Binding {
             Task(task) => task.description(),
             Startup => "Choose what opens when you launch RedNib in this workspace.",
             Skills => "Search, edit and decide which personal review guidance to keep.",
+            Stack => "Expand or collapse the stack navigator above Files.",
+            StackStep(_) => "Move one position in the stack. Leave review tabs unchanged.",
             AnalyzeSkills => {
                 "Select your feedback, notes and questions to suggest a repository rule."
             }
@@ -289,6 +295,15 @@ impl Binding {
             return Some("Open Repositories first");
         }
         match self.command {
+            Command::Stack if pane.is_none() || membership(app).is_none() => {
+                Some("Open a stacked pull request")
+            }
+            Command::StackStep(next) if neighbor(app, next).is_none() => {
+                Some("No adjacent stack member in this view")
+            }
+            Command::StackStep(_) if controls.sending() || controls.explorer.preview.is_some() => {
+                Some("Finish the current operation first")
+            }
             Command::AgentQueue(action)
                 if !app.state.index(&app.changes).is_some_and(|i| {
                     controls.findings.queue_action_available(
@@ -458,6 +473,9 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
     use Action::*;
     use Command::*;
     let mut entries = vec![
+        (Stack,"Toggle stack navigator","expand collapse files",""),
+        (StackStep(false),"Previous stack member","parent pull request","{"),
+        (StackStep(true),"Next stack member","child pull request","}"),
         (AnalyzeSkills,"Suggest a review skill","preferences analyze feedback comments notes questions",""),
         (Skills,"Review skill recommendations","preferences personal guidance suggestions approve disapprove modify",""),
         (AnnotationHints,"Annotation hints","display markers summaries comments notes asks instructions findings density preview lines",""),
@@ -871,7 +889,34 @@ pub enum Exit {
     Waiting,
     Confirmed,
 }
+pub fn membership(app: &App) -> Option<&rednib_core::inbox::Membership> {
+    app.changes[app.state.index(&app.changes)?]
+        .inbox_row
+        .as_ref()?
+        .stack
+        .as_ref()
+}
+pub fn neighbor(app: &App, next: bool) -> Option<&rednib_core::Change> {
+    let current = &app.changes[app.state.index(&app.changes)?];
+    let member = membership(app)?;
+    let position = if next {
+        member.position.checked_add(1)?
+    } else {
+        member.position.checked_sub(1)?
+    };
+    app.changes.iter().find(|row| {
+        row.project == current.project
+            && row
+                .inbox_row
+                .as_ref()
+                .and_then(|r| r.stack.as_ref())
+                .is_some_and(|m| m.id == member.id && m.position == position)
+    })
+}
+
 pub struct Controls {
+    pub stack_expanded: bool,
+    pub stack_step: Option<bool>,
     pub skills: Option<crate::skills::Panel>,
     pub exit: Option<Exit>,
     pub questions: crate::questions::Panel,
@@ -937,6 +982,8 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             skills: None,
+            stack_expanded: false,
+            stack_step: None,
             feedback: None,
             summary: None,
             board: Default::default(),
@@ -1348,6 +1395,8 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
+            Command::Stack => self.stack_expanded = !self.stack_expanded,
+            Command::StackStep(next) => self.stack_step = Some(next),
             Command::Skills => self.open_skills(),
             Command::AnalyzeSkills => self.analyze_skills(),
             Command::Startup | Command::AnnotationHints => {
