@@ -23,7 +23,7 @@ pub struct List(Vec<Recommendation>);
 
 pub enum Action {
     Suggest {
-        review: i64,
+        reviews: Vec<i64>,
         repository: Option<String>,
         wording: String,
         reason: String,
@@ -51,11 +51,16 @@ impl List {
     pub fn apply(&mut self, action: Action) -> Result<(), &'static str> {
         match action {
             Action::Suggest {
-                review,
+                mut reviews,
                 repository,
                 wording,
                 reason,
             } => {
+                reviews.sort_unstable();
+                reviews.dedup();
+                if reviews.is_empty() {
+                    return Err("Select reviewer activity");
+                }
                 let wording = checked(wording)?;
                 let reason = checked(reason)?;
                 let same = |s: &str| s.split_whitespace().eq(wording.split_whitespace());
@@ -64,16 +69,16 @@ impl List {
                     .iter_mut()
                     .find(|r| r.repository == repository && (same(&r.original) || same(&r.wording)))
                 {
-                    if !item.reviews.contains(&review) {
-                        item.reviews.push(review)
-                    }
+                    item.reviews.extend(reviews);
+                    item.reviews.sort_unstable();
+                    item.reviews.dedup();
                 } else {
                     self.0.push(Recommendation {
                         original: wording.clone(),
                         wording,
                         reason,
                         repository,
-                        reviews: vec![review],
+                        reviews,
                         decision: Decision::Pending,
                     });
                 }
@@ -95,12 +100,21 @@ impl List {
 fn edits_invalidate_approval_and_repeat_evidence_preserves_decisions() {
     let mut list = List::default();
     let suggest = |review, repository, wording: &str| Action::Suggest {
-        review,
+        reviews: vec![review],
         repository,
         wording: wording.into(),
         reason: "Repeated parser review".into(),
     };
     let rule = "Check malformed input";
+    assert!(
+        list.apply(Action::Suggest {
+            reviews: vec![],
+            repository: None,
+            wording: rule.into(),
+            reason: "missing".into()
+        })
+        .is_err()
+    );
     list.apply(suggest(1, None, rule)).unwrap();
     list.apply(Action::Decide(0, Decision::Approved)).unwrap();
     let edit = "Check malformed input.\nInclude truncated records.";

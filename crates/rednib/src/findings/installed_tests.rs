@@ -397,6 +397,8 @@ fn check_skill(c: &mut Controls, app: &mut App, root: &Path) {
     work.items[0].original.path = ".env".into();
     c.analyze_skills();
     assert!(draw(c, app).contains("Save a comment"));
+    c.skill_key(Char('r').into());
+    assert!(draw(c, app).contains("No other reviews"));
     c.skill_key(Esc.into());
     c.local.active.as_mut().unwrap().work = saved;
     let db = c.local.db.take();
@@ -405,22 +407,36 @@ fn check_skill(c: &mut Controls, app: &mut App, root: &Path) {
     assert!(c.skills.is_none());
     c.storage = None;
     c.local.db = db;
+    let owner = c.reviewer().unwrap();
+    let original = c.local.active.as_ref().unwrap();
+    let mut other = original.source.clone();
+    other.id += 10000;
+    let mut note = original.work.items[0].clone();
+    note.destination = rednib_core::annotation::Destination::Note;
+    note.text = "Check indexing on empty input".into();
+    let db = c.local.db.as_mut().unwrap();
+    let mut second = db.start(&owner, &other, &Default::default()).unwrap();
+    second.work.items.push(note.clone());
+    note.text = "Never include this note".into();
+    second.work.items.push(note);
+    db.save(&mut second).unwrap();
+    db.start("gitlab:999", &other, &Default::default()).unwrap();
     let _ = c.invoke(app, Command::AnalyzeSkills);
     assert!(draw(c, app).contains("0 selected"));
-    for key in [
-        Enter,
-        PageDown,
-        PageUp,
-        Down,
-        Up,
-        Down,
-        Char(' '),
-        Enter,
-        Enter,
-    ] {
+    for key in [Enter, PageDown, PageUp, Down, Up, Down, Char(' '), Enter] {
+        c.skill_key(key.into());
+    }
+    assert!(draw(c, app).contains("Questions alone"));
+    for key in [Char('r'), Char(' '), Char('r'), Char('w'), Enter, Enter] {
         c.skill_key(key.into());
     }
     let screen = draw(c, app);
+    assert!(
+        screen.contains("Workspace")
+            && screen.contains("Check indexing on empty input")
+            && !screen.contains("Never include this note"),
+        "{screen}"
+    );
     assert!(
         screen.contains("Check bounds") && screen.contains("Send to agent"),
         "{screen}"
@@ -447,8 +463,34 @@ fn check_skill(c: &mut Controls, app: &mut App, root: &Path) {
         "{screen}"
     );
     assert!(!c.poll_skill());
+    let (_, list) = c
+        .local
+        .db
+        .as_ref()
+        .unwrap()
+        .recommendations(&owner)
+        .unwrap();
+    assert_eq!(
+        list.items()[0].reviews,
+        [c.local.active.as_ref().unwrap().id, second.id]
+    );
+    assert!(list.items()[0].repository.is_none());
     c.skill_key(Esc.into());
     c.analyze_skills();
+    for key in [Down, Char(' '), Char('r'), Char(' '), Enter] {
+        c.skill_key(key.into());
+    }
+    c.skill_key(send);
+    let db = c.local.db.as_mut().unwrap();
+    second = db.claim(second.id, false).unwrap();
+    db.save(&mut second).unwrap();
+    db.claim(c.local.active.as_ref().unwrap().id, false)
+        .unwrap();
+    until(|| c.poll_skill());
+    assert!(draw(c, app).contains("Sources changed"));
+    c.skill_key(send);
+    assert!(draw(c, app).contains("reopen analysis"));
+    c.skill_key(Esc.into());
     c.skill_key(Esc.into());
     assert!(c.skills.is_none());
 }

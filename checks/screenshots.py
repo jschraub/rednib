@@ -177,6 +177,33 @@ def gitlab(binary, open_diff=False, threads=False, submission=False):
     return {"gitlab": screen.image()}
 
 
+def skill_sources(binary):
+    from installed import recording_host, service
+    from terminal import config, headers, palette_action, paste
+    screen = Screen()
+    with tempfile.TemporaryDirectory() as directory, recording_host("agent") as host:
+        home = Path(directory)
+        config(home, '[review]\nmodel="openai/fixture"\n')
+        args = [binary.resolve(), "--ignored", "--exact", "manual_review", "--nocapture"]
+        with service(home, False), session(args, home, port=host.server_port, opencode="fake") as (fd, _, data):
+            headers[fd] = bytearray(data)
+            completed(fd, data, lambda d: b"TestReview" in d)
+            completed(fd, step(fd, b"\r"), lambda d: b"example.rs" in d)
+            step(fd, b"c")
+            paste(fd, b"Check indexing on empty input")
+            step(fd, b"\x13")
+            palette_action(fd, b"suggest a review skill")
+            step(fd, b" ")
+            step(fd, b"w")
+            step(fd, b"\r")
+            screen.update(bytes(headers.pop(fd)).split(b"\x1b[?1049h", 1)[1])
+            step(fd, b"\x1b")
+            step(fd, b"\x1b")
+            os.write(fd, b"q")
+        assert not host.writes and not (home / "requests").exists()
+    return {"skill-sources": screen.image()}
+
+
 def screenshots(binary, verify, scene=None):
     scene = scene or capture
     images = scene(binary)
@@ -208,6 +235,7 @@ if __name__ == "__main__":
     parser.add_argument("--gitlab-submission", action="store_true", help="preview a simulated GitLab review")
     parser.add_argument("--gitlab-ready", action="store_true", help="select the explicit comment verdict")
     parser.add_argument("--gitlab-single", action="store_true", help="preview one selected GitLab note")
+    parser.add_argument("--skill-sources", action="store_true", help="use --binary with the rednib test executable")
     args = parser.parse_args()
     scene = gitlab if args.gitlab else capture
     if args.gitlab_diff:
@@ -220,6 +248,8 @@ if __name__ == "__main__":
         scene = lambda binary: gitlab(binary, True, submission="ready")
     if args.gitlab_single:
         scene = lambda binary: gitlab(binary, True, submission="single")
+    if args.skill_sources:
+        scene = skill_sources
     images = screenshots(args.binary, args.verify, scene)
     if args.before:
         before = screenshots(args.before, args.verify, scene)
