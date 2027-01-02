@@ -38,6 +38,8 @@ class Host(BaseHTTPRequestHandler):
                 self.server.accepted.set()
                 assert self.server.release.wait(5)
             target = path.split("/compare/")[1].split("...")[0]
+            if getattr(self.server, "single_origin", False) and target != base:
+                return self.reply(dict(base_commit=dict(sha=target), merge_base_commit=dict(sha=target), files=[]))
             self.reply(dict(base_commit=dict(sha=target), merge_base_commit=dict(sha=base),
                             files=[dict(filename="example.rs", status="modified",
                                         patch=getattr(self.server, "patch", "@@ -1 +1 @@\n-old\n+new"))]))

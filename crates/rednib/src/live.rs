@@ -2121,12 +2121,17 @@ fn gitlab_inbox_keeps_cached_rows_separate_from_github() {
                 }
                 let body = if request.starts_with("GET /user ") {
                     r#"{"id":7,"login":"sam"}"#
+                } else if request.contains("/pulls/12 ") {
+                    r#"{"id":31,"number":12,"state":"open","title":"First member","user":{"login":"sam"},"draft":false,"created_at":"","updated_at":"","labels":[],"requested_reviewers":[],"assignees":[],
+                    "base":{"ref":"main","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":{"id":1,"full_name":"team/api"}},"head":{"ref":"one","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}"#
                 } else if request.contains("/stacks/17 ") {
                     r#"{"id":42,"number":17,"open":true,"base":{"ref":"main"},"pull_requests":[
                     {"id":31,"number":12,"state":"open","base":{"ref":"main","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":{"id":1}},"head":{"ref":"one","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","repo":{"id":1}}},
                     {"id":32,"number":13,"state":"open","base":{"ref":"one","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","repo":{"id":1}},"head":{"ref":"two","sha":"cccccccccccccccccccccccccccccccccccccccc","repo":{"id":1}}}]}"#
                 } else if request.contains("/compare/aaaaaaaa") {
                     r#"{"base_commit":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"merge_base_commit":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"files":[{"filename":"vendor/lib.rs","status":"modified","patch":"@@ -1 +1 @@\n-old\n+new"},{"filename":"main.rs","status":"modified","patch":"@@ -1 +1 @@\n-old\n+new"}]}"#
+                } else if request.contains("/compare/bbbbbbbb") && request.contains("...cccccccc") {
+                    r#"{"base_commit":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"merge_base_commit":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"files":[]}"#
                 } else if request.contains("/git/trees/aaaaaaaa") {
                     "{}"
                 } else if request.contains("/git/trees/ffffffff") {
@@ -3326,6 +3331,14 @@ fn check_combined(live: &mut Live, app: &mut App, c: &mut Controls) {
     assert!(result.unwrap_err().contains("Read-only") && c.local.editor.is_none());
     assert!(app.changes[0].files[0].lines.is_empty());
     assert!(!app.changes[0].files[1].lines.is_empty());
+    let _ = c.invoke(app, Command::StackOrigin);
+    assert!(c.notice.contains("visible patch"), "{}", c.notice);
+    app.state.review.as_mut().unwrap().open = 1;
+    let _ = c.invoke(app, Command::StackOrigin);
+    assert!(wait(app, c).contains("from #12"));
+    app.changes[0].comparison.as_mut().unwrap().files[1].patch = Some("different".into());
+    let _ = c.invoke(app, Command::StackOrigin);
+    assert!(wait(app, c).contains("Origin uncertain"));
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 24)).unwrap();
     terminal
         .draw(|f| crate::ui::draw(f, app, c, &mut Default::default()))
@@ -3405,6 +3418,23 @@ fn check_combined(live: &mut Live, app: &mut App, c: &mut Controls) {
     assert!(wait(app, c).contains("Unexpected GitHub"));
     live.pulls.pop();
     assert!(live.combined(app, c).is_err());
+    let row = &mut app.changes[0];
+    row.comparison = Some(rednib_core::comparison::Comparison {
+        files: vec![],
+        truncated: false,
+        pins: rednib_core::comparison::Pins {
+            head: "a".repeat(40).try_into().unwrap(),
+            target: "a".repeat(40).try_into().unwrap(),
+            base: "a".repeat(40).try_into().unwrap(),
+        },
+    });
+    c.explorer
+        .action(row, app.state.review.as_mut().unwrap(), "since start")
+        .unwrap();
+    let note = wait(app, c);
+    assert!(note.contains("Read-only comparison"), "{note}");
+    assert!(!c.explorer.can_identify());
+    assert!(c.explorer.back(app));
 }
 
 #[cfg(test)]

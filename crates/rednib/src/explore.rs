@@ -116,7 +116,12 @@ struct Snapshot {
     listing: Option<Listing>,
 }
 enum Response {
-    Revision(Box<(Change, rednib_core::inbox::Pull)>, String, bool),
+    Revision(
+        Box<(Change, rednib_core::inbox::Pull)>,
+        String,
+        bool,
+        Option<rednib_infra::github::stacks::Stack>,
+    ),
     Inspect(usize, Diff),
     Matches(Commit, Vec<Diff>, String),
     Source(Commit, Side, Diff, usize),
@@ -137,6 +142,7 @@ impl Drop for Job {
 }
 #[derive(Default)]
 pub struct Explorer {
+    stack: Option<rednib_infra::github::stacks::Stack>,
     pub stack_changed: bool,
     pub gitlab: bool,
     pub prior_progress: Option<rednib_core::session::Progress>,
@@ -175,6 +181,30 @@ fn full(path: String, side: Side, bytes: Vec<u8>) -> Result<Diff, String> {
     })
 }
 impl Explorer {
+    pub fn can_identify(&self) -> bool {
+        self.stack.is_some() && self.preview.is_some() && !self.stack_changed && self.job.is_none()
+    }
+    pub fn identify(&mut self, v: &Review, current: &Change) -> Result<String, &'static str> {
+        let stack = self.stack.clone().ok_or("Open a combined comparison")?;
+        let access = self.access.clone().ok_or("Reconnect to GitHub")?;
+        let patch = current
+            .comparison
+            .as_ref()
+            .and_then(|diff| diff.files.get(v.open))
+            .filter(|p| p.patch.is_some() && !p.withheld(&access.policy.collapse))
+            .ok_or("Select a visible patch")?
+            .clone();
+        self.start(v, move |stop| {
+            let api = access.connect(stop)?;
+            let origin = stack.origin(&api, &patch).map_err(|e| e.advice())?;
+            Ok(Response::Note(match origin {
+                Some(n) => format!("Changed lines from #{n} / Esc to return and choose the member"),
+                None => "Origin uncertain / choose a member and line before commenting".into(),
+            }))
+        });
+        self.job.as_mut().unwrap().combined = true;
+        Ok("Checking member patches / Esc Cancel".into())
+    }
     pub fn invalidate_stack(&mut self) {
         self.stack_changed = true;
         if self.job.as_ref().is_some_and(|job| job.combined) {
@@ -237,7 +267,12 @@ impl Explorer {
                 comparison: Some(diff),
                 ..Default::default()
             };
-            Ok(Response::Revision(Box::new((row, access.pull)), note, true))
+            Ok(Response::Revision(
+                Box::new((row, access.pull)),
+                note,
+                true,
+                Some(stack),
+            ))
         });
         self.job.as_mut().unwrap().combined = true;
         Ok("Checking stack revisions / Esc Cancel".into())
@@ -323,6 +358,7 @@ impl Explorer {
             return true;
         }
         if let Some((source, view)) = self.preview.take() {
+            self.stack = None;
             self.prior_progress = None;
             app.changes[i] = source;
             app.state.review = Some(view);
@@ -408,7 +444,7 @@ impl Explorer {
                         })
                         .collect();
                     row.comparison = Some(diff);
-                    Ok(Response::Revision(Box::new((row, pull)), note, false))
+                    Ok(Response::Revision(Box::new((row, pull)), note, false, None))
                 });
                 return Ok("Checking GitLab revision / Esc Cancel".into());
             }
@@ -477,7 +513,12 @@ impl Explorer {
                     })
                     .collect();
                 row.comparison = Some(diff);
-                Ok(Response::Revision(Box::new((row, pull)), note, preview))
+                Ok(Response::Revision(
+                    Box::new((row, pull)),
+                    note,
+                    preview,
+                    None,
+                ))
             });
             return Ok("Checking revision / Esc Cancel".into());
         }
@@ -827,7 +868,7 @@ impl Explorer {
         Some(match result {
             Err(e) => e,
             Ok(Response::Note(note)) => note,
-            Ok(Response::Revision(row, note, preview)) => {
+            Ok(Response::Revision(row, note, preview, stack)) => {
                 if row.0.id != c.id || row.0.project != c.project {
                     return Some("Cancelled after switching reviews".into());
                 }
@@ -836,6 +877,7 @@ impl Explorer {
                         return Some("No changes in this comparison".into());
                     }
                     self.preview_revision(c, v, row.0, None);
+                    self.stack = stack;
                 } else {
                     self.pending = Some(*row)
                 }
