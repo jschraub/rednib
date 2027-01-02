@@ -313,8 +313,13 @@ fn pull_list(
                     .is_none_or(|prev| prev.id != m.id);
             if leader {
                 let symbol = if data.folded { "+" } else { "-" };
+                let label = if data.stack_pinned {
+                    "Pinned stack"
+                } else {
+                    "Stack"
+                };
                 spans.push(Span::styled(
-                    format!("{symbol} Stack #{}  ", m.number),
+                    format!("{symbol} {label} #{}  ", m.number),
                     secondary,
                 ));
                 hits.add(
