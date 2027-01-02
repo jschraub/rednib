@@ -759,7 +759,12 @@ impl Controls {
             return Ok(String::new());
         }
         if action != "start" {
-            return self.explorer.action(c, v, action);
+            return self.explorer.workspace_action(
+                c,
+                v,
+                action,
+                self.storage.as_deref().unwrap_or("default"),
+            );
         }
         if self.local.active.is_none() {
             let reviewer = self.reviewer().ok_or("Wait for a verified comparison")?;

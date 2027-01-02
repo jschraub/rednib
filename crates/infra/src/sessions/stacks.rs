@@ -65,25 +65,57 @@ pub struct Round {
     pub findings: Option<u32>,
 }
 
-pub fn rounds(
-    dir: &Path,
-    reviewer: &str,
-    repo: &str,
-    ids: &[u64],
-) -> io::Result<BTreeMap<String, Round>> {
+fn reader(dir: &Path) -> io::Result<Option<Connection>> {
     use rusqlite::OpenFlags as Flags;
-    let path = dir.join("reviews.sqlite");
-    if !path.try_exists()? {
-        return Ok(BTreeMap::new());
+    if !dir.join("reviews.sqlite").try_exists()? {
+        return Ok(None);
     }
-    // SQLite NOFOLLOW checks every path component. Resolve directory aliases
-    // such as macOS /var, while leaving the database itself unresolved.
+    // Resolve directory aliases such as macOS /var, never the database itself.
     let db = Connection::open_with_flags(
         dir.canonicalize()?.join("reviews.sqlite"),
         Flags::SQLITE_OPEN_READ_ONLY | Flags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(Error::other)?;
     db.busy_timeout(Duration::ZERO).map_err(Error::other)?;
+    Ok(Some(db))
+}
+
+pub fn completed_head(
+    dir: &Path,
+    reviewer: &str,
+    pull: &rednib_core::inbox::Pull,
+) -> io::Result<Option<rednib_core::comparison::Commit>> {
+    let Some(db) = reader(dir)? else {
+        return Ok(None);
+    };
+    let head: Option<String> = db
+        .query_row(
+            "SELECT json_extract(source,'$.comparison.pins.head') FROM reviews
+         WHERE reviewer=? AND repo=? AND proposal=? AND state='completed'
+         AND CAST(json_extract(source,'$.number') AS TEXT)=? ORDER BY id DESC LIMIT 1",
+            params![
+                reviewer,
+                pull.repo,
+                pull.id.to_string(),
+                pull.number.to_string()
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Error::other)?;
+    head.map(|id| id.try_into().map_err(Error::other))
+        .transpose()
+}
+
+pub fn rounds(
+    dir: &Path,
+    reviewer: &str,
+    repo: &str,
+    ids: &[u64],
+) -> io::Result<BTreeMap<String, Round>> {
+    let Some(db) = reader(dir)? else {
+        return Ok(BTreeMap::new());
+    };
     let mut query=db.prepare("SELECT proposal,state,json_extract(source,'$.comparison.pins.head'),
         json_extract(source,'$.comparison.pins.target'),coalesce(json_extract(source,'$.target'),''),
         json_array_length(work,'$.discussion.threads'),json_array_length(work,'$.agent_report.findings')
@@ -116,6 +148,11 @@ fn read_only_progress_tracks_rounds_and_accounts() {
     let dir = home.path();
     let read = |who, ids: &[u64]| rounds(dir, who, "org/ui", ids).unwrap();
     assert!(read("github:7", &[9]).is_empty());
+    assert!(
+        completed_head(dir, "github:7", &Default::default())
+            .unwrap()
+            .is_none()
+    );
     assert!(!dir.join("reviews.sqlite").exists());
     let mut db = Journal::open(dir).unwrap();
     let mut row = super::tests::fixture();
@@ -213,6 +250,16 @@ fn read_only_progress_tracks_rounds_and_accounts() {
     db.finish(&mut session, false).unwrap();
     assert_eq!(read("github:7", &[9])["9"].state, "completed");
     let mut next = db.start("github:7", &row, &Review::default()).unwrap();
+    assert_eq!(
+        completed_head(dir, "github:7", &pull)
+            .unwrap()
+            .unwrap()
+            .id(),
+        pull.revision
+    );
+    assert!(completed_head(dir, "github:8", &pull).unwrap().is_none());
+    pull.number += 1;
+    assert!(completed_head(dir, "github:7", &pull).unwrap().is_none());
     assert_eq!(read("github:7", &[9])["9"].state, "open");
     db.finish(&mut next, true).unwrap();
     assert_eq!(read("github:7", &[9])["9"].state, "completed");

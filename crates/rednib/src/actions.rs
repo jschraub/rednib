@@ -117,6 +117,9 @@ impl Task {
     pub fn description(self) -> &'static str {
         match self.action {
             "connect" => "Use an existing GitHub sign-in.",
+            "since completed" => {
+                "Compare the last completed local round with this pinned GitHub head."
+            }
             "stack-note" => {
                 "Keep feedback privately in the original review. Choose a member and use Place stack note."
             }
@@ -192,6 +195,15 @@ impl Task {
                 Some("Formal change requests unavailable / choose Comment only explicitly")
             }
             _ if self.action == "positions" && !c.gitlab => Some("Open a GitLab merge request"),
+            _ if self.action == "since completed"
+                && (c.gitlab
+                    || c.explorer
+                        .access
+                        .as_ref()
+                        .is_none_or(|a| a.archive.is_some())) =>
+            {
+                Some("Open a connected GitHub review")
+            }
             Scope::Inbox if app.state.review.is_some() => Some("Return to the inbox"),
             Scope::Inbox if self.action != "connect" && !c.connected_inbox => {
                 Some("Connect a GitHub account")
@@ -473,6 +485,12 @@ pub fn register(entries: &mut Vec<Binding>) {
     add(Review, "Toggle blank lines", "blank", Run);
     add(Review, "Remember diff settings", "remember", Run);
     add(Review, "Changes since review start", "since start", Run);
+    add(
+        Review,
+        "Changes since last completed review",
+        "since completed",
+        Run,
+    );
     add(Review, "Inspect commit", "commit", Value("Full commit ID"));
     add(
         Review,

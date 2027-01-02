@@ -367,15 +367,26 @@ impl Explorer {
         }
         false
     }
+    #[cfg(test)]
     pub fn action(
         &mut self,
         c: &mut Change,
         v: &mut Review,
         action: &str,
     ) -> Result<String, String> {
+        self.workspace_action(c, v, action, "default")
+    }
+    pub fn workspace_action(
+        &mut self,
+        c: &mut Change,
+        v: &mut Review,
+        action: &str,
+        workspace: &str,
+    ) -> Result<String, String> {
         if action == "revisions"
             || action == "delta"
             || action == "since start"
+            || action == "since completed"
             || action.starts_with("compare ")
             || action.starts_with("commit ")
         {
@@ -393,6 +404,14 @@ impl Explorer {
                 .clone()
                 .unwrap_or_else(|| pins.head.clone());
             let cmd = action.to_owned();
+            if cmd == "since completed"
+                && (access.pull.id != c.id
+                    || access.repo != c.project
+                    || Some(access.pull.number) != c.number)
+            {
+                return Err("Reopen the original member".into());
+            }
+            let workspace = workspace.to_owned();
             if access.store.is_gitlab() {
                 if cmd != "revisions" || access.archive.is_some() {
                     return Err("Open a connected GitLab review to check revisions".into());
@@ -449,6 +468,26 @@ impl Explorer {
                 return Ok("Checking GitLab revision / Esc Cancel".into());
             }
             self.start(v, move |stop| {
+                let prior = if cmd == "since completed" {
+                    let dir = crate::settings::location("XDG_STATE_HOME", ".local/state")
+                        .ok_or("No state directory")?
+                        .join(workspace);
+                    let prior = rednib_infra::sessions::stacks::completed_head(
+                        &dir,
+                        &access.reviewer(),
+                        &access.pull,
+                    )
+                    .map_err(|_| "Cannot read completed reviews")?
+                    .ok_or("No completed review for this PR")?;
+                    if prior == pins.head {
+                        return Ok(Response::Note(
+                            "No changes since last completed review".into(),
+                        ));
+                    }
+                    Some(prior)
+                } else {
+                    None
+                };
                 let api = access.connect(stop)?;
                 let mut pull = api
                     .pull(&access.repo, access.pull.number)
@@ -458,6 +497,14 @@ impl Explorer {
                 }
                 let preview = cmd != "revisions";
                 match cmd.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    ["since", "completed"] => {
+                        pull.target_revision = prior
+                            .as_ref()
+                            .ok_or("Missing completed revision")?
+                            .id()
+                            .into();
+                        pull.revision = pins.head.id().into();
+                    }
                     ["delta"] => pull.target_revision = pins.head.id().into(),
                     ["since", "start"] => pull.target_revision = original.id().into(),
                     ["commit", head] => {
@@ -477,7 +524,12 @@ impl Explorer {
                     _ => return Err("Use compare BASE HEAD or commit SHA".into()),
                 }
                 let diff = api.comparison(&pull).map_err(|e| e.advice())?;
-                let kind = if preview {
+                let kind = if let Some(previous) = prior {
+                    if diff.pins.base != previous || diff.pins.head != pins.head {
+                        return Err("History diverged / inspect the pinned member instead".into());
+                    }
+                    "Since last completed review / Esc Return"
+                } else if preview {
                     "Read-only comparison / Esc Return"
                 } else if target != pull.target {
                     "Retargeted / acknowledgement required"
