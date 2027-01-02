@@ -210,6 +210,7 @@ impl Store {
             ])
             .stdout(Stdio::piped())
             .spawn()?;
+        let mut exhausted = false;
         let result = (|| {
             let mut input = BufReader::new(child.stdout.take().unwrap().take(8_000_000));
             let mut files: Vec<rednib_core::Diff> = vec![];
@@ -225,6 +226,7 @@ impl Store {
                 };
                 let name = take(0)?;
                 let Some((_, path)) = name.split_once(':') else {
+                    exhausted = input.get_ref().limit() > 0;
                     break;
                 };
                 let Ok(number) = take(0)?.parse::<usize>() else {
@@ -252,8 +254,15 @@ impl Store {
             }
             Ok(files)
         })();
-        let _ = child.kill();
-        child.wait()?;
+        // A bounded read can leave Git blocked on its output pipe. Only a
+        // natural EOF gives us a meaningful grep exit status (1 = no hits).
+        if !exhausted {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        if exhausted && !matches!(status.code(), Some(0 | 1)) {
+            return Err(io::Error::other("Cached Git search failed"));
+        }
         result
     }
     pub fn remember(&self, pins: &Pins) -> io::Result<()> {
@@ -621,6 +630,16 @@ pub(crate) mod tests {
             store.search(&pins.head, "original", &stop).unwrap()[0].lines[0].after,
             Some(1)
         );
+        assert!(
+            store
+                .search(&pins.head, "absent", &stop)
+                .unwrap()
+                .is_empty()
+        );
+        let missing = Commit::try_from("a".repeat(40)).unwrap();
+        assert!(store.search(&missing, "original", &stop).is_err());
+        stop.store(true, Ordering::Relaxed);
+        assert!(store.search(&pins.head, "original", &stop).is_err());
     }
     #[test]
     fn inherited_descriptor_cannot_extend_a_finished_mutation() {
