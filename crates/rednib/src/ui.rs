@@ -1954,6 +1954,47 @@ fn modal_hints(
         shown += 1;
     }
 }
+fn destinations(
+    frame: &mut Frame,
+    inner: &mut Rect,
+    hits: &mut Hits,
+    current: rednib_core::annotation::Destination,
+) {
+    use crossterm::event::{KeyCode, KeyEvent};
+    use rednib_core::annotation::Destination::*;
+    inner.height -= 1;
+    let mut x = inner.x;
+    let y = inner.bottom();
+    let compact = inner.width < 37;
+    let tab = Rect::new(x, y, inner.width.min(6), 1);
+    frame.render_widget(hotkeys("[Tab] "), tab);
+    hits.add(tab, Target::Shortcut(Command::Modal(KeyCode::Tab.into())));
+    x += tab.width;
+    for (dest, label) in [
+        (Comment, "Draft"),
+        (Note, if compact { "Note" } else { "Private note" }),
+        (Instruction, if compact { "Ask" } else { "Question" }),
+    ] {
+        let active = dest == current;
+        let text = if active {
+            format!("[{label}]")
+        } else {
+            format!(" {label} ")
+        };
+        let width = (text.len() as u16).min(inner.right().saturating_sub(x));
+        let area = Rect::new(x, y, width, 1);
+        frame.render_widget(text.fg(annotations::destination_ink(dest)), area);
+        if !active {
+            let key = if current.next() == dest {
+                KeyCode::Tab
+            } else {
+                KeyCode::BackTab
+            };
+            hits.add(area, Target::Shortcut(Command::Modal(KeyEvent::from(key))));
+        }
+        x += width;
+    }
+}
 fn bottom(area: Rect) -> Rect {
     Rect::new(
         area.x.saturating_add(1),
@@ -2374,14 +2415,22 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             label,
             Span::raw(location).fg(Color::Reset),
         ]));
-        let inner = block.inner(area);
+        let mut inner = block.inner(area);
         frame.render_widget(block, area);
-        let actions = controls.modal_actions();
-        let count = if e.preview || e.normal || e.item.replacement.is_some() || e.item.stack_note()
+        let mut actions = controls.modal_actions();
+        if e.selectable() && inner.height >= 2 {
+            destinations(frame, &mut inner, hits, e.item.destination);
+            actions.retain(|a| a.label != "Destination");
+        }
+        if inner.width < 50
+            && let Some(keep) = actions.iter_mut().find(|a| a.label == "Keep unfinished")
         {
-            2
-        } else {
+            keep.label = "Keep";
+        }
+        let count = if actions.get(2).is_some_and(|a| a.keys[0] == "F4") {
             3
+        } else {
+            2
         };
         let (primary, extra) = actions.split_at(count.min(actions.len()));
         modal_hints(frame, bottom(area), hits, primary);
