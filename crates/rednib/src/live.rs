@@ -390,6 +390,17 @@ fn restore_source(
 }
 
 use rednib_infra::sessions::stacks::Round;
+#[derive(Default)]
+pub struct StackPicker {
+    pub heading: String,
+    pub members: Vec<(Change, String)>,
+}
+#[cfg(test)]
+impl StackPicker {
+    fn contains(&self, label: &str) -> bool {
+        self.heading.contains(label) || self.members.iter().any(|(_, s)| s.contains(label))
+    }
+}
 struct StackView {
     rows: Vec<Change>,
     ids: Vec<u64>,
@@ -1458,10 +1469,18 @@ impl Live {
         })
     }
     fn preview_stack(&mut self, app: &App, c: &mut Controls) {
-        let member = crate::controls::membership(app)
-            .filter(|_| app.state.review.is_none() && !app.state.preview_hidden && !c.zoom);
+        let member = crate::controls::membership(app).filter(|_| {
+            app.state.review.is_none()
+                && ((!app.state.preview_hidden && !c.zoom)
+                    || app.changes[app.state.index(&app.changes).unwrap()]
+                        .inbox_row
+                        .as_ref()
+                        .unwrap()
+                        .folded)
+        });
         let Some(member) = member else {
             self.previewed = None;
+            c.continuation = None;
             c.stack_preview = None;
             return;
         };
@@ -1473,6 +1492,7 @@ impl Live {
             return;
         }
         self.previewed = Some((id, std::time::Instant::now()));
+        c.continuation = None;
         c.stack_preview = self.stack_view(app, c).ok().map(|view| {
             let members: Vec<_> = view
                 .ids
@@ -1500,6 +1520,11 @@ impl Live {
                 member.size
             );
             if let Some(saved) = view.saved {
+                let next = members.iter().find(|p| {
+                    saved
+                        .get(&p.id.to_string())
+                        .is_none_or(|r| r.state != "completed" || !same_comparison(p, r))
+                });
                 let done = members
                     .iter()
                     .filter(|p| {
@@ -1508,6 +1533,20 @@ impl Live {
                             .is_some_and(|r| r.state == "completed" && same_comparison(p, r))
                     })
                     .count();
+                let target = next.map_or("All visible complete".into(), |p| {
+                    format!("Continue {prefix}{}", p.number)
+                });
+                c.continuation =
+                    Some((id, format!("{target} · {done}/{} reviewed", members.len())));
+                text.insert_str(
+                    0,
+                    &format!(
+                        "{target} · {} of {} visible · {} hidden\n",
+                        members.len(),
+                        member.size,
+                        (member.size as usize).saturating_sub(members.len())
+                    ),
+                );
                 text += &format!(
                     "\n{done}/{} visible complete\n{}",
                     members.len(),
@@ -1536,10 +1575,15 @@ impl Live {
         let _ = app.dispatch(rednib_core::Action::Open);
         Ok(())
     }
-    fn stack_overview(&self, app: &App, c: &Controls) -> String {
+    fn stack_overview(&self, app: &App, c: &Controls) -> StackPicker {
         let StackView { ids, saved, rows } = match self.stack_view(app, c) {
             Ok(view) => view,
-            Err(reason) => return reason.into(),
+            Err(reason) => {
+                return StackPicker {
+                    heading: reason.into(),
+                    ..Default::default()
+                };
+            }
         };
         let member = crate::controls::membership(app).unwrap();
         let current = &app.changes[app.state.index(&app.changes).unwrap()];
@@ -1556,12 +1600,11 @@ impl Live {
         if saved.is_none() {
             text.push_str("  /  Local progress unavailable");
         }
+        let mut members = vec![];
         for id in ids {
             let p = self.pulls.iter().find(|p| p.id == id).unwrap();
-            let position = rows
-                .iter()
-                .find(|r| r.id == id)
-                .unwrap()
+            let row = rows.iter().find(|r| r.id == id).unwrap();
+            let position = row
                 .inbox_row
                 .as_ref()
                 .unwrap()
@@ -1569,9 +1612,8 @@ impl Live {
                 .as_ref()
                 .unwrap()
                 .position;
-            let marker = if id == current.id { ">" } else { " " };
-            text += &format!(
-                "\n\n{marker} {position:>2}  {}{}  {}\n      {} → {}",
+            let mut label = format!(
+                "{position:>2}  {}{:<5} {}\n      {} → {}",
                 if self.source.gitlab { "!" } else { "#" },
                 p.number,
                 p.title.replace(char::is_control, " "),
@@ -1579,10 +1621,14 @@ impl Live {
                 p.target
             );
             if let Some(rounds) = &saved {
-                text += &format!("\n      {}", round_label(p, rounds.get(&id.to_string())));
+                label += &format!("\n      {}", round_label(p, rounds.get(&id.to_string())));
             }
+            members.push((row.clone(), label));
         }
-        text
+        StackPicker {
+            heading: text,
+            members,
+        }
     }
     fn published(&mut self, app: &mut App, c: &mut Controls) {
         let Some((verdict, count)) = c.board.completed.take() else {
@@ -1652,11 +1698,42 @@ impl Live {
     pub fn after_input(&mut self, app: &mut App, c: &mut Controls) {
         if let Some(request) = c.stack_request.take() {
             use crate::controls::StackRequest;
+            let opening = matches!(request, StackRequest::Member(_));
             match request {
                 StackRequest::Overview => {
-                    c.configuration = Default::default();
-                    c.stack_info = Some(self.stack_overview(app, c));
+                    let picker = self.stack_overview(app, c);
+                    c.configuration.row = picker
+                        .members
+                        .iter()
+                        .position(|(m, _)| Some(m.id) == app.state.selected)
+                        .unwrap_or_default() as u16;
+                    c.configuration.last = picker.members.len().saturating_sub(1) as u16;
+                    c.stack_info = Some(picker);
                     c.inspect = true;
+                }
+                StackRequest::Member(member) => {
+                    let Ok(view) = self.stack_view(app, c) else {
+                        c.notice = "Stack changed / refresh the inbox".into();
+                        return;
+                    };
+                    if !view.ids.contains(&member.id)
+                        || !view.rows.iter().any(|r| same_member(&member, r))
+                    {
+                        c.notice = "Member changed / refresh the inbox".into();
+                        return;
+                    }
+                    if app.state.review.is_some() {
+                        if !c.save_position(app) {
+                            return;
+                        }
+                        crate::leave_review(c, false, false);
+                        self.opened = None;
+                        self.validation = None;
+                        app.state.review = None;
+                    }
+                    app.changes = view.rows;
+                    app.state.selected = Some(member.id);
+                    let _ = app.dispatch(rednib_core::Action::Open);
                 }
                 StackRequest::Combined => {
                     c.notice = self.combined(app, c).unwrap_or_else(str::to_owned)
@@ -1665,7 +1742,9 @@ impl Live {
                     c.notice = self.stack_submission(app, c).unwrap_or_else(|e| e);
                 }
             }
-            return;
+            if !opening {
+                return;
+            }
         }
         if let Some(next) = c.stack_step.take()
             && let Some(destination) = crate::controls::neighbor(app, next)
@@ -3960,6 +4039,47 @@ fn check_stack_navigation(live: &mut Live) {
     );
     let _ = c.key(&mut app, crossterm::event::KeyCode::Esc.into());
     assert!(c.stack_info.is_none());
+    let _ = c.invoke(&mut app, Command::StackOverview);
+    live.after_input(&mut app, &mut c);
+    let _ = c.key(&mut app, crossterm::event::KeyCode::Down.into());
+    assert_eq!(c.configuration.row, 1);
+    let _ = c.key(&mut app, crossterm::event::KeyCode::Enter.into());
+    let previous = live.pulls[1].stack.take();
+    live.after_input(&mut app, &mut c);
+    assert!(c.notice.contains("changed") && app.state.review.is_none());
+    live.pulls[1].stack = previous;
+    let _ = c.invoke(&mut app, Command::StackOverview);
+    live.after_input(&mut app, &mut c);
+    let mut hits = crate::mouse::Hits::default();
+    hits.add(
+        ratatui::layout::Rect::new(0, 0, 6, 2),
+        crate::mouse::Target::Member(1),
+    );
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    for kind in [
+        MouseEventKind::ScrollDown,
+        MouseEventKind::ScrollUp,
+        MouseEventKind::Down(MouseButton::Left),
+    ] {
+        let _ = crate::mouse::Pointer::default().handle(
+            MouseEvent {
+                kind,
+                column: 1,
+                row: 0,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+            &hits,
+            &mut c,
+            &mut app,
+        );
+    }
+    live.after_input(&mut app, &mut c);
+    assert_eq!(app.state.selected, Some(2));
+    assert!(app.state.review.is_some() || live.comparison.is_some());
+    live.comparison = None;
+    live.opened = None;
+    app.state.review = None;
+    app.state.selected = Some(1);
     live.source.uid = Some(7);
     let workspace = tempfile::tempdir().unwrap();
     c.storage = Some(workspace.path().to_string_lossy().into_owned());
@@ -4040,8 +4160,17 @@ fn check_stack_navigation(live: &mut Live) {
     let text = draw(&app, &mut c, 120);
     assert!(text.contains("{ #1") && text.contains("} #3"), "{text}");
     assert!(draw(&app, &mut c, 70).contains("Stack 2/3"));
+    let choose = |c: &mut Controls, app: &mut App, live: &mut Live| {
+        let _ = c.invoke(app, Command::StackOverview);
+        live.after_input(app, c);
+        c.configuration.row = 0;
+        let _ = c.key(app, crossterm::event::KeyCode::Enter.into());
+    };
+    choose(&mut c, &mut app, live);
     live.pulls[0].stack = None;
     live.pulls[1].stack.as_mut().unwrap().size = 4;
+    live.after_input(&mut app, &mut c);
+    assert!(c.notice.contains("Stack changed"));
     assert!(live.stack_overview(&app, &c).contains("Stack changed"));
     live.pulls[1].stack.as_mut().unwrap().size = 3;
     let _ = c.key(&mut app, crossterm::event::KeyCode::Char('}').into());
@@ -4074,11 +4203,14 @@ fn check_stack_navigation(live: &mut Live) {
     restore_source(&mut row, &session, &mut c);
     assert!(row.inbox_row.unwrap().stack.is_some());
     c.local.failed = true;
+    choose(&mut c, &mut app, live);
+    live.after_input(&mut app, &mut c);
+    assert_eq!(app.state.selected, Some(2));
     let _ = c.invoke(&mut app, Command::StackStep(false));
     live.after_input(&mut app, &mut c);
     assert_eq!(app.state.selected, Some(2));
     c.local.failed = false;
-    let _ = c.invoke(&mut app, Command::StackStep(false));
+    choose(&mut c, &mut app, live);
     live.after_input(&mut app, &mut c);
     assert_eq!(app.state.selected, Some(1));
     assert_eq!(live.opened, Some(1));
@@ -4137,6 +4269,12 @@ fn check_folding(
     assert!(app.changes[0].inbox_row.as_ref().unwrap().folded);
     assert!(live.stack_overview(app, c).contains("3 of 3 visible"));
     assert!(draw(app, c, 120).contains("Continue stack"));
+    c.selected_pin = Some(false);
+    let _ = c.invoke(app, Command::TogglePin);
+    assert_eq!(c.submitted.take().as_deref(), Some("pin stack"));
+    app.changes[0].inbox_row.as_mut().unwrap().stack_pinned = true;
+    assert!(draw(app, c, 120).contains("Pinned stack #17"));
+    app.changes[0].inbox_row.as_mut().unwrap().stack_pinned = false;
     check_continue_stack(live, app, c);
     let poll_open = |live: &mut Live, app: &mut App, c: &mut Controls, pull: Pull| {
         let (tx, result) = mpsc::channel();
@@ -4213,6 +4351,15 @@ fn check_continue_stack(live: &mut Live, app: &mut App, c: &mut Controls) {
     let mut db = rednib_infra::sessions::Journal::open(workspace.path()).unwrap();
     let files = App::load(&rednib_infra::Demo).changes[0].files.clone();
     for id in 1..=3 {
+        live.previewed = None;
+        live.preview_stack(app, c);
+        assert!(
+            c.continuation
+                .as_ref()
+                .unwrap()
+                .1
+                .contains(&format!("Continue #{id}"))
+        );
         let _ = c.invoke(app, Command::Review(Action::Open));
         assert_eq!(c.submitted.take(), Some(action.clone()));
         live.action(&action, app, c);
@@ -4238,7 +4385,15 @@ fn check_continue_stack(live: &mut Live, app: &mut App, c: &mut Controls) {
     }
     live.action(&action, app, c);
     assert!(c.notice.contains("All visible"));
+    live.previewed = None;
     live.preview_stack(app, c);
+    assert!(
+        c.continuation
+            .as_ref()
+            .unwrap()
+            .1
+            .contains("All visible complete")
+    );
     assert!(
         c.stack_preview
             .as_ref()

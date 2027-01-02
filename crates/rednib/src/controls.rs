@@ -1045,6 +1045,7 @@ pub fn neighbor(app: &App, next: bool) -> Option<&rednib_core::Change> {
 }
 
 pub enum StackRequest {
+    Member(Box<rednib_core::Change>),
     Overview,
     Submission,
     Combined,
@@ -1069,7 +1070,8 @@ pub struct Controls {
     pub board: crate::board::Board,
     pub local: crate::local::Local,
     pub review_info: bool,
-    pub stack_info: Option<String>,
+    pub stack_info: Option<crate::live::StackPicker>,
+    pub continuation: Option<(u64, String)>,
     pub integration: Option<crate::findings::integration::Panel>,
     pub stack_preview: Option<String>,
     pub explorer: crate::explore::Explorer,
@@ -1136,6 +1138,7 @@ impl Default for Controls {
             local: Default::default(),
             review_info: false,
             stack_info: None,
+            continuation: None,
             integration: None,
             stack_preview: None,
             setup: None,
@@ -1843,6 +1846,13 @@ impl Controls {
             Command::Fold => self.submitted = Some("fold".into()),
             Command::Split => self.prefs.diff.split = !self.prefs.diff.split,
             Command::Queue => self.prompt = Some(String::new()),
+            Command::TogglePin
+                if app.state.index(&app.changes).is_some_and(|i| {
+                    app.changes[i].inbox_row.as_ref().is_some_and(|m| m.folded)
+                }) =>
+            {
+                self.submitted = Some("pin stack".into())
+            }
             Command::TogglePin => self.submitted = Some("toggle pin".into()),
             Command::RemoveRecent => self.submitted = Some("remove recent".into()),
             Command::Refresh => self.submitted = Some("refresh".into()),
@@ -2114,6 +2124,14 @@ impl Controls {
                 return ControlFlow::Continue(());
             }
             match key.code {
+                KeyCode::Enter
+                    if let Some(picker) = &self.stack_info
+                        && let Some((member, _)) =
+                            picker.members.get(self.configuration.row as usize) =>
+                {
+                    self.stack_request = Some(StackRequest::Member(Box::new(member.clone())));
+                    self.inspect = false;
+                }
                 KeyCode::Esc => self.inspect = false,
                 _ if key_name(key).is_some_and(|name| {
                     self.binding(app, Command::Review(Action::Back))

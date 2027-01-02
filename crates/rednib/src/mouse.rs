@@ -12,6 +12,7 @@ use std::{
 pub enum Target {
     Conversation(usize),
     Stack(u64),
+    Member(u16),
     Preference(usize),
     ReviewTab(usize),
     Skill(usize),
@@ -259,6 +260,15 @@ impl Pointer {
                         app,
                         Command::ScrollPreview(if direction == Action::Up { -1 } else { 1 }),
                     );
+                }
+            }
+            Target::Member(i) => {
+                if let Some(direction) = wheel {
+                    c.configuration
+                        .move_by(if direction == Action::Up { -1 } else { 1 });
+                } else {
+                    c.configuration.row = i;
+                    return c.key(app, crossterm::event::KeyCode::Enter.into());
                 }
             }
             Target::Text(first) => {
