@@ -10,6 +10,8 @@ from terminal import FRAME, completed, session, step
 
 
 def capture(binary):
+    if "--submission" in sys.argv:
+        return submission(binary, binary == Path(sys.argv[2]))
     if "--integration" in sys.argv:
         from installed import service, config
         args = [binary.resolve(), "--ignored", "--exact", "manual_review", "--nocapture"]
@@ -209,6 +211,67 @@ def capture(binary):
             os.write(fd, b"q")
         assert not host.writes
         return {"inbox": inbox.image(), "review": review.image()}
+
+
+def submission(binary, consolidated):
+    import json
+    import sqlite3
+    from terminal import DOWN, command, header, headers, palette_action, receive
+    args = [binary.resolve(), "--ignored", "--exact", "manual_review", "--nocapture"]
+    width = 72 if "--narrow" in sys.argv else 120
+    with tempfile.TemporaryDirectory() as home, recording_host("agent-stack") as host:
+        with session(args,home,width,port=host.server_port) as (fd,proc,data):
+            headers[fd] = bytearray(data[data.index(b"\x1b[?1049h"):])
+            def wait(marker):
+                def visible(d):
+                    view = Screen()
+                    view.update(d + FRAME)
+                    return marker in view.text()
+                completed(fd, headers[fd], visible)
+                view = Screen()
+                view.update(headers[fd])
+                return view
+            wait("SecondReview")
+            step(fd,b"\r")
+            wait("example.rs")
+            palette_action(fd, b"stack submission preview" if consolidated else b"submit review")
+            wait("Submission preview")
+            command(fd,b"summary Check the first member")
+            command(fd,b"comment-only")
+            view = wait("Check the first member")
+            assert ("F8 only confirms #9" in view.text()) == consolidated, view.text()
+            assert not host.writes
+            os.write(fd,b"\x1b[19~")
+            receive(fd,b"Reviewed")
+            assert len(host.writes)==1 and "Check the first member" in str(host.writes[0])
+            del headers[fd]
+            proc.terminate()
+        if consolidated:
+            # The loopback GraphQL response still identifies #9. A request
+            # for #10 must reject that identity, even with #9 already sent.
+            with session(args,home,port=host.server_port) as (fd,proc,data):
+                headers[fd] = bytearray(data[data.index(b"\x1b[?1049h"):])
+                wait("SecondReview")
+                if "#10" not in header(headers[fd], target=2):
+                    step(fd,DOWN)
+                step(fd,b"\r")
+                wait("Stack 2/2")
+                palette_action(fd,b"stack submission preview")
+                wait("1 published")
+                wait("Refresh failed")
+                command(fd,b"summary Second member only")
+                command(fd,b"comment-only")
+                step(fd,b"\x1b[19~")
+                assert len(host.writes)==1
+                del headers[fd]
+                proc.terminate()
+            with sqlite3.connect(next(Path(home).rglob("reviews.sqlite"))) as db:
+                rows = db.execute("SELECT state, work FROM reviews ORDER BY id").fetchall()
+                assert len(rows)==2 and rows[0][0]=="completed" and rows[1][0]=="open"
+                assert "Published" in json.loads(rows[0][1])["records"][0]["outcome"]
+                assert not json.loads(rows[1][1])["records"]
+        image = view.image()
+        return {"submission": image.crop((0,0,image.width*width//120,image.height))}
 
 
 if __name__ == "__main__":

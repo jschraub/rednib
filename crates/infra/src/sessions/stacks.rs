@@ -2,6 +2,60 @@
 use super::*;
 use std::collections::BTreeMap;
 
+impl Journal {
+    /// A local snapshot for display. Never build a dispatch plan from peer data.
+    pub fn submission_status(
+        &self,
+        reviewer: &str,
+        p: &rednib_core::inbox::Pull,
+    ) -> io::Result<String> {
+        let snapshot = self.db.unchecked_transaction().map_err(Error::other)?;
+        let row: Option<(i64,String)> = snapshot.query_row(
+            "SELECT id,state FROM reviews WHERE reviewer=? AND repo=? AND proposal=? AND state IN ('open','paused','completed') ORDER BY id DESC LIMIT 1",
+            params![reviewer,p.repo,p.id.to_string()], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(Error::other)?;
+        let Some((id, state)) = row else {
+            return Ok("No local review".into());
+        };
+        let session = self.load(id)?;
+        let source = &session.source;
+        if source.number != Some(p.number)
+            || source.target != p.target
+            || p.outcome.is_some()
+            || source.comparison.as_ref().is_none_or(|d| {
+                d.pins.head.id() != p.revision
+                    || d.pins.target.id() != p.target_revision
+                    || (!p.base_revision.is_empty() && d.pins.base.id() != p.base_revision)
+            })
+        {
+            return Ok("Changed or closed / inspect member".into());
+        }
+        let w = &session.work;
+        let sel = &w.selection;
+        let items: Vec<_> = w
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| sel.includes(w, i + 1, item).then_some(i + 1))
+            .collect();
+        let published = w
+            .records
+            .iter()
+            .filter(|r| r.outcome.published_id().is_some())
+            .count();
+        let verify = w.records.iter().filter(|r| r.needs_check()).count();
+        Ok(format!(
+            "{state} / {} / selected {items:?} / blockers {:?}{} / {published} published / {verify} to verify",
+            sel.verdict.as_ref().map_or("No verdict", |v| v.event()),
+            sel.blocking,
+            if sel.acknowledged {
+                " acknowledged"
+            } else {
+                ""
+            }
+        ))
+    }
+}
+
 pub struct Round {
     pub state: String,
     pub head: Option<String>,
@@ -76,6 +130,79 @@ fn read_only_progress_tracks_rounds_and_accounts() {
         truncated: false,
     });
     let mut session = db.start("github:7", &row, &Review::default()).unwrap();
+    use rednib_core::{
+        annotation::{Destination, Item, Location},
+        publication::{Action, Operation, Outcome, Record, Verdict},
+    };
+    let mut pull = rednib_core::inbox::Pull {
+        id: row.id,
+        repo: row.project.clone(),
+        number: row.number.unwrap(),
+        target: row.target.clone(),
+        revision: "a".repeat(40),
+        target_revision: "b".repeat(40),
+        base_revision: "c".repeat(40),
+        ..Default::default()
+    };
+    assert_eq!(
+        db.submission_status("github:8", &pull).unwrap(),
+        "No local review"
+    );
+    assert!(
+        db.submission_status("github:7", &pull)
+            .unwrap()
+            .contains("No verdict")
+    );
+    let work = &mut session.work;
+    work.selection.verdict = Some(Verdict::Approve);
+    work.selection.blocking.insert(2);
+    work.selection.acknowledged = true;
+    for destination in [
+        Destination::Note,
+        Destination::Comment,
+        Destination::Comment,
+    ] {
+        work.items.push(Item {
+            destination,
+            text: "PRIVATE".into(),
+            original: Location::capture(&row, &Review::default(), "file").unwrap(),
+            link: None,
+            replacement: None,
+            copied_from: None,
+            placement: None,
+        });
+    }
+    work.selection.excluded.insert(3);
+    for outcome in [Outcome::Published("ok".into()), Outcome::Uncertain] {
+        work.records.push(Record {
+            outcome,
+            action: Action {
+                items: vec![],
+                op: Operation::Review {
+                    verdict: None,
+                    comments: vec![],
+                    summary: "PRIVATE".into(),
+                },
+            },
+            prior: vec![],
+            started: 1,
+            head: pull.revision.clone(),
+            reviewer: 7,
+            node: "pr".into(),
+        });
+    }
+    db.save(&mut session).unwrap();
+    let summary = db.submission_status("github:7", &pull).unwrap();
+    assert_eq!(
+        summary,
+        "open / APPROVE / selected [2] / blockers {2} acknowledged / 1 published / 1 to verify"
+    );
+    pull.base_revision = "e".repeat(40);
+    assert!(
+        db.submission_status("github:7", &pull)
+            .unwrap()
+            .contains("Changed")
+    );
     assert!(read("github:8", &[9]).is_empty());
     assert!(read("github:7", &[42]).is_empty());
     let first = read("github:7", &[9]);
