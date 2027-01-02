@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(super) fn exercise_selection(c: &mut Controls) {
     use KeyCode::*;
     use rednib_core::{
