@@ -373,6 +373,24 @@ struct StackView {
     ids: Vec<u64>,
     saved: Option<std::collections::BTreeMap<String, Round>>,
 }
+fn review_url(gitlab: bool, project: &str, number: u64) -> String {
+    if gitlab {
+        format!("https://gitlab.com/{project}/-/merge_requests/{number}")
+    } else {
+        format!("https://github.com/{project}/pull/{number}")
+    }
+}
+#[test]
+fn published_review_links_preserve_host_and_namespace() {
+    assert_eq!(
+        review_url(true, "studio/tools/editor", 42),
+        "https://gitlab.com/studio/tools/editor/-/merge_requests/42"
+    );
+    assert_eq!(
+        review_url(false, "org/ui", 42),
+        "https://github.com/org/ui/pull/42"
+    );
+}
 fn same_comparison(p: &Pull, r: &Round) -> bool {
     r.head.as_deref() == Some(&p.revision)
         && r.target.as_deref() == Some(&p.target_revision)
@@ -1432,10 +1450,10 @@ impl Live {
         }
         use crate::board::After;
         if c.board.after == After::Host {
-            let url = format!(
-                "https://github.com/{}/pull/{}",
-                session.source.project,
-                session.source.number.unwrap_or_default()
+            let url = review_url(
+                self.source.gitlab,
+                &session.source.project,
+                session.source.number.unwrap_or_default(),
             );
             let program = if cfg!(target_os = "macos") {
                 "open"
@@ -2253,6 +2271,30 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
     );
     check_gitlab_threads(&c, &mut app, &fake, &original, &page);
     check_gitlab_updates(&mut c, &mut app, &fake, &original, &page);
+    for opener in [root.join("open"), root.join("xdg-open")] {
+        std::fs::write(&opener, "#!/bin/sh\nprintf %s \"$1\" > \"$HOME/opened\"\n").unwrap();
+        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut finished = Controls::default();
+    finished.local.active = Some(rednib_core::session::Session {
+        id: 1,
+        version: 1,
+        source: app.changes[0].clone(),
+        work: Default::default(),
+    });
+    finished.board.completed = Some((rednib_core::publication::Verdict::Comment, 1));
+    finished.board.after = crate::board::After::Host;
+    let mut isolated = App::load(&rednib_infra::Demo);
+    let opened = live.opened;
+    live.published(&mut isolated, &mut finished);
+    live.opened = opened;
+    let start = std::time::Instant::now();
+    while std::fs::read_to_string(root.join("opened")).unwrap_or_default()
+        != "https://gitlab.com/team/api/-/merge_requests/12"
+    {
+        assert!(start.elapsed().as_secs() < 3);
+        std::thread::yield_now();
+    }
     let mut moved = live.pulls.clone();
     moved[0].target_revision = "d".repeat(40);
     live.accept_metadata(moved, &app, &mut c);

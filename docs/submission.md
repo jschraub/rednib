@@ -48,6 +48,8 @@ Esc stops subsequent actions. A change in identity, permissions, version or disc
 
 Linux coverage uses a disposable `glab` and simulated responses. Live validation requires separate authorization.
 
+Run `cargo build --locked --bin rednib` and `python3 checks/terminal.py target/debug/rednib` to exercise both hosts without installed agents. The GitLab walkthrough opens `studio/tools/editor!42`, saves feedback, resumes locally with `glab` absent, reconnects and confirms a deleted-line comment and a reply. It checks both receipts, private and excluded text, the next push and reopening the merged change from History. The test uses a temporary home with simulated credentials. Installed GitLab and Claude Team verification on Apple Silicon remains in [M10 #145](https://github.com/jschraub/rednib/issues/145).
+
 ## Validate and publish
 
 1. Take exclusive submission ownership across application instances. Prevent repeated activation. Persist the selected operations before sending requests. Track pending, in-flight, remotely staged, published, failed and uncertain outcomes separately.
