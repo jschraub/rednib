@@ -170,9 +170,9 @@ class Host(BaseHTTPRequestHandler):
 
 
 def workflow(test):
-    scenario(test,"conversations")
     for mode in ("opening", "cached", "retarget", "stale", "switched", "parallel", "success", "lost", "crash", "pending", "push", *replies, *corrections):
         scenario(test, mode)
+    scenario(test,"conversations")
 
 
 @contextmanager

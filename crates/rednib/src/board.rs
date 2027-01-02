@@ -75,9 +75,9 @@ fn local_positions_never_authorize_publication() {
 }
 #[derive(Default)]
 pub struct Board {
-    pub conversation: Conversation,
     stack: Option<String>,
     peers: Option<Receiver<String>>,
+    pub conversation: Conversation,
     gitlab_plan: Option<rednib_infra::gitlab::submission::Plan>,
     positions: bool,
     rendered: Option<(i64, i64, Preview)>,
@@ -811,7 +811,7 @@ impl Controls {
             }
             return text;
         }
-        if self.board.load.is_some() {
+        if !self.board.preview && self.board.load.is_some() {
             return "Reading discussions".into();
         }
         if self.board.conversation.details
