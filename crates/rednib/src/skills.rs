@@ -250,7 +250,7 @@ fn personal_rules_remain_editable_without_an_open_diff() {
                 owner,
                 i as i64,
                 Action::Suggest {
-                    review: id,
+                    reviews: vec![id],
                     repository: None,
                     wording: rule.to_string(),
                     reason: "Repeated review feedback".into(),
