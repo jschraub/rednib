@@ -42,6 +42,19 @@ Run `python3 checks/diff_budget.py target/release/rednib` after the release buil
 
 Adjacent output was constant at 434 bytes unified and 375 split. The simulation process peaked at 11,256 KiB in each loaded condition. No Git or external agent process ran. The fixture checks the selected and previous line styles, crosses a viewport boundary for every scroll, alternates width by two columns and verifies the complete saved note after exit. I discarded an earlier scroll series that accepted unrelated repaints (0.011 ms median under load). The replacement waits for the expected highlighted line.
 
+## Linux cached file navigation, 158b7db
+
+Run `python3 checks/file_budget.py target/release/rednib`. This uses the annotated review fixture and hardware above. Resume includes launching a fresh process and rendering the saved SQLite review. Switching starts at Enter on the highlighted file. Current-file search starts at Enter and returns the first hit and total count in the same frame. The fixture verifies one hit, no hits and 100 hits in loaded lines. Each cell is median / nearest-rank p95 / maximum in ms across 100 actions.
+
+| Layout and simulated reviews | Resume | Switch | One hit | Miss | Many |
+| --- | --- | --- | --- | --- | --- |
+| Unified 120×36, zero | 26.24 / 30.46 / 34.73 | 0.91 / 1.19 / 2.31 | 0.48 / 0.53 / 0.87 | 0.86 / 1.04 / 1.39 | 0.87 / 1.02 / 1.29 |
+| Unified 120×36, three | 25.18 / 30.47 / 67.55 | 0.92 / 1.20 / 1.38 | 0.48 / 0.55 / 1.93 | 0.87 / 1.03 / 1.29 | 0.87 / 1.08 / 1.48 |
+| Split 180×54, zero | 29.08 / 32.14 / 37.60 | 1.36 / 1.53 / 1.91 | 1.28 / 1.46 / 1.80 | 1.26 / 1.55 / 1.70 | 1.26 / 1.40 / 1.70 |
+| Split 180×54, three | 29.61 / 35.91 / 38.14 | 1.37 / 1.57 / 1.99 | 1.29 / 1.56 / 1.84 | 1.27 / 1.50 / 1.66 | 1.27 / 1.52 / 1.77 |
+
+The mixed-repository benchmark ran separately on the same machine during this run. Its phase was uncontrolled. These results distinguish the number of pending simulated reviews only.
+
 ## When a target is missed
 
 1. Record the target, observed value, workload, environment, revision and reproduction steps. Preserve the failing measurement. Flag the affected check as outside budget.
