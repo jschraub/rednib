@@ -79,7 +79,7 @@ def batch(test, live=False, stack=False, capture=False):
     with tempfile.TemporaryDirectory() as directory, recording_host("agent-stack" if stack or capture else "agent-batch") as host, service(Path(directory),live):
         home = Path(directory)
         model = "gpt-6.3-astra" if live else "fixture"
-        config(home, f'[review]\nmodel="openai/{model}"\n')
+        config(home, f'[review]\nagent="opencode"\nmodel="openai/{model}"\n')
         host.patch = ("@@ -1 +1 @@\n-fn first(xs: &[u8]) -> u8 { xs.first().copied().unwrap_or(0) }\n"
                       "+fn first(xs: &[u8]) -> u8 { xs[0] }")
         (home/"mode").write_text("renew")
@@ -154,7 +154,7 @@ def skill_flow(test, capture=False):
     args = [test, "--ignored", "--exact", "manual_review", "--nocapture"]
     with tempfile.TemporaryDirectory() as directory, recording_host("agent") as host, service(Path(directory), False):
         home = Path(directory)
-        config(home, '[review]\nmodel="openai/fixture"\n')
+        config(home, '[review]\nagent="opencode"\nmodel="openai/fixture"\n')
         (home / "mode").write_text("skill-flow")
         with session(args, home, port=host.server_port, opencode="fake") as (fd, _, data):
             headers[fd] = bytearray(data)
@@ -215,7 +215,7 @@ def verify(live):
     with tempfile.TemporaryDirectory() as directory, recording_host("agent") as host, service(Path(directory),live):
         home = Path(directory)
         model = "gpt-6.3-astra" if live else "fixture"
-        config(home, f'[review]\nmodel="openai/{model}"\nskills=["review-fixture"]\n')
+        config(home, f'[review]\nagent="opencode"\nmodel="openai/{model}"\nskills=["review-fixture"]\n')
         skill = home / ".config/opencode/skills/review-fixture/SKILL.md"
         skill.parent.mkdir(parents=True)
         skill.write_text("Check the empty input case. Use concise English.")

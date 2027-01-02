@@ -28,7 +28,7 @@ fn draw(c: &mut Controls, app: &App) -> String {
         .map(|cell| cell.symbol())
         .collect()
 }
-const CONFIG: &str = "[review]\nmodel='openai/fixture'\n";
+const CONFIG: &str = "[review]\nagent='opencode'\nmodel='openai/fixture'\n";
 #[test]
 fn installed_controls() {
     // Give the adapter a disposable service registration and CLI. The child
@@ -59,8 +59,7 @@ fn installed_controls() {
             .env("HOME", dir.path())
             .env("PATH", dir.path())
             .env("REDNIB_FAKE_CHILD", "1")
-            .env("REDNIB_TEST_PORT", port.trim())
-            .env("REDNIB_OPENCODE", "1");
+            .env("REDNIB_TEST_PORT", port.trim());
         cmd.envs(
             std::env::vars_os()
                 .filter(|(k, _)| k == "LLVM_PROFILE_FILE" || k == "REDNIB_CANCEL_BUDGET"),
@@ -83,17 +82,19 @@ fn installed_controls() {
     let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
     let mode = |name: &str| fs::write(root.join("mode"), name).unwrap();
     mode("valid");
-    assert!(crate::installed_enabled(false) && !crate::installed_enabled(true));
     let mut app = App::load(&Demo);
     let mut c = Controls::default();
-    c.findings.installed = true;
-    c.questions.installed = true;
+    let file = root.join("config.toml");
+    c.config = Some(file.clone());
+    fs::write(&file, CONFIG).unwrap();
+    c.reload();
+    crate::configure_assistance(&mut c);
+    assert!(c.findings.installed && c.questions.installed);
     c.prepare_agent(&app);
     assert!(c.notice.contains("pinned"));
     app.changes[0] = Demo::pinned(&app.changes[0]).unwrap();
     let _ = app.dispatch(rednib_core::Action::Open);
-    let file = root.join("config.toml");
-    c.config = Some(file.clone());
+    fs::write(&file, "[review]\nmodel='openai/fixture'").unwrap();
     c.reload();
     c.prepare_agent(&app);
     assert!(c.notice.contains("review.model"), "{}", c.notice);
@@ -155,7 +156,7 @@ fn check_integration(root: &Path) {
     c.reload();
     c.storage = Some("integration".into());
     c.connected_inbox = true;
-    c.findings.installed = true;
+    crate::configure_assistance(&mut c);
     let mut app = App::load(&Demo);
     let mut live = crate::live::Live::start(
         &mut app,
@@ -338,7 +339,7 @@ fn check_inbox(root: &Path) {
     c.reload();
     c.storage = Some("batch".into());
     c.connected_inbox = true;
-    c.findings.installed = true;
+    crate::configure_assistance(&mut c);
     let mut app = App::load(&Demo);
     let mut live = crate::live::Live::start(
         &mut app,

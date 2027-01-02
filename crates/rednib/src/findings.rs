@@ -938,6 +938,12 @@ impl Controls {
         {
             return Err("Agent settings changed / reload configuration before continuing".into());
         }
+        if !self.findings.installed || !cfg.opencode_enabled() {
+            return Err(
+                "OpenCode disabled / check review.agent and review.model, then reopen RedNib"
+                    .into(),
+            );
+        }
         rednib_infra::managed::agents::validate(&review)?;
         Ok(review)
     }

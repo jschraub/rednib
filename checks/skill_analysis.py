@@ -13,7 +13,7 @@ from terminal import completed, config, session, step
 def capture(binary):
     with tempfile.TemporaryDirectory() as directory, recording_host("agent") as host:
         home = Path(directory)
-        config(home, '[review]\nmodel="openai/fixture"\n')
+        config(home, '[review]\nagent="opencode"\nmodel="openai/fixture"\n')
         args = [binary.resolve(), "--ignored", "--exact", "manual_review", "--nocapture"]
         with service(home, False), session(args, home, port=host.server_port, opencode="fake") as (fd, _, data):
             data = completed(fd, data, lambda d: b"TestReview" in d)

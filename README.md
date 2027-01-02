@@ -96,7 +96,7 @@ Left/Right to change a [profile](docs/findings.md#named-review-profiles) or
 individual setting. Enter toggles a focus area or opens the private brief.
 Ctrl+S applies the brief to the preview. Ctrl+S in setup saves the choices
 to this local review. Esc cancels the current edit. Opening setup starts
-neither a session nor an agent. Default builds keep live assistance disabled.
+neither a session nor an agent. Live assistance is off until you configure it.
 
 **Review context** previews one investigation. Space includes or excludes a
 row. Enter inspects it. Review target guidance before opting in for this run.
@@ -106,13 +106,29 @@ are limited to available inbox data for configured workspace repositories.
 Ctrl+S approves a snapshot in memory. Reopening the picker clears approval.
 Esc cancels. No context goes to a provider at this stage.
 
-**Check OpenCode readiness** explicitly runs `opencode auth list --format json
---standalone` outside the project directory and checks required Markdown and
-instruction-only skills. RedNib discards the account details. OAuth metadata
-alone cannot establish the billing route, model access, renewal or policy
-enforcement. The [Linux verification build](docs/agents.md#opencode-launch-decision)
-checks the active local service and selected model instead. It supports a
-pinned review, questions and proposed wording through OpenCode's text API.
+### Enable OpenCode on Linux
+
+The standard Linux build includes experimental OpenCode assistance. Add both
+settings to `~/.config/rednib/config.toml` or a file selected with `--config`.
+Use a model available through your OpenAI subscription in OpenCode:
+
+```toml
+[review]
+agent = "opencode"
+model = "openai/gpt-6.3-astra"
+```
+
+Start RedNib with your existing OpenCode v2 service running. Open a connected
+diff and choose **Ctrl+P → Check agent readiness**. This checks the active
+service, OAuth connection and model without sending the patch. Press `A` to
+preview a review, `c` to inspect context and Esc to cancel. Enter confirms
+the request. Press `O` to read findings.
+
+No Cargo feature or environment variable is needed. Existing settings with
+both fields also opt in. Remove `agent` and reopen RedNib to disable live
+assistance. `--demo` always simulates reviews. See [account and workspace
+limits](docs/agents.md#opencode-launch-decision).
+
 V1 relies on the installed agent's permission controls.
 The [first post-V1 follow-up](https://github.com/jschraub/rednib/issues/386)
 adds OS sandboxing. Existing Linux sandbox tests remain available.

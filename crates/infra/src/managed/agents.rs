@@ -43,6 +43,9 @@ pub fn readiness(settings: &Review, writing: &Writing, probe: &Probe, preview: b
     })
 }
 fn runtime(settings: &Review) -> Result<&'static Execution, &'static str> {
+    if settings.agent.is_none() {
+        return Err("Set review.agent explicitly to enable assistance");
+    }
     adapter(settings)?
         .runtime
         .ok_or("Agent supports readiness checks only / manual review available")
@@ -139,6 +142,8 @@ fn metadata_cannot_start_inference() {
         comments: vec!["Private test content".into()],
         extra: None,
     };
+    assert!(runtime(&settings).is_err());
+    settings.agent = Some("opencode".into());
     assert!(runtime(&settings).is_ok());
     for name in ["claude", "missing", ""] {
         settings.agent = Some(name.into());

@@ -164,6 +164,20 @@ pub struct Resolved {
     pub explanation: String,
 }
 impl Resolved {
+    /// Only the user's global or workspace settings can enable a live runtime.
+    /// Repository overrides, profiles and saved setup can refine a review later.
+    pub fn opencode_enabled(&self) -> bool {
+        let local = &self.workspace.review;
+        let global = &self.global_review;
+        local.agent.as_deref().or(global.agent.as_deref()) == Some("opencode")
+            && local
+                .model
+                .as_deref()
+                .or(global.model.as_deref())
+                .and_then(crate::managed::installed::model_id)
+                .is_some()
+    }
+
     pub fn wording_on_accept(&self, repo: &str) -> bool {
         self.writing(repo).on_accept.unwrap_or(true)
     }

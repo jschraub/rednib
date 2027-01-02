@@ -93,9 +93,13 @@ Verify that the invocation preserves required organization settings before enabl
 
 ## OpenCode launch decision
 
-The [subscription check](opencode-feasibility.md#integrated-terminal-check) passed with synthetic input on Linux. Production rollout requires separate approval. The default build and `--demo` never use the live adapter.
+The [subscription check](opencode-feasibility.md#integrated-terminal-check) passed with synthetic input on Linux. Production rollout requires separate approval. The standard Linux build includes the adapter. `--demo` stays simulated and macOS execution stays disabled.
 
-For authorized verification, build with `cargo build --locked --features opencode-preview` on Linux and set `REDNIB_OPENCODE=1` for that invocation. Use the already running OpenCode v2 service and configure an explicit `[review]` model, for example `model = "openai/gpt-6.3-astra"`. **Check OpenCode readiness** inspects the service, the single OpenAI OAuth connection, model and guidance without sending code. Reviewers must trust the installed service with the active account and billing. Switching accounts after the check can redirect a request.
+Use `cargo build --locked` and the [OpenCode settings](../README.md#enable-opencode-on-linux). Remove `--features opencode-preview` from old build commands. RedNib ignores `REDNIB_OPENCODE`, including `REDNIB_OPENCODE=0`. If you already set both fields, review your configuration before upgrading.
+
+RedNib checks `agent = "opencode"` and `model = "openai/…"` when opening a workspace. `[workspace.review]` or `[workspaces.NAME.review]` overrides `[review]` field by field. A profile, repository override or saved setup alone cannot enable live requests. Reopen RedNib after changing the opt-in. Removing either required setting blocks new launches even before restart, provided no inherited value replaces it. Cancel any running request separately.
+
+**Check agent readiness** inspects the running OpenCode v2 service, the single OpenAI OAuth connection, model and guidance without sending code. Reviewers must trust the installed service with the active account and billing. Switching accounts after the check can redirect a request.
 
 In the GitHub inbox, press **Space** on each PR to select it. Press **A** to check the selection or the highlighted PR. Use **Page Down** to inspect the included paths and model for each PR. **Esc** cancels without inference. **Enter** approves the eligible reviews together. Each request uses its own PR title, description, eligible patches and configured guidance. Private notes, drafts and saved findings stay out of the batch. Open a diff individually for a custom review setup or to change the context.
 
