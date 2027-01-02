@@ -305,7 +305,7 @@ Click a row to select, double-click to open, or press `m` to release mouse captu
 
 Choose **Hide icons** in Commands if your font lacks the pin or header glyphs. Pinned rows show `Pin` at the right edge instead of 📌. **Show icons** restores the glyphs. The ASCII theme always uses text.
 
-Hotkeys, the cursor arrow and the multi-line selection marker share a rose accent (`#FF91C8`). Set a six-digit RGB color in `config.toml` to change them together:
+Hotkeys, the cursor arrow and the multi-line selection marker use dark rose (`#991C58`) in the light theme and pink (`#FF91C8`) in other color themes. Set a six-digit RGB color in `config.toml` to override both defaults:
 
 ```toml
 [appearance]

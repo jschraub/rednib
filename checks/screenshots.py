@@ -102,6 +102,19 @@ class Screen:
         return image
 
 
+def light(binary):
+    from terminal import config
+    with tempfile.TemporaryDirectory() as home:
+        config(Path(home), 'theme="light"\n')
+        with session([binary.resolve(), "--demo"], Path(home)) as (fd, _, data):
+            screen = Screen()
+            screen.update(data)
+            screen.update(step(fd, b"\r"))
+            assert "Commands" in screen.text()
+            os.write(fd, b"q")
+            return {"light-review": screen.image()}
+
+
 def capture(binary):
     screen = Screen()
     images = {}
@@ -236,6 +249,7 @@ if __name__ == "__main__":
     parser.add_argument("--before", type=Path, help="also capture this base revision binary")
     parser.add_argument("--out", type=Path, default=Path("target/screenshots"))
     parser.add_argument("--verify", action="store_true", help="require two pixel-identical runs")
+    parser.add_argument("--light", action="store_true", help="show light-theme shortcuts and pointer")
     parser.add_argument("--gitlab", action="store_true", help="show a simulated GitLab project inbox")
     parser.add_argument("--gitlab-diff", action="store_true", help="open the simulated GitLab diff")
     parser.add_argument("--gitlab-threads", action="store_true", help="inspect simulated GitLab replies")
@@ -247,6 +261,8 @@ if __name__ == "__main__":
     parser.add_argument("--skill-revision", action="store_true", help="preserve a separate personal rule")
     args = parser.parse_args()
     scene = gitlab if args.gitlab else capture
+    if args.light:
+        scene = light
     if args.gitlab_diff:
         scene = lambda binary: gitlab(binary, True)
     if args.gitlab_threads:
