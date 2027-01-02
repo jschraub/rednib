@@ -2987,10 +2987,27 @@ fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) 
 pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits) {
     surface(frame, app, controls, hits);
     if let Some(panel) = &controls.skills {
-        use rednib_core::skills::Decision;
         hits.clear();
         let area = frame.area().centered(Max(90), Max(25));
         clear_overlay(frame, area);
+        if let Some(text) = &panel.preview {
+            let block = rule(Borders::ALL, controls.prefs.theme)
+                .title(" Personal guidance ")
+                .padding(Padding::horizontal(1));
+            let [body, keys] = Layout::vertical([Fill(1), Length(1)]).areas(block.inner(area));
+            frame.render_widget(block, area);
+            frame.render_widget(
+                Paragraph::new(description_lines(text).collect::<Vec<_>>())
+                    .wrap(Wrap { trim: false })
+                    .scroll((panel.scroll, 0)),
+                body,
+            );
+            frame.render_widget(
+                hotkeys("[Ctrl+S] Apply displayed change  [PgUp/PgDn] Read  [Esc] Cancel"),
+                keys,
+            );
+            return;
+        }
         if let Some(a) = &panel.analysis {
             let block = rule(Borders::ALL, controls.prefs.theme)
                 .title(" Suggest a review skill ")
@@ -3012,7 +3029,7 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
             .title(" Review skill recommendations ")
             .padding(Padding::horizontal(1));
         let [head, rows, detail, status, keys] =
-            Layout::vertical([Length(1), Percentage(36), Fill(1), Length(1), Length(1)])
+            Layout::vertical([Length(1), Percentage(36), Fill(1), Length(1), Length(2)])
                 .areas(block.inner(area));
         frame.render_widget(block, area);
         frame.render_widget(
@@ -3032,13 +3049,9 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
             .take(rows.height.into())
             .enumerate()
         {
-            let label = match item.decision {
-                Decision::Pending => "Pending",
-                Decision::Approved => "Approved",
-                Decision::Disapproved => "Disapproved",
-            };
+            let label = item.status();
             let text = format!(
-                "{label:<13}{}",
+                "{label:<24}{}",
                 safe(item.wording.lines().next().unwrap_or_default())
             );
             let rect = Rect::new(rows.x, rows.y + y as u16, rows.width, 1);
@@ -3051,7 +3064,7 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
                 };
                 frame.buffer_mut().set_style(rect, Style::new().bg(bg));
             }
-            if panel.editing.is_none() {
+            if panel.editing.is_none() && panel.companion.is_none() {
                 hits.add(rect, Target::Skill(first + y));
             }
         }
@@ -3062,9 +3075,17 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
             scroll =
                 (body[..*i].lines().count() as u16).saturating_sub(detail.height.saturating_sub(2));
             text
-        } else if let Some((_, item)) = items.get(panel.selected) {
+        } else if let Some(name) = &panel.companion {
             format!(
-                "{} · Local reviews {:?}\n{}\n\n{}",
+                "Personal OpenCode skill name: {name}│\nUse this rule alongside that skill when configured. Its file stays unchanged."
+            )
+        } else if let Some((i, item)) = items.get(panel.selected) {
+            let warning = panel
+                .conflict(*i)
+                .map(|text| format!("Possible conflict: {text}\n"))
+                .unwrap_or_default();
+            format!(
+                "{warning}{} · Local reviews {:?}\n{}\n\n{}",
                 item.repository.as_deref().unwrap_or("Workspace"),
                 item.reviews,
                 item.wording,
@@ -3080,14 +3101,23 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
             detail,
         );
         frame.render_widget(safe(&panel.notice).dim(), status);
-        let shortcuts = if panel.editing.is_some() {
+        let shortcuts = if panel.companion.is_some() {
+            "[Enter] Preview changes  [Esc] Cancel"
+        } else if panel.editing.is_some() {
             "[Ctrl+S] Save  [Ctrl+U] Clear  [Esc] Cancel"
         } else if panel.searching {
             "[Enter] Apply filter  [Esc] Clear"
         } else {
-            "[/] Find  [a] Approve  [d] Disapprove  [e] Edit  [Esc] Back  [r] Reload  [Tab] Account"
+            "[a] Approve [d] Disapprove [e] Edit [/] Find [r] Reload [Tab] Account"
         };
-        frame.render_widget(hotkeys(shortcuts), keys);
+        let [first, second] = Layout::vertical([Length(1), Length(1)]).areas(keys);
+        frame.render_widget(hotkeys(shortcuts), first);
+        if panel.editing.is_none() && panel.companion.is_none() && !panel.searching {
+            frame.render_widget(
+                hotkeys("[p] Preview changes [l] Link skill [x] Disable [u] Remove [Esc] Back"),
+                second,
+            );
+        }
         return;
     }
     if let Some(exit) = controls.exit {

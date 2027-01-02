@@ -164,6 +164,16 @@ In a connected review, `:revisions` checks GitHub. Inspect `:delta`, `:since sta
 
 `:latest` previews the full comparison fetched by `:revisions`. After an update, `:prior` shows the previous comparison with its earlier progress. `:prior 1` shows the first retained comparison.
 
+### Personal review guidance
+
+In a connected review, open **Suggest a review skill**. Space selects one saved item. `R` moves to another local review by the same reviewer in this repository. `W` switches the proposed destination between this repository and this workspace. Every item starts deselected. Include a note or feedback alongside questions. Enter previews the selected text, agent and destination. Ctrl+G sends that selection.
+
+Open **Review skill recommendations** from Commands, including at the repository picker. Use `/` to search, Tab to switch available accounts, `a` to approve, `d` to disapprove and `e` to edit. Editing removes active guidance and requires fresh approval. Approval alone leaves the suggestion inactive.
+
+`p` previews the exact local rule. `l` links the rule to an existing instruction-only OpenCode skill by name. Linked guidance applies only when that skill is configured. The skill file stays unchanged. `x` disables guidance and `u` removes it while retaining the recommendation. Ctrl+S applies the displayed change. Esc cancels. If another terminal changed the list, use `r` to reload before deciding again.
+
+The next Agent review confirmation lists active wording. RedNib stores these rules in the workspace review database. It keeps reasons, source references and supporting notes separate. Overlap detection catches direct wording conflicts such as “Always check empty inputs” and “Never check empty inputs”. Review the wording yourself for conflicts expressed in different terms.
+
 ### Recover and export offline
 
 Use `rednib sessions` to find an ID. Add `--workspace NAME` for a named workspace. Existing `restore_review = true` settings select **Last review** until you save a local startup preference.
