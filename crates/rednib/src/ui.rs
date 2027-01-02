@@ -3737,11 +3737,59 @@ mod tests {
         term.draw(|f| draw(f, &app, &mut c, &mut hits)).unwrap();
         assert_eq!(before, app.state);
         assert!(term.backend().buffer() != &initial);
+        let scrolled = term.backend().buffer().clone();
+        use crossterm::event::{MouseButton, MouseEventKind};
+        for (kind, offset) in [
+            (MouseEventKind::Down(MouseButton::Left), 1),
+            (MouseEventKind::ScrollUp, 0),
+        ] {
+            let _ = pointer.handle(
+                crossterm::event::MouseEvent { kind, ..wheel },
+                &hits,
+                &mut c,
+                &mut app,
+            );
+            assert_eq!(c.preview_offset, offset);
+            assert_eq!(app.state, before);
+        }
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings.toml");
+        c.config = Some(path.clone());
+        for preset in ["standard", "vim"] {
+            std::fs::write(&path, format!("[keyboard]\npreset='{preset}'")).unwrap();
+            c.reload();
+            assert!(c.notice.is_empty());
+            for (key, expected) in [('[', &initial), ('[', &initial), (']', &scrolled)] {
+                let _ = c.key(&mut app, crossterm::event::KeyCode::Char(key).into());
+                term.draw(|f| draw(f, &app, &mut c, &mut hits)).unwrap();
+                assert_eq!(term.backend().buffer(), expected);
+                assert_eq!(before, app.state);
+            }
+        }
         for action in [Action::Down, Action::Up] {
             let _ = app.dispatch(action);
             term.draw(|f| draw(f, &app, &mut c, &mut hits)).unwrap();
         }
         assert_eq!(term.backend().buffer(), &initial);
+    }
+
+    #[test]
+    fn brackets_follow_focus_and_respect_hidden_previews() {
+        use crossterm::event::KeyCode::Char;
+        let mut app = App::load(&Demo);
+        let mut c = Controls::default();
+        app.state.preview_hidden = true;
+        let _ = c.key(&mut app, Char(']').into());
+        assert_eq!(c.preview_offset, 0);
+        let _ = app.dispatch(Action::Open);
+        for (key, offset) in [(']', 8), ('[', 0), ('[', 0)] {
+            let _ = c.key(&mut app, Char(key).into());
+            assert_eq!(app.state.review.as_ref().unwrap().horizontal, offset);
+        }
+        app.state.review.as_mut().unwrap().focus = Pane::Files;
+        let _ = c.key(&mut app, Char(']').into());
+        assert_eq!(app.state.review.unwrap().horizontal, 0);
+        assert_eq!(c.preview_offset, 0);
     }
 
     #[test]

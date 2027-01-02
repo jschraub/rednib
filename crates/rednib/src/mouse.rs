@@ -239,11 +239,14 @@ impl Pointer {
                     }
                 }
             }
-            Target::Preview => match wheel {
-                Some(Action::Up) => c.preview_offset = c.preview_offset.saturating_sub(1),
-                Some(_) => c.preview_offset = c.preview_offset.saturating_add(1),
-                None => (),
-            },
+            Target::Preview => {
+                if let Some(direction) = wheel {
+                    return c.invoke(
+                        app,
+                        Command::ScrollPreview(if direction == Action::Up { -1 } else { 1 }),
+                    );
+                }
+            }
             Target::Text(first) => {
                 let reader = if c.inspect {
                     &mut c.configuration
