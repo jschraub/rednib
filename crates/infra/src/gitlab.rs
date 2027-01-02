@@ -2,8 +2,10 @@
 use crate::github::{Failure, name};
 use rednib_core::inbox::{MergePermissions, Pull};
 use serde::Deserialize;
+mod dependencies;
 mod diff;
 mod discussions;
+pub use dependencies::dependencies;
 pub use discussions::discussion;
 mod monitor;
 pub mod positions;

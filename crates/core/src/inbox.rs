@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Pull {
+    #[serde(skip)]
+    pub dependency: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stack: Option<Membership>,
     #[serde(skip_serializing_if = "Option::is_none")]

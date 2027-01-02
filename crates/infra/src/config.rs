@@ -96,6 +96,7 @@ pub struct Workspace {
     pub github: Option<String>,
     pub gitlab: Option<String>,
     pub gitlab_project: Option<String>,
+    pub gitlab_dependencies: bool,
     pub gitlab_projects: Vec<String>,
     pub gitlab_groups: Vec<String>,
     pub gitlab_exclude: Vec<String>,
