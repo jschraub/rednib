@@ -232,6 +232,8 @@ def cached_inbox(binary, home):
         if b"credentials" not in data:
             data += receive(fd, b"credentials")
         assert b"synthetic-private" not in data
+        assert "No proposed changes" not in header(data,target=3)
+        assert "Sign-in required" in header(data,target=3),header(data,target=3)
         os.write(fd, b"q")
     db = home / ".local/state/rednib/default/inbox.sqlite"
     rows = [dict(id=i, number=i, repo="org/ui", repo_id=1, title=f"Fix{i}", author="ren",
@@ -274,14 +276,17 @@ def cached_inbox(binary, home):
         assert "Filter inbox" in field and ":filter" not in field, field
         for ch in b"missing":
             step(fd, bytes([ch]))
-        assert b"No proposed" in step(fd, b"\r")
+        step(fd,b"\r")
+        assert "No changes match" in header(headers[fd],target=3)
         step(fd, b"\x1b")
         step(fd, DOWN)
         step(fd, DOWN)
         for command in [b":history\r", b":mine\r", b":hidden\r", b":filter missing\r"]:
             for ch in command[:-1]:
                 step(fd, bytes([ch]))
-            assert b"No proposed" in step(fd, b"\r")
+            step(fd,b"\r")
+            expected = "No changes match" if command.startswith(b":filter") else "Sign-in required"
+            assert expected in header(headers[fd],target=3),header(headers[fd],target=3)
             assert b"Fix2" in step(fd, b"\x1b")
             opened = completed(fd, step(fd, b"\r"), lambda frame: b"Fix3" in frame and b"Diff" in frame)
             assert b"Fix3" in opened and b"Diff" in opened, opened[:350]

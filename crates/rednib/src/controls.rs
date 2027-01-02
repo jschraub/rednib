@@ -537,6 +537,11 @@ impl Binding {
                 Some("Select a file in Files")
             }
             Command::Review(TogglePreview) if pane.is_some() => Some("Available in Inbox"),
+            Command::Review(TogglePreview) | Command::Collapse
+                if pane.is_none() && app.changes.is_empty() =>
+            {
+                Some("Select an inbox proposal")
+            }
             Command::ScrollPreview(_)
                 if pane.is_some() || app.showing_details() || app.state.selected.is_none() =>
             {
@@ -1085,6 +1090,7 @@ pub struct Controls {
     pub notice: String,
     confirmation: Option<(String, std::time::Instant)>,
     pub refresh_status: Option<String>,
+    pub inbox_read: Option<Result<(), rednib_infra::github::Failure>>,
     pub selected_pin: Option<bool>,
     pub connected_inbox: bool,
     pub gitlab: bool,
@@ -1156,6 +1162,7 @@ impl Default for Controls {
             notice: String::new(),
             confirmation: None,
             refresh_status: None,
+            inbox_read: None,
             selected_pin: None,
             connected_inbox: false,
             gitlab: false,

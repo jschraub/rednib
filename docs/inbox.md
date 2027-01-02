@@ -4,6 +4,8 @@
 
 This specification describes planned behavior. Discovery rules control what RedNib monitors. Saved views and temporary filters operate on the active workspace's local data. Switching views never starts a repository sync.
 
+**No proposed changes** follows a successful host read. If a refresh fails, existing rows remain available with a stale cache age. Check the account or connection shown in the status line and press `r` to retry. Esc clears an empty filter without refreshing.
+
 ## Discover changes
 
 Monitor individual repositories, GitHub organizations and GitLab groups. Discover new repositories within monitored collections automatically and honor exclusions. A workspace can also discover direct review requests across a connected account. For an unmonitored repository, offer a temporary review or permanent enrollment.
