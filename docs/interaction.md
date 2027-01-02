@@ -93,11 +93,11 @@ Enter on any line in an anchor opens the attached item inline. Clicking a summar
 
 ### Assisted review alongside code
 
-`R` previews [batch eligibility](inbox.md#start-agent-reviews-from-the-inbox) for selected inbox changes or opens inline setup for the current change. Show scope, agent, included questions, exclusions and reasons for skipped changes before starting. Keep manual review available as progress and findings arrive. Preserve the cursor, active item, scroll and editor contents. Retain received findings on interruption.
+`A` previews [batch eligibility](inbox.md#start-agent-reviews-from-the-inbox) for selected inbox changes or opens setup for the current change. Inspect the scope and included material before starting. Open Commands (`Ctrl+P`) to see the effective shortcuts. Use `F2` there to assign one. Standard Back is `Esc`.
 
-`Q` opens review-wide questions and `o` opens review-wide findings. Up/Down there crosses line boundaries. In the question editor Ctrl+G asks now and Ctrl+S saves for later. Enter on an individual saved question asks only that question. Label the separate batch action with its scope. `i` opens a follow-up on an answer or open finding. Preserve the exchange and return to the originating finding on Escape.
+In Code, `a` or `I` opens Ask AI. `Ctrl+S` saves for later. `F4` previews a live question for confirmation with Enter. In the demo `F4` asks immediately. Choose **Review questions · Ask AI** in Commands to browse saved questions. Use `f` for a follow-up and `g` for source. **Draft summary with AI** simulates generation in the demo. In an installed OpenCode review, Generate sends the displayed writer input.
 
-Inside a finding, `a` accepts and `d` dismisses. Acceptance requests wording and stays put unless automatic advancement is enabled. Show the proposed comment inline. `e` edits it. **Add to review** approves just that wording as a local draft. Keep [submission](submission.md) separate.
+`O` opens findings. Inside a finding, `a` accepts, `d` dismisses and `i` investigates. Acceptance records a decision. Automatic wording depends on review settings. `w` opens Review wording and `e` edits it. **Add to review** approves just that wording as a local draft. [Submission](submission.md) requires separate confirmation.
 
 Ctrl+F searches the current file. Ctrl+Alt+F searches the complete contents of changed files. Ctrl+Shift+F searches the pinned repository, including unchanged files. Offer Shift+F from code when the terminal captures Ctrl+Shift+F, as Ghostty can. Keep lowercase `f` unbound. Tab or clicking the scope cycles through all three without losing the query. Search folded content too. Up/Down previews matches, Enter records the jump and Escape restores the original selection and folds. Respect [download safeguards](repositories.md) when expanding scope.
 

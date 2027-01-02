@@ -17,10 +17,8 @@ impl Panel {
     pub fn keys(&self) -> &'static str {
         if self.editing.is_some() {
             "[Enter] New line  [Ctrl+S] Review edits  [Esc] Keep in preview"
-        } else if self.candidate.is_some() {
-            "[Tab] Swap  [d] Drop alternative  [e] Edit  [Ctrl+S] Approve  [Esc] Cancel"
         } else {
-            "[g] Generate  [e] Edit  [Ctrl+S] Approve locally  [Esc] Cancel"
+            "[e] Edit  [Ctrl+S] Approve locally  [Esc] Cancel"
         }
     }
     pub fn text(&self) -> String {
@@ -30,15 +28,20 @@ impl Panel {
             text = edit.display(&text, false)
         }
         format!(
-            "{} · Selected comments: {}\n{}\n\nSummary to approve\n{}\n\n{}Writer input · {}\n{}\n{}",
+            "{} · Selected comments: {}\n{}\n\nSummary to approve\n{}\n\n{}Writer input · {}{}\n{}\n{}",
             r.verdict.event(),
             r.comments.len(),
             self.status,
             text,
             self.candidate.as_ref().map_or(String::new(), |v| format!(
-                "Alternative · Tab to swap\n{v}\n\n"
+                "Alternative · [Tab] Swap  [d] Drop alternative\n{v}\n\n"
             )),
             r.template.unwrap_or("No template"),
+            if self.candidate.is_none() && self.editing.is_none() && self.due.is_none() {
+                "  [g] Generate"
+            } else {
+                ""
+            },
             r.comments.join("\n"),
             r.extra
                 .as_deref()
@@ -304,6 +307,19 @@ fn simulated_summary_preserves_manual_edits_and_requires_approval() {
     term.draw(|f| crate::ui::draw(f, &app, &mut c, &mut Default::default()))
         .unwrap();
     assert!(c.modal_actions().iter().any(|a| a.label == "Review edits"));
+    c.findings.installed = true;
+    term.draw(|f| crate::ui::draw(f, &app, &mut c, &mut Default::default()))
+        .unwrap();
+    assert!(
+        term.backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+            .contains("Draft summary · OpenCode")
+    );
+    c.findings.installed = false;
     c.summary_key(ctrl('u'));
     c.summary_key(ctrl('s'));
     assert!(c.summary.as_ref().unwrap().editing.is_none());
@@ -329,7 +345,7 @@ fn simulated_summary_preserves_manual_edits_and_requires_approval() {
     }
     let p = c.summary.as_mut().unwrap();
     assert!(p.poll(later()));
-    assert!(p.keys().contains("Swap"));
+    assert!(p.text().contains("[Tab] Swap"));
     assert!(p.text().contains("Please address") && !p.text().contains("Extra"));
     c.summary_key(Tab.into());
     assert!(

@@ -93,6 +93,16 @@ fn page(index: usize, height: u16) -> usize {
     index / count * count
 }
 
+fn dark_foreground(color: Color) -> Color {
+    match color {
+        Color::Red => Color::Rgb(255, 146, 140),
+        Color::Green => Color::Rgb(130, 220, 158),
+        Color::Yellow => Color::Rgb(255, 199, 98),
+        Color::Blue => Color::Rgb(139, 194, 255),
+        Color::Magenta => Color::Rgb(210, 169, 255),
+        other => other,
+    }
+}
 fn light_foreground(color: Color) -> Color {
     match color {
         Color::Reset => Color::Black,
@@ -1688,6 +1698,7 @@ fn review(
                     slot,
                     hits,
                     annotations::Hint {
+                        open: c.binding(app, Command::Review(Action::Open)).keys.first(),
                         groups: g,
                         row,
                         first,
@@ -1999,12 +2010,6 @@ fn palette(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         );
     }
     let mut footer = vec![];
-    if !dialog.query.is_empty() && hints.width >= 78 {
-        footer.extend([Span::raw("[Ctrl+U]").fg(accent), Span::raw(" Clear  ")]);
-    }
-    if hints.width >= 60 {
-        footer.extend([Span::raw("[Up/Down]").fg(accent), Span::raw(" Select  ")])
-    }
     if results
         .get(dialog.selected)
         .is_some_and(|b| b.disabled(app, controls).is_none())
@@ -2785,7 +2790,11 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             .is_some_and(|panel| panel.editing.is_some());
         let (title, text, keys, scroll) = if let Some(panel) = &mut controls.summary {
             (
-                " Draft summary · Demo ",
+                if controls.findings.installed {
+                    " Draft summary · OpenCode "
+                } else {
+                    " Draft summary · Demo "
+                },
                 panel.text(),
                 panel.keys(),
                 &mut panel.scroll,
@@ -2793,8 +2802,11 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         } else if let Some(panel) = &mut controls.feedback {
             (
                 " Reassess earlier feedback ",
-                panel.text(),
-                "[Up/Down] Item [i] Independent [f] Informed [a] Addressed [u] Clear [Esc] Back",
+                format!(
+                    "[i] Independent  [f] Informed  [a] Addressed\n{}",
+                    panel.text()
+                ),
+                "[Up/Down] Item  [u] Clear  [Esc] Back",
                 &mut panel.scroll,
             )
         } else {
@@ -2966,7 +2978,13 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
     };
     let block = rule(Borders::ALL, c.prefs.theme)
         .padding(Padding::horizontal(1))
-        .title(title);
+        .title(if p.wording.open {
+            title.blue()
+        } else if p.launch.is_none() {
+            title.magenta()
+        } else {
+            title.fg(ACCENT)
+        });
     let [body, hints] = Layout::vertical([Fill(1), Length(1)]).areas(block.inner(area));
     frame.render_widget(block, area);
     let mut lines = vec![];
@@ -2979,19 +2997,16 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
         lines.extend(description_lines(&text));
         if p.wording.editing {
             "[Enter] New line  [Ctrl+S] Review edits  [Esc] Keep in preview"
-        } else if hints.width < 79 {
+        } else {
             if p.wording.more {
                 lines.insert(0, hotkeys("[t] Style  [r] Rewrite  [x] Reject"));
             }
             if p.wording.ready(s) {
-                "[Enter] Add to review  [e] Edit  [m] More  [Esc] Back"
+                lines.insert(0, hotkeys("[e] Edit"));
+                "[Enter] Add to review  [m] More  [Esc] Back"
             } else {
                 "[e] Edit  [m] More  [Esc] Back"
             }
-        } else if !p.wording.ready(s) {
-            "[e] Edit  [t] Style  [r] Rewrite  [x] Reject  [Esc] Back"
-        } else {
-            "[Enter] Add to review  [e] Edit  [t] Style  [r] Rewrite  [x] Reject  [Esc] Back"
         }
     } else if let Some(launch) = &p.launch {
         lines.extend(launch.iter().flat_map(|s| description_lines(s)));
@@ -3006,9 +3021,11 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                 }));
                 "[Enter] Start reviews  [Esc] Cancel"
             } else if p.installed {
-                "[Enter] Start reviews  [p] Pause on start  [PgDn] Context  [Esc] Cancel"
+                lines.insert(0, hotkeys("[PgDn] Context"));
+                "[Enter] Start reviews  [p] Pause on start  [Esc] Cancel"
             } else {
-                "[Enter] Start reviews  [d] Depth  [p] Pause on start  [Esc] Cancel"
+                lines.insert(0, hotkeys("[d] Depth"));
+                "[Enter] Start reviews  [p] Pause on start  [Esc] Cancel"
             }
         } else {
             "[Enter] Start  [c] Review context  [Esc] Cancel"
@@ -3206,15 +3223,10 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                 && p.visible(workspace, change)
                     .is_some_and(|r| !r.findings.is_empty())
             {
-                if hints.width < 64 {
-                    "[a] Accept  [d] Dismiss  [m] More  [Esc] Back"
-                } else if hints.width < 79 {
-                    "[a] Accept  [d] Dismiss  [i] Investigate  [m] More  [Esc] Back"
-                } else {
-                    "[a] Accept  [d] Dismiss  [i] Investigate  [m] More  [Up/Down] Skip  [Esc] Back"
-                }
+                lines.push(hotkeys("[d] Dismiss  [i] Investigate"));
+                "[a] Accept  [m] More  [Esc] Back"
             } else {
-                "[Up/Down] Finding  [Tab] Coverage  [F3] Size  [Esc] Back"
+                "[Up/Down] Finding  [Tab] Coverage  [Esc] Back"
             }
         }
     };
@@ -3226,7 +3238,9 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
     p.scroll.row = p.scroll.row.min(p.scroll.last);
     frame.render_widget(content.scroll((p.scroll.row, 0)), body);
     let mut actions = keys.split("  ").collect::<Vec<_>>();
-    while actions.len() > 2 && actions.join("  ").len() > usize::from(hints.width) {
+    while actions.len() > 3
+        || actions.len() > 2 && actions.join("  ").len() > usize::from(hints.width)
+    {
         actions.remove(actions.len() - 2);
     }
     frame.render_widget(hotkeys(&actions.join("  ")), hints);
@@ -3624,19 +3638,22 @@ fn panels(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits
         let shortcuts = if panel.companion.is_some() {
             "[Enter] Preview changes  [Esc] Cancel"
         } else if panel.editing.is_some() {
-            "[Ctrl+S] Save  [Ctrl+K] Keep separate revision  [Ctrl+U] Clear  [Esc] Cancel"
+            "[Ctrl+S] Save  [Ctrl+K] Keep separate revision  [Esc] Cancel"
         } else if panel.searching {
             "[Enter] Apply filter  [Esc] Clear"
         } else {
-            "[a] Approve [d] Disapprove [e] Edit [/] Find [r] Reload [Tab] Account"
+            "[a] Approve  [d] Disapprove  [e] Edit"
         };
         let [first, second] = Layout::vertical([Length(1), Length(1)]).areas(keys);
         frame.render_widget(hotkeys(shortcuts), first);
         if panel.editing.is_none() && panel.companion.is_none() && !panel.searching {
-            frame.render_widget(
-                hotkeys("[p] Preview changes [l] Link skill [x] Disable [u] Remove [Esc] Back"),
-                second,
-            );
+            if panel.more {
+                frame.render_widget(hotkeys("[l] Link skill  [x] Disable  [u] Remove"), first);
+                if panel.notice.is_empty() {
+                    frame.render_widget(hotkeys("[/] Find  [r] Reload  [Tab] Account"), status);
+                }
+            }
+            frame.render_widget(hotkeys("[p] Preview changes  [m] More  [Esc] Back"), second);
         }
         return;
     }
@@ -3774,7 +3791,7 @@ fn panels(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits
             Preference::Startup(Startup::LastReview) => {
                 "Resume the last active local review. Skip paused reviews."
             }
-            Preference::Hints(MarkersOnly) => "Keep gutter markers. Press Enter to read items.",
+            Preference::Hints(MarkersOnly) => "Keep gutter markers. Use Open to read items.",
             Preference::Hints(OneLine) => "Preview one item or show counts for multiple items.",
             Preference::Hints(PerType) => {
                 "Preview each type separately. Show a count when several items share a type."
@@ -3830,6 +3847,7 @@ fn colors(frame: &mut Frame, controls: &Controls) {
             }
             cell.fg = light_foreground(cell.fg);
         } else if theme != Theme::Terminal {
+            cell.fg = dark_foreground(cell.fg);
             if cell.bg == Color::Reset {
                 cell.bg = Color::Rgb(25, 25, 25);
             }
@@ -5367,7 +5385,7 @@ mod tests {
     }
 
     #[test]
-    fn light_text_meets_contrast_on_selected_rows() {
+    fn semantic_ink_meets_contrast_on_selected_rows() {
         let luminance = |r: u8, g: u8, b: u8| {
             let linear = |n: u8| {
                 let v = f64::from(n) / 255.;
@@ -5379,6 +5397,19 @@ mod tests {
             };
             0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
         };
+        for color in [
+            Color::Red,
+            Color::Yellow,
+            Color::Green,
+            Color::Blue,
+            Color::Magenta,
+            ACCENT,
+        ] {
+            assert!(
+                matches!(dark_foreground(color),Color::Rgb(r,g,b) if (luminance(r,g,b)+0.05)/(luminance(66,66,66)+0.05)>=4.5),
+                "{color:?}"
+            );
+        }
         for color in [
             Color::Cyan,
             Color::Green,
@@ -5645,6 +5676,74 @@ mod tests {
     }
 
     #[test]
+    fn annotation_hints_follow_open_and_preserve_alignment() {
+        use rednib_core::{
+            annotation::{Destination, Item, Location},
+            session::{Session, Work},
+        };
+        use rednib_infra::settings::{AnnotationHints, Keyboard, Preset};
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let mut c = Controls::default();
+        let source = app.changes[0].clone();
+        let item = Item {
+            original: Location::capture(&source, app.state.review.as_ref().unwrap(), "").unwrap(),
+            destination: Destination::Note,
+            text: "Review Unicode".into(),
+            placement: None,
+            replacement: None,
+            link: None,
+            copied_from: None,
+        };
+        c.local.active = Some(Session {
+            id: 1,
+            version: 1,
+            source,
+            work: Work {
+                items: vec![item.clone(), item],
+                ..Default::default()
+            },
+        });
+        c.prefs.annotation_hints = AnnotationHints::PerItem;
+        let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        for (preset, key, label) in [
+            (Preset::Standard, Some("Enter"), "[Enter]"),
+            (Preset::Vim, Some("!"), "[!]"),
+            (Preset::Standard, None, "Open "),
+        ] {
+            let mut settings = Keyboard {
+                preset,
+                ..Default::default()
+            };
+            settings
+                .code
+                .insert("Open".into(), key.into_iter().map(str::to_owned).collect());
+            c.map = crate::keys::Keymap::resolve(&settings).unwrap();
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let rows: Vec<_> = term
+                .backend()
+                .buffer()
+                .content
+                .chunks(120)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .filter(|s| s.contains("Review Unicode"))
+                .collect();
+            assert_eq!(rows.len(), 2);
+            assert!(rows[0].contains(label), "{rows:?}");
+            assert_eq!(
+                rows[0].find("Review Unicode"),
+                rows[1].find("Review Unicode")
+            );
+        }
+        c.preference = Some((
+            crate::controls::Preference::Hints(AnnotationHints::MarkersOnly),
+            0,
+        ));
+        term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+            .unwrap();
+    }
+    #[test]
     fn editor_palette_and_groups_preserve_theme_and_identity() {
         use rednib_core::{
             annotation::{Destination, Item, Location},
@@ -5853,7 +5952,7 @@ mod tests {
         assert_eq!(field(2, 2..5), "R c");
         assert_eq!(field(3, 2..5), "M l");
         assert_eq!(field(2, 50..63), "  +2   -1   ✓");
-        assert_eq!(buf[(62, 2)].fg, Color::Green);
+        assert_eq!(buf[(62, 2)].fg, Color::Rgb(130, 220, 158));
         assert_eq!(field(3, 50..63), "+123  -45    ");
         c.local
             .active
@@ -5882,8 +5981,8 @@ mod tests {
                 );
             }
             if c.prefs.show_icons() {
-                assert_eq!(buf[(62, 2)].fg, Color::Green);
-                assert_eq!(buf[(62, 3)].fg, Color::Yellow);
+                assert_eq!(buf[(62, 2)].fg, Color::Rgb(130, 220, 158));
+                assert_eq!(buf[(62, 3)].fg, Color::Rgb(255, 199, 98));
             }
         }
     }

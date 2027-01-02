@@ -190,7 +190,7 @@ impl Binding {
                 "Browse saved questions and answers. Review guidance lives in Review setup."
             }
             Summary => {
-                "Inspect selected comments and draft a local summary for the chosen verdict."
+                "Inspect selected comments. Generate uses the configured writer or a simulation in demo."
             }
             Feedback => {
                 "Compare earlier evidence and record a local follow-up without starting an agent."

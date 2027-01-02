@@ -124,6 +124,7 @@ pub(super) fn height(g: &Groups, work: &Work, width: u16) -> u16 {
 }
 
 pub(super) struct Hint<'a> {
+    pub open: Option<&'a String>,
     pub groups: &'a Groups,
     pub row: crate::groups::HintRow,
     pub first: bool,
@@ -139,6 +140,7 @@ pub(super) fn summary(
 ) {
     use crate::groups::HintRow::*;
     let Hint {
+        open,
         groups: g,
         row,
         first,
@@ -157,10 +159,11 @@ pub(super) fn summary(
     hits.add(area, target(group));
     let mut line = Line::from("  ");
     if source.is_none() {
+        let label = open.map_or_else(|| "Open ".into(), |key| format!("[{key}] "));
         line.push_span(if first {
-            "[Enter] ".fg(ACCENT)
+            label.fg(ACCENT)
         } else {
-            Span::raw("        ")
+            Span::raw(" ".repeat(Span::raw(label).width()))
         });
     }
     let single = match row {
