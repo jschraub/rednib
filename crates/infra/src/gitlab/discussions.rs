@@ -187,7 +187,7 @@ fn assemble(
     Ok(d)
 }
 
-fn get<T: serde::de::DeserializeOwned>(
+pub(super) fn get<T: serde::de::DeserializeOwned>(
     cli: Command,
     token: Option<&str>,
     path: &str,

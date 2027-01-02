@@ -7,6 +7,7 @@ pub enum StackOrigin {
     #[default]
     Native,
     Local,
+    Dependency,
     Inferred,
 }
 impl StackOrigin {
@@ -14,6 +15,7 @@ impl StackOrigin {
         match self {
             Self::Native => "",
             Self::Local => "Local ",
+            Self::Dependency => "Dependency ",
             Self::Inferred => "Inferred ",
         }
     }
@@ -75,9 +77,21 @@ pub fn relationships(
         }
         let mut children = BTreeMap::new();
         let mut nested = BTreeSet::new();
-        for p in rows.values().filter(|p| !p.outside) {
-            if let Some(parents) = heads.get(&(&p.target, &p.target_revision)) {
+        let mut ambiguous = BTreeSet::new();
+        for p in rows.values() {
+            if let Some(parent) = p.dependency {
                 nested.insert(p.number);
+                children
+                    .entry(parent)
+                    .or_insert_with(Vec::new)
+                    .push(p.number);
+            } else if !p.outside
+                && let Some(parents) = heads.get(&(&p.target, &p.target_revision))
+            {
+                nested.insert(p.number);
+                if parents.len() > 1 {
+                    ambiguous.extend(parents.iter().copied());
+                }
                 for parent in parents {
                     children
                         .entry(*parent)
@@ -92,15 +106,26 @@ pub fn relationships(
         {
             let mut chain = vec![*root];
             let mut current = *root;
+            let mut origin = None;
             while let Some(next) = children.get(&current.number) {
-                if next.len() != 1 || heads[&(&current.source, &current.revision)].len() != 1 {
+                if next.len() != 1 || ambiguous.contains(&current.number) {
                     chain.clear();
                     break;
                 }
                 current = rows[&next[0]];
+                let edge = if current.dependency.is_some() {
+                    StackOrigin::Dependency
+                } else {
+                    StackOrigin::Inferred
+                };
+                if *origin.get_or_insert(edge) != edge {
+                    origin = Some(StackOrigin::Inferred);
+                }
                 chain.push(current);
             }
-            insert(&mut groups, &chain, StackOrigin::Inferred);
+            if let Some(origin) = origin {
+                insert(&mut groups, &chain, origin);
+            }
         }
     }
     groups
@@ -148,6 +173,13 @@ fn only_unambiguous_connections_group_accessible_changes() {
     let inferred = infer(&rows);
     assert_eq!(inferred[&3].position, 3);
     assert_eq!(inferred[&1].origin.prefix(), "Inferred ");
+    let mut mixed = rows.clone();
+    mixed[2].dependency = Some(1);
+    assert_eq!(infer(&mixed)[&3].origin, StackOrigin::Inferred);
+    let mut duplicate = pull(4, 0);
+    duplicate.source = "1".into();
+    duplicate.revision = "1".repeat(40);
+    assert!(infer(&[duplicate, pull(1, 0), pull(2, 1)]).is_empty());
     let config = |stacks| BTreeMap::from([("gitlab.com/team/editor".into(), stacks)]);
     let local = relationships(&rows, &config(vec![vec![2, 1]]), true);
     assert_eq!(local[&1].origin.prefix(), "Local ");

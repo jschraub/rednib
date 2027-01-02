@@ -225,7 +225,7 @@ impl Source {
             {
                 return Err(Failure::Mismatch);
             }
-            let (uid, pulls) = if self.repo.as_deref() == Some("monitored") {
+            let (uid, mut pulls) = if self.repo.as_deref() == Some("monitored") {
                 rednib_infra::gitlab::monitored(
                     &self.login,
                     self.uid,
@@ -253,6 +253,9 @@ impl Source {
                     &self.cancelled,
                 )?
             };
+            if self.config.gitlab_dependencies {
+                rednib_infra::gitlab::dependencies(&mut pulls, token, &self.cancelled);
+            }
             return Ok(Page::Pulls(
                 uid,
                 Discovery {
@@ -2413,6 +2416,11 @@ esac"#);
     assert_eq!(queries.lines().count(), 2);
     assert!(queries.contains("includeSubgroups: true") && !queries.contains("team/skip"));
     let mut source = monitor.source.clone();
+    source.config.gitlab_dependencies = true;
+    assert!(source.read(vec![]).is_ok());
+    let mut two = vec![monitor.pulls[0].clone(); 2];
+    rednib_infra::gitlab::dependencies(&mut two, None, &source.cancelled);
+    assert!(two.iter().all(|p| p.dependency.is_none()));
     source.config.gitlab_groups.clear();
     source.follows = vec![("team/api".into(), 12), ("team/skip".into(), 13)];
     let mut old = monitor.pulls[0].clone();

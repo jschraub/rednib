@@ -11,6 +11,8 @@ This specification describes planned behavior. The CLI, TUI and future GUI share
 
 ## Browse a GitLab.com project
 
+Set `gitlab_dependencies = true` under `[workspace]` to read GitLab merge request dependencies on refresh. This adds one paginated `glab api` lookup per open MR for inboxes with 2–32 open MRs. RedNib checks both endpoints against the visible project, MR IDs and commits. If a lookup fails, a blocker is hidden or a relationship is ambiguous, RedNib discards that batch of dependency data. Explicit groups and commit-based inference remain available. Dependency groups are temporary and grant no extra permissions.
+
 Run `rednib --gitlab LOGIN GROUP/SUBGROUP/PROJECT` with an existing `glab`
 sign-in. To start in the same project automatically, use:
 
