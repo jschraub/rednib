@@ -3175,6 +3175,21 @@ fn refresh_during_composition_keeps_the_pinned_view() {
         assert_eq!(c.notice, "working");
         assert!(c.workspace.contains("Check new revisions"));
     }
+    let cached = live.pulls.clone();
+    for response in [
+        Err(Failure::Denied),
+        Ok(Page::Pulls(8, Discovery::default())),
+    ] {
+        let (tx, rx) = mpsc::channel();
+        live.pending = Some(rx);
+        tx.send(response).unwrap();
+        assert!(live.consume_refresh(&mut app, &mut c));
+        assert_eq!(live.source.uid, Some(7));
+        assert_eq!(live.pulls, cached);
+        assert_eq!(app.changes, before);
+        assert!(app.state.review.is_some() && c.dialog.is_some());
+        assert!(live.pending.is_none());
+    }
     // A second process can start before the first successful sync binds the login.
     live.cache.release();
     let mut owner = Cache::open(home.path(), "sam").unwrap();

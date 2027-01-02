@@ -1059,6 +1059,59 @@ def shared_review(binary, home):
         os.write(a, b"q")
 
 
+def failed_autosave(binary, home):
+    import sqlite3
+    from contextlib import closing
+
+    def snapshot(db):
+        return db.execute("SELECT reviewer,source,work,version FROM reviews WHERE id=1").fetchone()
+
+    with session([binary, "--demo"], home, crash=True) as (fd, process, _):
+        step(fd, b"\r")
+        step(fd, b"c")
+        paste(fd, b"Committed feedback")
+        step(fd, b"\x13")
+        step(fd, DOWN)
+        step(fd, b"n")
+        path = next(home.rglob("reviews.sqlite"))
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            before = snapshot(db)
+            assert json.loads(before[2])["items"][0]["text"] == "Committed feedback"
+            paste(fd, b"Private revision\nsecond line")
+            error = completed(fd, b"", lambda data: b"Unsaved" in data)
+            assert b"retry" in error and b"rescue" in error, error[-400:]
+            assert snapshot(db) == before
+            db.rollback()
+            step(fd, b"\x13")
+            committed = snapshot(db)
+            items = json.loads(committed[2])["items"]
+            assert [item["text"] for item in items] == ["Committed feedback", "Private revision\nsecond line"]
+            assert items[1]["destination"] == "Note"
+            process.kill()
+    # Interrupt an uncommitted schema change in a separate SQLite writer.
+    with subprocess.Popen([sys.executable, "-I", "-c", """
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.executescript('BEGIN IMMEDIATE; ALTER TABLE reviews RENAME TO interrupted; PRAGMA user_version=99;')
+print("ready", flush=True)
+sys.stdin.read()
+""", path], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as writer:
+        try:
+            assert select.select([writer.stdout], [], [], 5)[0]
+            assert writer.stdout.readline() == b"ready\n"
+        finally:
+            writer.kill()
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert snapshot(db) == committed
+    with session([binary, "resume", "1"], home) as (fd, _, data):
+        assert "Local 1" in header(data), header(data)
+        os.write(fd, b"q")
+    exported = subprocess.check_output([binary, "export", "1"], env={"HOME": str(home)})
+    assert exported.count(b"Committed feedback") == 1 and b"Private revision" not in exported
+
+
 def displaced(binary, home):
     with session([binary, "--demo"], home) as (fd, proc, _):
         step(fd, b"\r")
@@ -1806,6 +1859,8 @@ def measure(binary, home):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory() as home:
+        failed_autosave(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:
         retained_decision(binary, Path(home))
     for test_case in [annotation_hints, paused_agent_review, batch_agent_review, inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:

@@ -595,6 +595,54 @@ pub(crate) mod tests {
         assert_eq!(store.read(&pins.head, "file", 50).unwrap(), b"original\n");
     }
     #[test]
+    fn retention_preserves_the_review_pin_only_in_its_workspace() {
+        let (root, dev, work, pins) = fixture();
+        output(
+            &dev,
+            &["remote", "add", "origin", "git@github.com:org/ui.git"],
+        )
+        .unwrap();
+        let other = Store::new(root.path(), "other", "sam", "org/ui").unwrap();
+        for store in [&work, &other] {
+            store.seed(&pins, &dev, &Stop::default()).unwrap();
+        }
+        fs::remove_dir_all(dev).unwrap();
+        let dir = root.path().join("work");
+        let change = rednib_core::Change {
+            id: 9,
+            number: Some(42),
+            project: "org/ui".into(),
+            files: vec![rednib_core::Diff::parse(
+                "file".into(),
+                "@@ -0,0 +1 @@\n+original",
+            )],
+            comparison: Some(rednib_core::comparison::Comparison {
+                pins: pins.clone(),
+                files: vec![],
+                truncated: false,
+            }),
+            ..Default::default()
+        };
+        let mut db = crate::sessions::Journal::open(&dir).unwrap();
+        let review = db.start("github:7", &change, &Default::default()).unwrap();
+        let later = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + 31 * 86400;
+        assert!(crate::storage::maintain(&dir, None, later, true).is_err());
+        drop(db);
+        crate::storage::maintain(&root.path().join("other"), None, later, true).unwrap();
+        assert!(other.read(&pins.head, "file", 50).is_err());
+        crate::storage::maintain(&dir, None, later, true).unwrap();
+        assert_eq!(work.read(&pins.head, "file", 50).unwrap(), b"original\n");
+        let db = crate::sessions::Journal::open(&dir).unwrap();
+        assert_eq!(db.unfinished("github:7", &change).unwrap(), Some(review.id));
+        for who in ["github:8", "gitlab:7"] {
+            assert_eq!(db.unfinished(who, &change).unwrap(), None);
+        }
+    }
+    #[test]
     fn seed_survives_deletion_and_leaves_dirty_index_alone() {
         let (_root, dev, store, pins) = fixture();
         let stop = Stop::default();
