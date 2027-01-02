@@ -37,6 +37,8 @@ impl TryFrom<String> for Accent {
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Appearance {
+    /// Seconds to show routine confirmations. Zero keeps the latest one visible.
+    pub confirmation_seconds: Option<u16>,
     /// Hotkeys, cursor and multi-line selection marker. Defaults to #FF91C8.
     #[schemars(with = "Option<String>", regex(pattern = r"^#[0-9A-Fa-f]{6}$"))]
     pub accent: Option<Accent>,
@@ -331,6 +333,7 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         .unwrap_or_default();
     let mut explanation = format!("Workspace {label}; files in order: {}", sources.join(", "));
     let mut accent = None;
+    let mut confirmation_seconds = None;
     let mut layers = Vec::new();
     for (scope, appearance, review, writing) in [
         (
@@ -354,6 +357,7 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
     ] {
         settings.footer = appearance.footer.or(settings.footer);
         accent = appearance.accent.or(accent);
+        confirmation_seconds = appearance.confirmation_seconds.or(confirmation_seconds);
         let [r, g, b] = accent.unwrap_or(Accent::ROSE).0;
         settings.icons = appearance.icons.or(settings.icons);
         settings.theme = appearance.preset.or(settings.theme);
@@ -374,6 +378,7 @@ pub fn resolve(file: &Path, label: Option<&str>, repo: Option<&str>) -> Result<R
         ));
     }
     settings.appearance.accent = accent;
+    settings.appearance.confirmation_seconds = confirmation_seconds;
     explanation.push_str(&format!(
         "\nProfile {}: {:?}, {:?}, {:?}, {:?}, positive={}",
         settings.review.profile.as_deref().unwrap_or_default(),
