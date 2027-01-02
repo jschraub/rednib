@@ -350,7 +350,7 @@ impl Controls {
             Key::Char('s') | Key::F(4)
                 if (ctrl && code == Key::Char('s'))
                     || (code == Key::F(4)
-                        && self.findings.demo
+                        && self.findings.enabled()
                         && e.item.destination
                             == rednib_core::annotation::Destination::Instruction
                         && e.item.can_replace()) =>
@@ -398,7 +398,7 @@ impl Controls {
                 };
                 self.local.editor = None;
                 self.local.failed = false;
-                if code == Key::F(4) && self.questions.open {
+                if code == Key::F(4) && self.questions.open && self.findings.demo {
                     self.checkpoint_questions()
                 }
             }

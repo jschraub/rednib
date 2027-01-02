@@ -776,7 +776,7 @@ def range_note(binary, home):
         # Select backwards across an After-only insertion in the Before pane.
         for key in [b"\r", b"D", b"\x1b[D", DOWN, b"\x1b[1;2A", b"n"]:
             step(fd, key)
-        title = header(headers[fd], 140, 7)
+        title = header(headers[fd], 140, 8)
         assert "Private note" in title and "Before" in title and "12-13" in title, title
         paste(fd, b"Check these two lines")
         step(fd, b"\x13")
@@ -820,8 +820,8 @@ def editor_navigation(binary, home):
         step(fd, b"\r")
         step(fd, DOWN)
         step(fd, b"c")
-        assert "saved.get" in header(headers[fd], 40, 5)
-        assert "Review draft" in header(headers[fd], 40, 6)
+        assert "saved.get" in header(headers[fd], 40, 6)
+        assert "Review draft" in header(headers[fd], 40, 8)
         paste(fd, b"content")
         assert b"Commands" in step(fd, b"\x10")
         step(fd, b"\x1b")
@@ -831,12 +831,12 @@ def editor_navigation(binary, home):
             line = header(headers[fd], 40, row)
             assert label in line, line
             step(fd, f"\x1b[<0;{line.index(label)+1};{row}M".encode())
-        click(12, "Preview")
-        click(11, "Return")
-        click(11, "Save")
+        click(14, "Preview")
+        click(13, "Return")
+        click(13, "Save")
         step(fd, b"\r")
-        assert "Review draft" in header(headers[fd], 40, 7)
-        click(11, "Back")
+        assert "Review draft" in header(headers[fd], 40, 9)
+        click(13, "Back")
         del headers[fd]
         os.write(fd, b"q")
     with session([binary, "resume", "1"], home) as (fd, _, data):
@@ -897,7 +897,7 @@ def annotation_hints(binary, home):
         assert "One line per item  (current)" in row(18), row(18)
         step(fd, b"\x1b[<0;56;15M")
         step(fd, b"\r")
-        assert "saved.get" in row(5), row(5)
+        assert "let line =" in row(5) and "saved.get" in row(6), (row(5),row(6))
         del headers[fd]
         os.write(fd, b"q")
 
@@ -916,14 +916,14 @@ def inline_groups(binary, home):
             paste(fd, text)
             step(fd, b"\x13")
         assert "1 review draft" in line(5) and "2 notes" in line(5), line(5)
-        assert "second" not in line(5) and "saved.get" in line(6)
+        assert "second" not in line(5) and "let line =" in line(6) and "saved.get" in line(7)
         click(5, "2 notes")
         step(fd, DOWN)
         assert "Notes 2" in line(5) and "2/2" in line(6) and "second" in line(7), line(5)
         def check_spacing():
             for y in (8, 9):
                 assert not line(y).rsplit("│", 2)[1].strip(), line(y)
-            assert "Back" in line(10) and "saved.get" in line(12), line(10)
+            assert "Back" in line(10) and "let line =" in line(12) and "saved.get" in line(13), line(10)
         assert "Drafts 1" in line(5)
         check_spacing()
         click(5, "Draft")
@@ -1468,8 +1468,9 @@ def ask_saved_question(binary, home):
         headers[fd] = bytearray(data)
         def screen():
             return "\n".join(header(headers[fd], target=y) for y in range(7,30))
-        for key in (b"\r", DOWN, b"I"):
+        for key in (b"\r", DOWN, b"a"):
             step(fd,key)
+        assert any("Ask AI" in header(headers[fd],target=y) for y in range(4,12))
         paste(fd,b"Is the new branch tested?")
         step(fd,b"\x13")
         palette_action(fd,b"review questions")
@@ -1595,10 +1596,11 @@ def inbox_agent_review(binary, home):
         step(fd, b"\r")
         step(fd, b"D")
         assert "Retry interrupted" in row(6)
-        assert row(7).find("Release note repeats") > row(7).rfind("│") > 0, row(7)
-        step(fd, b"\x1b[<0;81;7M")
-        assert row(7).index("Findings 1") > row(6).rfind("│")
-        assert "Release note repeats" in row(8)
+        assert "(#407)" in row(7)
+        assert row(8).find("Release note repeats") > row(8).rfind("│") > 0, row(8)
+        step(fd, b"\x1b[<0;81;8M")
+        assert row(8).index("Findings 1") > row(6).rfind("│")
+        assert "Release note repeats" in row(9)
         assert any("After 3" in row(y) for y in range(11,14))
         step(fd, b"\x1b")
         del headers[fd]

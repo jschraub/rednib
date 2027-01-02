@@ -72,6 +72,12 @@ In pull request details, use Up/Down, the wheel or a click to move the highlight
 
 ### Read a comparison
 
+Long lines wrap by default. To scroll sideways instead, choose **Toggle wrap** in Commands. **Remember diff settings** saves your choice. Existing reviews and saved preferences retain their wrap setting.
+
+In Code, `c` drafts a comment, `n` adds a private note and `a` or `I` opens **Ask AI** on the selected lines. **Ctrl+S** saves the question locally. With live assistance enabled, **F4** saves it and opens a preview. Check the question and code, then press **Enter** to send or **Esc** to leave it pending. In the demo, **F4** starts a simulated answer. Capital `A` still previews a whole review.
+
+Files shows activity beside each path. `2F 1N 3C 1A` means two findings, one private note, three comments and one ask. Comments include local drafts and messages in loaded, current threads. The counts omit general feedback and edits to existing items count once. Only nonzero counts appear.
+
 Press Enter on a GitHub pull request. Press `i` for the description, coverage and exact base, target and head commits. GitHub can omit patches and caps the comparison at 300 files. A missing patch leaves the path visible. Use `:full before` or `:full after` to request the source.
 
 | Task | Controls |
@@ -342,6 +348,8 @@ Open = ["Enter", "g o"]
 ```
 
 Use command labels from help. Lists replace earlier bindings, `[]` unbinds, and removing an entry restores its default. `inbox`, `files` and `code` override `bindings`. Separate strokes with spaces. Supported keys include printable ASCII, arrows, Enter, Esc, Tab, F5 and Ctrl+letter except ambiguous Ctrl+H/I/J/M. Keep a shortcut for Commands.
+
+To add a shortcut, open **Ctrl+P** in Repositories, Inbox, Files or Code. Select a command, press **F2**, then press the new key. RedNib checks conflicts and shows the new shortcut first. **F2** then **Backspace** restores that command’s configured keys. **Esc** cancels assignment. Each pane keeps its own bindings in `shortcuts.toml` beside `interface.toml`. Editing and confirmation dialogs keep their fixed keys.
 
 Click a row to select, double-click to open, or press `m` to release mouse capture. Files expands on focus and returns to its saved width when you return to code. Long paths keep the filename visible. Wider sidebars show aligned addition and deletion counts. Drag a divider or use `+` and `-` to resize the inbox or Files. Resizing while Files has focus adjusts its expanded width for this session. Ctrl+L collapses or restores the secondary pane. `z` zooms the focused pane. Press Ctrl+P for footer visibility and layout reset. Ctrl+T cycles themes.
 

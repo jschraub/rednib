@@ -1053,6 +1053,10 @@ fn review(
         return area;
     };
     let minimum = if view.split { 80 } else { 32 };
+    let report = c
+        .findings
+        .visible(c.storage.as_deref().unwrap_or("default"), change)
+        .filter(|_| c.explorer.preview.is_none());
     let (tree, code) = if area.width >= minimum + 24 && !c.zoom && !c.prefs.collapsed {
         let compact = c.prefs.files.clamp(14, area.width - minimum);
         let width = if view.focus == Pane::Files {
@@ -1131,6 +1135,16 @@ fn review(
         });
         let patches = patches.filter(|_| tree.width >= field * 2 + 30);
         let rows = view.tree.visible(change);
+        let activity = annotations::activity(
+            c.local
+                .active
+                .as_ref()
+                .filter(|_| c.explorer.preview.is_none() && change.tree_revision.is_none())
+                .map(|s| &s.work),
+            report
+                .into_iter()
+                .flat_map(|r| r.findings.iter().map(|f| f.path.as_str())),
+        );
         let first = page(
             rows.iter()
                 .position(|i| *i == view.highlighted)
@@ -1157,9 +1171,16 @@ fn review(
                 (Reviewed, false) => Span::raw("[x]"),
                 (Partial, false) => Span::raw("[-]"),
             };
+            let expanded = view.tree.collapsed_parent(&files[i].path).is_none();
+            let badges = activity
+                .get(files[i].path.as_str())
+                .filter(|_| expanded)
+                .map(|a| a.badges())
+                .unwrap_or_default();
+            let badge_width = badges.width() as u16;
             let show_counts = patches
                 .and_then(|d| d.files.get(i))
-                .filter(|_| view.tree.collapsed_parent(&files[i].path).is_none());
+                .filter(|_| expanded && tree.width >= field * 2 + 22 + badge_width);
             let reserved = if show_counts.is_some() {
                 field * 2 + 6
             } else if status == Unreviewed {
@@ -1175,12 +1196,24 @@ fn review(
                     change,
                     view,
                     i,
-                    tree.width.saturating_sub(3 + reserved),
+                    tree.width.saturating_sub(3 + reserved + badge_width),
                     c.prefs.theme == Theme::Ascii,
                 ),
                 !c.overlay() && view.focus == Pane::Files && i == view.highlighted,
                 marker,
             );
+            if badge_width > 0 {
+                let width = badge_width.min(tree.width.saturating_sub(reserved + 5));
+                frame.render_widget(
+                    badges,
+                    Rect::new(
+                        tree.right().saturating_sub(reserved + width + 1),
+                        tree.y + (pos - first) as u16,
+                        width,
+                        1,
+                    ),
+                );
+            }
             if let Some(p) = show_counts {
                 let y = tree.y + (pos - first) as u16;
                 let end = tree.right() - 5;
@@ -1213,7 +1246,43 @@ fn review(
     } else {
         format!("  {}", safe(&file.path))
     };
-    frame.render_widget(Line::from(title).bold(), name);
+    let mut end = name.right();
+    let title_start = if view.split {
+        name.x + name.width / 2 + 1
+    } else {
+        name.x
+    };
+    if view.focus == Pane::Code
+        && !c.overlay()
+        && !file.lines.is_empty()
+        && c.explorer.preview.is_none()
+    {
+        for (action, label) in [
+            ("instruction", "Ask AI"),
+            ("note", "Note"),
+            ("comment", "Comment"),
+        ] {
+            let command = Command::Explore(action);
+            let binding = c.binding(app, command);
+            if let Some(key) = binding.keys.first() {
+                let hint = format!(" [{key}] {label} ");
+                let width = hint.len() as u16;
+                if end.saturating_sub(title_start) >= width + 8 {
+                    end -= width;
+                    let rect = Rect::new(end, name.y, width, name.height);
+                    frame.render_widget(hotkeys(&hint), rect);
+                    hits.add(rect, Target::Shortcut(command));
+                }
+            }
+        }
+    }
+    frame.render_widget(
+        Line::from(title).bold(),
+        Rect {
+            width: end - name.x,
+            ..name
+        },
+    );
     if file.lines.is_empty() {
         let note = if change.tree_revision.is_some() {
             "Select a file and press Enter / empty or unloaded".into()
@@ -1328,10 +1397,8 @@ fn review(
     let empty = Default::default();
     let saved = work.unwrap_or(&empty);
     let mut hints = Vec::new();
-    let findings = c
-        .findings
-        .visible(c.storage.as_deref().unwrap_or("default"), change)
-        .filter(|_| c.explorer.preview.is_none() && lines.height > 2)
+    let findings = report
+        .filter(|_| lines.height > 2)
         .map_or(&[][..], |report| report.findings.as_slice());
     let mut cursor = 0;
     let mut cursor_end = 0;
@@ -1468,11 +1535,25 @@ fn review(
     for (col, (area, side)) in columns.into_iter().enumerate() {
         let [header, body] = Layout::vertical([Length(1), Fill(1)]).areas(area);
         if view.split || !labels.is_empty() {
+            let header = Rect {
+                width: header.width.min(end.saturating_sub(header.x)),
+                ..header
+            };
             frame.render_widget(ratatui::widgets::Clear, header);
-            frame.render_widget(
-                Line::from(format!("  {side:?} {labels} / {}", safe(&file.path))).bold(),
-                header,
-            );
+            let mut text = format!("  {side:?}");
+            if !labels.is_empty() {
+                text.push(' ');
+                text.push_str(&labels);
+            }
+            let path = safe(&file.path);
+            if !view.split
+                || col == 0
+                || (text.len() + 3 + Span::raw(&path).width()) <= usize::from(header.width)
+            {
+                text.push_str(" / ");
+                text.push_str(&path);
+            }
+            frame.render_widget(Line::from(text).bold(), header);
         }
         if view.focus == Pane::Code && side == selected {
             focused = area
@@ -1779,11 +1860,32 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
             frame.render_widget(Paragraph::new(info).wrap(Wrap { trim: true }), detail);
         }
     }
+    if let Some(label) = dialog.assigning {
+        hits.clear();
+        clear_overlay(frame, detail);
+        frame.render_widget(
+            Paragraph::new(format!(
+                "{} / {label}: press a shortcut",
+                controls.shortcut_scope(app)
+            ))
+            .wrap(Wrap { trim: true }),
+            detail,
+        );
+        frame.render_widget(hotkeys("[Esc] Cancel  [Backspace] Reset"), hints);
+        return;
+    }
+    if !dialog.shortcut_notice.is_empty() {
+        clear_overlay(frame, detail);
+        frame.render_widget(
+            Paragraph::new(safe(&dialog.shortcut_notice)).wrap(Wrap { trim: true }),
+            detail,
+        );
+    }
     let mut footer = vec![];
-    if !dialog.query.is_empty() && hints.width >= 60 {
+    if !dialog.query.is_empty() && hints.width >= 78 {
         footer.extend([Span::raw("[Ctrl+U]").fg(accent), Span::raw(" Clear  ")]);
     }
-    if hints.width >= 43 {
+    if hints.width >= 60 {
         footer.extend([Span::raw("[Up/Down]").fg(accent), Span::raw(" Select  ")])
     }
     if results
@@ -1791,6 +1893,13 @@ fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
         .is_some_and(|b| b.disabled(app, controls).is_none())
     {
         footer.extend([Span::raw("[Enter]").fg(accent), Span::raw(" Run  ")]);
+    }
+    if results
+        .get(dialog.selected)
+        .is_some_and(|b| !matches!(b.command, Command::Modal(_)))
+        && !controls.board.visible
+    {
+        footer.extend([Span::raw("[F2]").fg(accent), Span::raw(" Assign key  ")]);
     }
     footer.extend([Span::raw("[Esc]").fg(accent), Span::raw(" Cancel")]);
     frame.render_widget(Line::from(footer), hints);
@@ -2212,6 +2321,13 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         let a = e.item.location();
         let label = match e.item.replacement {
             None if e.item.stack_note() => "Private stack note",
+            None if e.item.destination == rednib_core::annotation::Destination::Instruction => {
+                if controls.findings.enabled() {
+                    "Ask AI"
+                } else {
+                    "Ask AI / agent off · save locally"
+                }
+            }
             Some(true) => "Included replacement",
             Some(false) => "Excluded replacement",
             None => e.item.destination.label(),
@@ -4013,6 +4129,197 @@ mod tests {
         }
     }
     #[test]
+    fn palette_shortcuts_survive_restart_and_reject_conflicts() {
+        use crossterm::event::KeyCode::*;
+        let home = tempfile::tempdir().unwrap();
+        let load = || {
+            let mut c = Controls::default();
+            c.shortcuts = Some(home.path().join("shortcuts.toml"));
+            c.config = Some(home.path().join("config.toml"));
+            c.reload();
+            assert!(c.notice.is_empty(), "{}", c.notice);
+            c
+        };
+        let mut app = App::load(&Demo);
+        let mut c = load();
+        assert_eq!(c.shortcut_scope(&app), "Inbox");
+        c.inbox_label = "Repositories";
+        assert_eq!(c.shortcut_scope(&app), "Repositories");
+        c.inbox_label = "Inbox";
+        let _ = app.dispatch(Action::Open);
+        let show = |app: &App, c: &mut Controls| {
+            let mut term = Terminal::new(TestBackend::new(120, 32)).unwrap();
+            term.draw(|f| draw(f, app, c, &mut Hits::default()))
+                .unwrap();
+            term.backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        c.prefs.footer = false;
+        let initial = show(&app, &mut c);
+        for hint in ["[c] Comment", "[n] Note", "[a] Ask AI"] {
+            assert!(initial.contains(hint), "{hint}");
+        }
+        let palette = |app: &mut App, c: &mut Controls| {
+            let _ = c.invoke(app, Command::Palette);
+            c.dialog.as_mut().unwrap().query = "draft comment".into();
+            assert_eq!(c.results(app)[0].command, Command::Explore("comment"));
+        };
+        palette(&mut app, &mut c);
+        for (key, message) in [
+            (Char('n'), "Conflicting"),
+            (Char('H'), "Reserved"),
+            (F(9), "Unsupported"),
+            (Char('~'), "updated"),
+        ] {
+            let _ = c.key(&mut app, F(2).into());
+            assert!(show(&app, &mut c).contains("press a shortcut"));
+            let _ = c.key(&mut app, key.into());
+            assert!(
+                show(&app, &mut c).contains(message),
+                "{:?}",
+                c.dialog.as_ref().unwrap().shortcut_notice
+            );
+        }
+        let mut c = load();
+        assert!(show(&app, &mut c).contains("[~] Comment"));
+        let _ = c.key(&mut app, Char('~').into());
+        assert_eq!(c.submitted.take().as_deref(), Some("comment"));
+        app.state.review.as_mut().unwrap().focus = Pane::Files;
+        assert_eq!(c.shortcut_scope(&app), "Files");
+        assert_eq!(c.binding(&app, Command::Explore("comment")).keys, ["c"]);
+        app.state.review.as_mut().unwrap().focus = Pane::Code;
+        palette(&mut app, &mut c);
+        for key in [F(2), Esc, F(2), Backspace, Esc] {
+            let _ = c.key(&mut app, key.into());
+        }
+        assert_eq!(
+            load().binding(&app, Command::Explore("comment")).keys,
+            ["c"]
+        );
+        std::fs::write(c.shortcuts.as_ref().unwrap(), "[").unwrap();
+        c.reload();
+        assert!(c.notice.contains("Invalid shortcuts"));
+        assert_eq!(c.binding(&app, Command::Explore("comment")).keys, ["c"]);
+        c.shortcuts = Some(home.path().to_owned());
+        c.reload();
+        assert!(c.notice.contains("Cannot read shortcuts"));
+        c.shortcuts = None;
+        std::fs::write(
+            c.config.as_ref().unwrap(),
+            "[keyboard.code]\n'Draft comment'=['a']\n'Private note'=[]",
+        )
+        .unwrap();
+        c.reload();
+        let overridden = show(&app, &mut c);
+        assert!(overridden.contains("[a] Comment") && overridden.contains("[I] Ask AI"));
+        assert!(!overridden.contains("[n] Note"));
+    }
+
+    #[test]
+    fn activity_counts_each_anchor_once_and_keeps_files_separate() {
+        use rednib_core::{
+            annotation::{Destination::*, Item, Location},
+            discussion::{Discussion, Thread},
+            session::{Session, Work},
+        };
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let change = &app.changes[0];
+        let view = app.state.review.as_ref().unwrap();
+        let original = Location::capture(change, view, "").unwrap();
+        let path = original.path.clone();
+        let item = |destination| Item {
+            original: original.clone(),
+            destination,
+            link: None,
+            placement: None,
+            replacement: None,
+            text: "Text".into(),
+            copied_from: None,
+        };
+        let work = Work {
+            items: vec![item(Comment), item(Note)],
+            unfinished: vec![(Some(1), item(Note)), (None, item(Instruction))],
+            discussion: Some(Discussion {
+                threads: vec![
+                    Thread {
+                        path: path.clone(),
+                        messages: vec![Default::default()],
+                        ..Default::default()
+                    },
+                    Thread {
+                        path: path.clone(),
+                        is_outdated: true,
+                        messages: vec![Default::default()],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let counts =
+            annotations::activity(Some(&work), [path.as_str(), "other", "other"].into_iter());
+        assert_eq!(counts[&*path].badges().to_string(), " 1F 1N 2C 1A");
+        assert_eq!(counts["other"].badges().to_string(), " 2F");
+        let mut c = Controls::default();
+        c.local.active = Some(Session {
+            id: 1,
+            version: 1,
+            source: change.clone(),
+            work,
+        });
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+            .unwrap();
+        let text: String = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("1N 2C 1A"), "{text}");
+        c.findings.demo = true;
+        c.local.editor = Some(crate::editor::Editor::new(item(Instruction), None));
+        term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+            .unwrap();
+        let text: String = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("Ask AI") && text.contains("[F4] Ask now"));
+    }
+
+    #[test]
+    fn new_diffs_wrap_and_explicit_off_survives_restart() {
+        let mut app = App::load(&Demo);
+        app.changes[0].files[0] = rednib_core::Diff::parse(
+            "long.md".into(),
+            "@@ -0,0 +1 @@\n+one two three four five six seven eight nine ten end-of-line",
+        );
+        let _ = app.dispatch(Action::Open);
+        assert!(screen(&app, 48, 15).contains("end-of-line"));
+        assert!(screen(&app, 28, 15).contains("[a] Ask AI"));
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("interface.toml");
+        let mut prefs = rednib_infra::settings::restore(&file).unwrap();
+        assert!(prefs.diff.wrap);
+        prefs.diff.toggle("wrap");
+        rednib_infra::settings::save(&file, &prefs).unwrap();
+        app.state.review.as_mut().unwrap().options =
+            rednib_infra::settings::restore(&file).unwrap().diff;
+        assert!(!screen(&app, 48, 15).contains("end-of-line"));
+    }
+
+    #[test]
     fn palette_aligns_shortcuts_and_separates_the_selected_description() {
         let mut app = App::load(&Demo);
         let _ = app.dispatch(Action::Open);
@@ -4232,6 +4539,8 @@ mod tests {
             let mut app = App::load(&Demo);
             let _ = app.dispatch(Action::Open);
             app.state.review.as_mut().unwrap().split = split;
+            // This test checks fixed screen coordinates for one row per source line.
+            app.state.review.as_mut().unwrap().options.wrap = false;
             let mut c = Controls::default();
             let mut term = Terminal::new(TestBackend::new(140, 24)).unwrap();
             for (key, last) in [(KeyCode::Down, 13), (KeyCode::Down, 14), (KeyCode::Up, 13)] {

@@ -3,6 +3,61 @@ use crate::groups::{FINDINGS, Groups};
 use rednib_core::discussion::{Link, Thread};
 use rednib_core::session::Work;
 
+#[derive(Default)]
+pub(super) struct Activity([usize; 4]);
+
+impl Activity {
+    pub fn badges(&self) -> Line<'static> {
+        let mut line = Line::default();
+        for (index, tag) in [(FINDINGS, "F"), (1, "N"), (0, "C"), (2, "A")] {
+            let count = self.0[index];
+            if count > 0 {
+                line.push_span(format!(" {count}{tag}").fg(ink(index)));
+            }
+        }
+        line
+    }
+}
+
+pub(super) fn activity<'a>(
+    work: Option<&'a Work>,
+    findings: impl Iterator<Item = &'a str>,
+) -> std::collections::HashMap<&'a str, Activity> {
+    use rednib_core::reconcile::Placement;
+    let mut counts = std::collections::HashMap::<&str, Activity>::new();
+    for path in findings {
+        counts.entry(path).or_default().0[FINDINGS] += 1;
+    }
+    if let Some(work) = work {
+        for item in work
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !work.published(i + 1))
+            .map(|(_, item)| item)
+            .chain(
+                work.unfinished
+                    .iter()
+                    .filter(|(index, _)| index.is_none())
+                    .map(|(_, item)| item),
+            )
+        {
+            let path = item.location().path.as_str();
+            if !path.is_empty() && matches!(item.placement, None | Some(Placement::At(_))) {
+                counts.entry(path).or_default().0[Groups::index(item.destination)] += 1;
+            }
+        }
+        if let Some(discussion) = &work.discussion {
+            for thread in &discussion.threads {
+                if !thread.is_outdated {
+                    counts.entry(&thread.path).or_default().0[0] += thread.messages.len();
+                }
+            }
+        }
+    }
+    counts
+}
+
 fn thread<'a>(work: &'a Work, item: &rednib_core::annotation::Item) -> Option<&'a Thread> {
     let Link::Reply(id) = item.link.as_ref()? else {
         return None;

@@ -43,7 +43,7 @@ Keep ordinary saves quiet. Announce completed background work briefly without st
 
 Use syntax highlighting with muted `+` and `-` gutter markers. Reserve the continuous row highlight for the cursor. Emphasize meaningful intra-line differences. Fall back to plain text when parsing is unavailable or too costly. Render untrusted control sequences safely. Make suspicious characters and literal source sequences inspectable.
 
-Default to one file, unified diff, both line numbers where space permits, horizontal scrolling and five context lines on either side where available. Offer continuous scrolling across files, soft wrapping with continuation markers, aligned side-by-side comparisons with synchronized vertical scrolling and full-file views of either revision. Preserve the source location across changes of view.
+Default to one file, unified diff, both line numbers where space permits, soft wrapping with continuation markers and five context lines on either side where available. Offer horizontal scrolling when wrapping is off, continuous scrolling across files, aligned side-by-side comparisons with synchronized vertical scrolling and full-file views of either revision. Preserve the source location across changes of view.
 
 Expand context by lines, enclosing function or full file. Merge overlapping context and show a compact sticky scope where reliable. Fold regions, hunks, structural blocks and reviewed sections on request. Indicate hidden changes and unresolved activity. Show whitespace changes by default. Indicate active filters persistently and retain original anchors.
 
@@ -57,7 +57,7 @@ Keep unusual changes discoverable. Collapse generated files and lockfiles with e
 
 ## Keyboard and editing
 
-V1 uses Standard by default. Offer extended Vim navigation, motions, counts, visual selection, window commands and modal editing. Customize either preset in files. Support contextual overrides, multiple bindings, sequences, explicit unbinding and restoring defaults by removing overrides. Diagnose conflicts and indistinguishable keys. Validate before reloading and preserve the last working bindings on failure. Defer the in-app keybinding editor until after V1.
+V1 uses Standard by default. Offer extended Vim navigation, motions, counts, visual selection, window commands and modal editing. Customize either preset in files. Support contextual overrides, multiple bindings, sequences, explicit unbinding and restoring defaults by removing overrides. Diagnose conflicts and indistinguishable keys. Validate before reloading and preserve the last working bindings on failure. In Commands, F2 assigns a single shortcut for the focused pane. Backspace resets the assignment and Esc cancels.
 
 Show effective bindings in the footer, contextual help and [command palette](experience.md#searchable-command-palette). Search help by action or key. Search commands by fuzzy match and synonyms. Prioritize relevant and recent actions without moving results under the cursor. Use **Go to** for files, symbols, lines, feedback and open reviews.
 
