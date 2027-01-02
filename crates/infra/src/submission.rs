@@ -21,11 +21,11 @@ impl Journal {
         let _guard = self
             .reserve(s, d.reviewer, work)
             .map_err(|e| e.to_string())?;
-        let result = (|| {
-            for index in start..s.work.records.len() {
-                if stop.load(Ordering::Relaxed) {
-                    return Err("Stopped before next operation".into());
-                }
+        self.send_reserved(
+            s,
+            start,
+            stop,
+            |s, index| {
                 let repo = &s.source.project;
                 let number = s.source.number.ok_or("Missing pull number")?;
                 let pull = api.pull(repo, number).map_err(|e| e.advice())?;
@@ -43,6 +43,25 @@ impl Journal {
                 if !unchanged(d, &fresh, &s.work.records[start..index]) {
                     return Err("GitHub state changed / refresh preview".into());
                 }
+                Ok(())
+            },
+            |_, record| api.dispatch(record),
+        )
+    }
+    pub(crate) fn send_reserved(
+        &mut self,
+        s: &mut Session,
+        start: usize,
+        stop: &AtomicBool,
+        check: impl Fn(&Session, usize) -> Result<(), String>,
+        dispatch: impl Fn(usize, &Record) -> Outcome,
+    ) -> Result<(), String> {
+        let result = (|| {
+            for index in start..s.work.records.len() {
+                if stop.load(Ordering::Relaxed) {
+                    return Err("Stopped before next operation".into());
+                }
+                check(s, index)?;
                 if stop.load(Ordering::Relaxed) {
                     return Err("Stopped before next operation".into());
                 }
@@ -53,7 +72,7 @@ impl Journal {
                     .as_secs() as i64;
                 work.records[index].outcome = Outcome::InFlight;
                 self.checkpoint(s, work).map_err(|e| e.to_string())?;
-                let outcome = api.dispatch(&s.work.records[index]);
+                let outcome = dispatch(index - start, &s.work.records[index]);
                 let success = matches!(outcome, Outcome::Published(_));
                 let mut work = s.work.clone();
                 work.records[index].outcome = outcome;
@@ -75,7 +94,7 @@ impl Journal {
                     }
                 }
             }
-        } else if plan.intent == Intent::Review {
+        } else if work.final_batch == Some(start) {
             work.selection.verdict = None;
             work.selection.summary.clear();
             work.selection.acknowledged = false;
@@ -83,7 +102,7 @@ impl Journal {
         let saved = self.checkpoint(s, work);
         let complete = saved.is_ok()
             && result.is_ok()
-            && plan.intent == Intent::Review
+            && s.work.final_batch == Some(start)
             && s.work.confirmed_review().is_some();
         self.release_submission(s, complete)
             .map_err(|e| e.to_string())?;

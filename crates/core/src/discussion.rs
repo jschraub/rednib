@@ -49,7 +49,19 @@ pub struct Thread {
     pub messages: Vec<Message>,
 }
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeAccess {
+    pub project: u64,
+    pub path: String,
+    pub number: u64,
+    pub merge_base: String,
+    pub permissions: crate::inbox::MergePermissions,
+    pub approved_by_viewer: Option<bool>,
+    pub approvals_left: Option<u64>,
+}
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discussion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_access: Option<MergeAccess>,
     #[serde(default)]
     pub drafts_unknown: bool,
     #[serde(default)]
