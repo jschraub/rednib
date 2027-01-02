@@ -310,7 +310,7 @@ fn pull_list(
                     .inbox_row
                     .as_ref()
                     .and_then(|row| row.stack.as_ref())
-                    .is_none_or(|prev| prev.id != m.id);
+                    .is_none_or(|prev| prev.id != m.id || prev.origin != m.origin);
             if leader {
                 let symbol = if data.folded { "+" } else { "-" };
                 let label = if data.stack_pinned {
@@ -319,7 +319,7 @@ fn pull_list(
                     "Stack"
                 };
                 spans.push(Span::styled(
-                    format!("{symbol} {label} #{}  ", m.number),
+                    format!("{symbol} {}{label} #{}  ", m.origin.prefix(), m.number),
                     secondary,
                 ));
                 hits.add(
@@ -1071,8 +1071,9 @@ fn review(
             };
             line(
                 format!(
-                    " {} Stack #{}",
+                    " {} {}Stack #{}",
                     if c.stack_expanded { "-" } else { "+" },
+                    member.origin.prefix(),
                     member.number
                 ),
                 Command::Stack,

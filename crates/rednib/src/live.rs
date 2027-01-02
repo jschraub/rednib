@@ -96,6 +96,7 @@ impl Source {
     fn rows(&self, pulls: &[Pull], decisions: &Decisions) -> Vec<Change> {
         let time = now();
         let view = &self.views.current;
+        let groups = rednib_core::inbox::relationships(pulls, &self.config.stacks, self.gitlab);
         let mut rows: Vec<_> = pulls
             .iter()
             .filter_map(|p| {
@@ -114,6 +115,9 @@ impl Source {
                     return None;
                 }
                 let mut row = p.row(time);
+                if let Some(group) = groups.get(&p.id) {
+                    row.inbox_row.as_mut()?.stack = Some(group.clone());
+                }
                 if let Some(access) = p.gitlab {
                     let label = |v| match v {
                         Some(true) => "yes",
@@ -418,7 +422,12 @@ fn round_label(p: &Pull, round: Option<&Round>) -> String {
 
 fn stack_key(row: &Change) -> Option<String> {
     let m = row.inbox_row.as_ref()?.stack.as_ref()?;
-    Some(format!("stack:{}:{}", row.project, m.id))
+    Some(format!(
+        "stack:{}:{}{}",
+        row.project,
+        m.origin.prefix(),
+        m.id
+    ))
 }
 
 fn fold_stacks(
@@ -1330,7 +1339,7 @@ impl Live {
                         .unwrap()
                         .stack
                         .as_ref()
-                        .is_some_and(|m| m.id == member.id)
+                        .is_some_and(|m| m.id == member.id && m.origin == member.origin)
             })
             .map(|row| row.id)
             .collect();
@@ -1346,7 +1355,14 @@ impl Live {
             .and_then(|(uid, root)| {
                 rednib_infra::sessions::stacks::rounds(
                     &root.join(c.storage.as_deref().unwrap_or("default")),
-                    &format!("github:{uid}"),
+                    &format!(
+                        "{}:{uid}",
+                        if self.source.gitlab {
+                            "gitlab"
+                        } else {
+                            "github"
+                        }
+                    ),
                     &current.project,
                     &ids,
                 )
@@ -1376,15 +1392,16 @@ impl Live {
         Ok(())
     }
     fn stack_overview(&self, app: &App, c: &Controls) -> String {
-        let StackView { ids, saved, .. } = match self.stack_view(app, c) {
+        let StackView { ids, saved, rows } = match self.stack_view(app, c) {
             Ok(view) => view,
             Err(reason) => return reason.into(),
         };
         let member = crate::controls::membership(app).unwrap();
         let current = &app.changes[app.state.index(&app.changes).unwrap()];
         let mut text = format!(
-            "{}  /  Stack #{}  /  Base {} @ {}\n{} of {} visible",
+            "{}  /  {}Stack #{}  /  Base {} @ {}\n{} of {} visible",
             current.project,
+            member.origin.prefix(),
             member.number,
             member.base,
             member.revision.short(),
@@ -1396,10 +1413,21 @@ impl Live {
         }
         for id in ids {
             let p = self.pulls.iter().find(|p| p.id == id).unwrap();
-            let position = p.stack.as_ref().unwrap().position;
+            let position = rows
+                .iter()
+                .find(|r| r.id == id)
+                .unwrap()
+                .inbox_row
+                .as_ref()
+                .unwrap()
+                .stack
+                .as_ref()
+                .unwrap()
+                .position;
             let marker = if id == current.id { ">" } else { " " };
             text += &format!(
-                "\n\n{marker} {position:>2}  #{}  {}\n      {} → {}",
+                "\n\n{marker} {position:>2}  {}{}  {}\n      {} → {}",
+                if self.source.gitlab { "!" } else { "#" },
                 p.number,
                 p.title.replace(char::is_control, " "),
                 p.source,
@@ -3203,6 +3231,7 @@ fn check_combined(live: &mut Live, app: &mut App, c: &mut Controls) {
             target_revision: base.repeat(40),
             revision: head.repeat(40),
             stack: Some(rednib_core::inbox::Membership {
+                origin: Default::default(),
                 id: 42,
                 number: 17,
                 position: 1 + i as u32,
@@ -3295,6 +3324,7 @@ fn check_stack_navigation(live: &mut Live) {
             repo: "org/ui".into(),
             title: format!("Part {position}"),
             stack: Some(rednib_core::inbox::Membership {
+                origin: Default::default(),
                 id: 42,
                 number: 17,
                 position,
@@ -3339,6 +3369,32 @@ fn check_stack_navigation(live: &mut Live) {
     let workspace = tempfile::tempdir().unwrap();
     c.storage = Some(workspace.path().to_string_lossy().into_owned());
     assert!(live.stack_overview(&app, &c).contains("Not started"));
+    let original = live.pulls.clone();
+    for p in &mut live.pulls {
+        p.repo_id = 7;
+        p.stack = None;
+        p.source = p.id.to_string();
+        p.target = (p.id - 1).to_string();
+        p.revision = p.source.repeat(40);
+        p.target_revision = p.target.repeat(40);
+    }
+    live.render(&mut app);
+    assert!(draw(&app, &mut c, 120).contains("Inferred Stack #1"));
+    assert!(live.stack_overview(&app, &c).contains("Inferred Stack"));
+    live.source.gitlab = true;
+    live.source
+        .config
+        .stacks
+        .insert("gitlab.com/org/ui".into(), vec![vec![3, 1, 2]]);
+    live.render(&mut app);
+    assert!(live.stack_overview(&app, &c).contains("Local Stack #3"));
+    assert_eq!(app.changes[0].id, 3);
+    assert!(live.stack_overview(&app, &c).contains("!2"));
+    live.source.gitlab = false;
+    live.source.config.stacks.clear();
+    live.pulls = original;
+    live.render(&mut app);
+    app.state.selected = Some(1);
     c.storage = None;
     live.source.uid = None;
     live.pulls.push(Pull {

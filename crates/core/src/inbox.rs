@@ -47,10 +47,13 @@ pub struct Pull {
     pub assigned: bool,
     pub bot: bool,
 }
-/// Native membership from one host response. A position is never inferred
-/// from a branch name. The stack base is distinct from this PR's parent.
+mod relationships;
+pub use relationships::{StackOrigin, relationships};
+/// The stack base is distinct from this proposal's parent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Membership {
+    #[serde(default)]
+    pub origin: StackOrigin,
     pub id: u64,
     pub number: u64,
     pub position: u32,
@@ -67,7 +70,7 @@ pub fn group_stacks(rows: &mut [Change]) {
     for (i, row) in rows.iter().enumerate() {
         if let Some(member) = row.inbox_row.as_ref().and_then(|r| r.stack.as_ref()) {
             groups
-                .entry((row.project.as_str(), member.id))
+                .entry((row.project.as_str(), member.origin, member.id))
                 .or_insert_with(Vec::new)
                 .push((i, member));
         }
@@ -118,6 +121,7 @@ fn group_visible_members_only_and_reject_mixed_snapshots() {
             id,
             repo: project.into(),
             stack: Some(Membership {
+                origin: Default::default(),
                 id: 88,
                 number: 42,
                 position,

@@ -946,7 +946,9 @@ pub fn neighbor(app: &App, next: bool) -> Option<&rednib_core::Change> {
                 .inbox_row
                 .as_ref()
                 .and_then(|r| r.stack.as_ref())
-                .is_some_and(|m| m.id == member.id && m.position == position)
+                .is_some_and(|m| {
+                    m.id == member.id && m.origin == member.origin && m.position == position
+                })
     })
 }
 

@@ -77,6 +77,7 @@ pub struct Override {
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Workspace {
+    pub stacks: BTreeMap<String, Vec<Vec<u64>>>,
     pub max_reviews: Option<std::num::NonZeroUsize>,
     pub restore_review: bool,
     pub draft_editor: Vec<String>,
