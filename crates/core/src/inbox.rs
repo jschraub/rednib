@@ -355,6 +355,7 @@ impl Pull {
             project: self.repo.clone(),
             title: self.title.clone(),
             inbox_row: Some(Row {
+                endpoint: None,
                 stack: self.stack.clone(),
                 author: format!("@{}", self.author),
                 age,
@@ -387,6 +388,7 @@ impl Pull {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Row {
+    pub endpoint: Option<StackEndpoint>,
     pub stack_pinned: bool,
     pub folded: bool,
     pub stack: Option<Membership>,
@@ -396,6 +398,31 @@ pub struct Row {
     pub badges: String,
     pub compact: bool,
     pub show_repo: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StackEndpoint {
+    project: u64,
+    source: String,
+    target: String,
+    head: String,
+    parent: String,
+    base: String,
+    outcome: Option<String>,
+}
+
+impl Pull {
+    pub fn endpoint(&self) -> StackEndpoint {
+        StackEndpoint {
+            project: self.repo_id,
+            source: self.source.clone(),
+            target: self.target.clone(),
+            head: self.revision.clone(),
+            parent: self.target_revision.clone(),
+            base: self.base_revision.clone(),
+            outcome: self.outcome.clone(),
+        }
+    }
 }
 
 #[cfg(test)]
