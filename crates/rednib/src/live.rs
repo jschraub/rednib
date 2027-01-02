@@ -367,14 +367,22 @@ fn restore_source(
     view.clone()
 }
 
-fn round_label(p: &Pull, round: Option<&rednib_infra::sessions::stacks::Round>) -> String {
+use rednib_infra::sessions::stacks::Round;
+struct StackView {
+    rows: Vec<Change>,
+    ids: Vec<u64>,
+    saved: Option<std::collections::BTreeMap<String, Round>>,
+}
+fn same_comparison(p: &Pull, r: &Round) -> bool {
+    r.head.as_deref() == Some(&p.revision)
+        && r.target.as_deref() == Some(&p.target_revision)
+        && r.branch == p.target
+}
+fn round_label(p: &Pull, round: Option<&Round>) -> String {
     let Some(r) = round else {
         return "Not started".into();
     };
-    if r.head.as_deref() != Some(&p.revision)
-        || r.target.as_deref() != Some(&p.target_revision)
-        || r.branch != p.target
-    {
+    if !same_comparison(p, r) {
         return "Comparison changed / review again".into();
     }
     let status = match r.state.as_str() {
@@ -1067,6 +1075,12 @@ impl Live {
     }
 
     pub fn action(&mut self, action: &str, app: &mut App, c: &mut Controls) {
+        if action == "continue stack" && app.state.review.is_none() {
+            if let Err(reason) = self.continue_stack(app, c) {
+                c.notice = reason.into();
+            }
+            return;
+        }
         if action == "stack overview" {
             c.configuration = Default::default();
             c.stack_info = Some(self.stack_overview(app, c));
@@ -1136,6 +1150,7 @@ impl Live {
         }
         if action == "cancel open" {
             self.comparison = None;
+            self.render(app);
             return;
         }
         if self.source.repo.is_none()
@@ -1271,9 +1286,9 @@ impl Live {
         }
         self.render(app);
     }
-    fn stack_overview(&self, app: &App, c: &Controls) -> String {
+    fn stack_view(&self, app: &App, c: &Controls) -> Result<StackView, &'static str> {
         let Some(member) = crate::controls::membership(app) else {
-            return "Select a stacked pull request".into();
+            return Err("Select a stacked pull request");
         };
         let current = &app.changes[app.state.index(&app.changes).unwrap()];
         let visible = self.source.rows(&self.pulls, &self.decisions);
@@ -1294,7 +1309,7 @@ impl Live {
         if !visible.iter().any(|r| {
             r.id == current.id && r.inbox_row.as_ref().unwrap().stack.as_ref() == Some(member)
         }) {
-            return "Stack changed / return to the inbox and refresh".into();
+            return Err("Stack changed / return to the inbox and refresh");
         }
         let saved = self
             .source
@@ -1309,6 +1324,36 @@ impl Live {
                 )
                 .ok()
             });
+        Ok(StackView {
+            rows: visible,
+            ids,
+            saved,
+        })
+    }
+    fn continue_stack(&self, app: &mut App, c: &Controls) -> Result<(), &'static str> {
+        let StackView { rows, ids, saved } = self.stack_view(app, c)?;
+        let saved = saved.ok_or("Local progress unavailable / open a member directly")?;
+        let next = ids
+            .into_iter()
+            .find(|id| {
+                let pull = self.pulls.iter().find(|p| p.id == *id).unwrap();
+                saved
+                    .get(&id.to_string())
+                    .is_none_or(|r| r.state != "completed" || !same_comparison(pull, r))
+            })
+            .ok_or("All visible stack members completed")?;
+        app.changes = rows;
+        app.state.selected = Some(next);
+        let _ = app.dispatch(rednib_core::Action::Open);
+        Ok(())
+    }
+    fn stack_overview(&self, app: &App, c: &Controls) -> String {
+        let StackView { ids, saved, .. } = match self.stack_view(app, c) {
+            Ok(view) => view,
+            Err(reason) => return reason.into(),
+        };
+        let member = crate::controls::membership(app).unwrap();
+        let current = &app.changes[app.state.index(&app.changes).unwrap()];
         let mut text = format!(
             "{}  /  Stack #{}  /  Base {} @ {}\n{} of {} visible",
             current.project,
@@ -3088,7 +3133,7 @@ fn check_stack_navigation(live: &mut Live) {
     live.pulls.pop();
     live.render(&mut app);
     app.state.selected = Some(1);
-    check_folding(live, &mut app, &mut c);
+    check_folding(live, &mut app, &mut c, draw);
     let _ = c.invoke(&mut app, Command::StackStep(false));
     assert!(c.stack_step.is_none());
     let _ = c.invoke(&mut app, Command::StackStep(true));
@@ -3152,7 +3197,12 @@ fn check_stack_navigation(live: &mut Live) {
 }
 
 #[cfg(test)]
-fn check_folding(live: &mut Live, app: &mut App, c: &mut Controls) {
+fn check_folding(
+    live: &mut Live,
+    app: &mut App,
+    c: &mut Controls,
+    draw: impl Fn(&App, &mut Controls, u16) -> String,
+) {
     use crate::{
         controls::Command,
         mouse::{Hits, Pointer, Target},
@@ -3195,6 +3245,8 @@ fn check_folding(live: &mut Live, app: &mut App, c: &mut Controls) {
     live.render(app);
     assert!(app.changes[0].inbox_row.as_ref().unwrap().folded);
     assert!(live.stack_overview(app, c).contains("3 of 3 visible"));
+    assert!(draw(app, c, 120).contains("Continue stack"));
+    check_continue_stack(live, app, c);
     let poll_open = |live: &mut Live, app: &mut App, c: &mut Controls, pull: Pull| {
         let (tx, result) = mpsc::channel();
         tx.send(Err(Failure::Offline)).unwrap();
@@ -3244,6 +3296,65 @@ fn check_folding(live: &mut Live, app: &mut App, c: &mut Controls) {
     live.action(&action, app, c);
     assert!(c.notice.contains("Cannot save stack"));
     std::mem::swap(&mut db, &mut live.cache);
+}
+
+#[cfg(test)]
+fn check_continue_stack(live: &mut Live, app: &mut App, c: &mut Controls) {
+    use crate::controls::Command;
+    use rednib_core::{
+        Action,
+        comparison::{Comparison, Pins},
+    };
+    let _ = c.invoke(app, Command::ContinueStack);
+    let action = c.submitted.take().unwrap();
+    live.action(&action, app, c);
+    assert!(c.notice.contains("progress unavailable"));
+    assert!(app.state.review.is_none());
+    let workspace = tempfile::tempdir().unwrap();
+    c.storage = Some(workspace.path().to_string_lossy().into_owned());
+    live.source.uid = Some(7);
+    let original = live.pulls.clone();
+    for p in &mut live.pulls {
+        p.revision = "b".repeat(40);
+        p.target_revision = "a".repeat(40);
+    }
+    let mut db = rednib_infra::sessions::Journal::open(workspace.path()).unwrap();
+    let files = App::load(&rednib_infra::Demo).changes[0].files.clone();
+    for id in 1..=3 {
+        let _ = c.invoke(app, Command::Review(Action::Open));
+        assert_eq!(c.submitted.take(), Some(action.clone()));
+        live.action(&action, app, c);
+        assert_eq!(app.state.selected, Some(id));
+        assert!(app.state.review.is_some());
+        let mut row = app.changes[app.state.index(&app.changes).unwrap()].clone();
+        row.files = files.clone();
+        let target = live.pulls[0].target_revision.clone().try_into().unwrap();
+        row.comparison = Some(Comparison {
+            files: vec![],
+            truncated: false,
+            pins: Pins {
+                head: live.pulls[0].revision.clone().try_into().unwrap(),
+                base: target,
+                target: "a".repeat(40).try_into().unwrap(),
+            },
+        });
+        let mut s = db.start("github:7", &row, &Default::default()).unwrap();
+        db.finish(&mut s, false).unwrap();
+        let _ = app.dispatch(Action::Back);
+        live.action("cancel open", app, c);
+        assert_eq!(app.changes.len(), 1);
+    }
+    live.action(&action, app, c);
+    assert!(c.notice.contains("All visible"));
+    assert!(app.state.review.is_none());
+    live.pulls[1].target_revision = "d".repeat(40);
+    live.action(&action, app, c);
+    assert_eq!(app.state.selected, Some(2));
+    let _ = app.dispatch(Action::Back);
+    live.source.uid = None;
+    c.storage = None;
+    live.pulls = original;
+    live.render(app);
 }
 
 #[test]

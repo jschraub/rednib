@@ -1,4 +1,4 @@
-"""python3 checks/stacks.py BASE_TEST_BINARY HEAD_TEST_BINARY OUT [--fold|--pin|--overview]"""
+"""python3 checks/stacks.py BASE_TEST_BINARY HEAD_TEST_BINARY OUT [--fold|--pin|--overview|--continue]"""
 import os
 from pathlib import Path
 import sys
@@ -31,6 +31,17 @@ def capture(binary):
                 view.update(data)
                 return view
             inbox = screen()
+            if "--continue" in sys.argv:
+                for ch in b"\x10toggle stack navigator\r":
+                    data += step(fd, bytes([ch]))
+                folded = screen()
+                assert ("Continue stack" in folded.text()) == (binary == Path(sys.argv[2])), folded.text()
+                data += step(fd, b"\r")
+                data = completed(fd, data, lambda d: b"example.rs" in d)
+                assert "Stack 1/3" in screen().text()
+                os.write(fd, b"q")
+                assert not host.writes
+                return {"continue": folded.image()}
             if "--overview" in sys.argv:
                 after = binary == Path(sys.argv[2])
                 for ch in b"\x10stack overview":
