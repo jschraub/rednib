@@ -82,9 +82,9 @@ def completed(fd, initial, ready):
 
 
 @contextmanager
-def session(command, home, width=120, mono=False, failure=False, port=None, crash=False, exit_test=False, opencode=False):
+def session(command, home, width=120, mono=False, failure=False, port=None, crash=False, exit_test=False, opencode=False, height=36):
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, width, 0, 0))
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
     before = termios.tcgetattr(slave)
     env = {"HOME": str(home), "TERM": "xterm-256color", "PATH": str(home)}
     if exit_test:

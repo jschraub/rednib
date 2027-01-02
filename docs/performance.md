@@ -36,4 +36,19 @@ Use optimized builds on Linux/Btrfs and macOS/APFS. Record build revision, hardw
 3. Test a change against the same workload. Compare before and after, including correctness, memory and other affected budgets. Retain a regression check.
 4. Report the result and any remaining gap. Keep unresolved misses visible in release readiness with an owner and next investigation. Changing a budget requires an explicit decision with evidence. Passing another platform or averaging conditions together cannot clear a miss.
 
+## Linux cached inbox, 158b7db
+
+Run `cargo build --release --locked -p rednib` and `python3 checks/inbox_budget.py target/release/rednib`. The test creates temporary homes under the user's home directory to use the same filesystem. `--directory PATH` selects another parent. No cache flush or live credentials are required.
+
+I measured CachyOS 7.3.9-2, Btrfs, Ryzen 9 7950X, powersave governor. Each cell reports median / nearest-rank p95 / maximum in milliseconds for 100 warm observations. The local PTY starts a fresh process for every sample. The inbox has one layout at both sizes. Startup ends when the first usable frame shows the cached selection and pending shared refresh.
+
+| PTY and load | Startup | Move | Palette typing | Sync |
+| --- | --- | --- | --- | --- |
+| 120×36 idle | 10.30 / 15.33 / 23.42 | 0.32 / 0.43 / 0.64 | 0.88 / 1.11 / 1.18 | 159.82 / 164.87 / 165.68 |
+| 120×36 three reviews | 8.52 / 13.73 / 14.19 | 0.32 / 0.40 / 0.58 | 0.91 / 1.15 / 1.20 | 159.69 / 164.85 / 165.83 |
+| 180×54 idle | 10.46 / 16.36 / 20.56 | 0.38 / 0.48 / 0.67 | 0.89 / 1.17 / 1.34 | 159.96 / 166.32 / 169.54 |
+| 180×54 three reviews | 8.97 / 14.41 / 15.23 | 0.38 / 0.55 / 0.63 | 0.95 / 1.16 / 1.25 | 160.39 / 165.16 / 172.04 |
+
+The fixture holds the refresh lease and writes a 1,000-change snapshot spanning 100 repositories. It changes 100 titles while the command palette is open, types a character and closes the palette. Sync includes the SQLite write through the first frame showing the updated selected item. The loaded condition runs three simulated reviews in a separate RedNib process during their first response delay. This measures concurrent pending work. It excludes hosted latency, result streaming and physical SSH display time.
+
 The assisted prototype redrew the entire screen for adjacent moves. A Linux replay of 400 movements per layout reduced p95 output from 5,205 to 673 bytes unified and 9,685 to 891 bytes split by replacing only changed rows. This is evidence for incremental rendering. Production acceptance still requires the actual renderer and representative workloads.
