@@ -19,6 +19,19 @@ fn load(db: &Connection, reviewer: &str) -> io::Result<(i64, List)> {
     }
 }
 impl Journal {
+    pub fn personal_guidance(
+        &self,
+        owner: &str,
+        project: &str,
+        settings: &rednib_core::criteria::Review,
+    ) -> Result<Vec<String>, String> {
+        let (_, list) = self.recommendations(owner).map_err(|e| e.to_string())?;
+        Ok(list
+            .guidance(project, settings.skills.as_deref().unwrap_or_default())
+            .into_iter()
+            .map(str::to_owned)
+            .collect())
+    }
     pub fn skill_reviews(&self, reviewer: &str, project: &str) -> io::Result<Vec<(i64, i64)>> {
         self.db.prepare("SELECT id,version FROM reviews WHERE reviewer=? AND repo=? AND state IN ('open','paused','completed') ORDER BY id DESC")
             .and_then(|mut query|query.query_map(params![reviewer,project],|r|Ok((r.get(0)?,r.get(1)?)))?.collect())

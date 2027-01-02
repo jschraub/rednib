@@ -16,11 +16,32 @@ pub struct Recommendation {
     pub repository: Option<String>,
     pub reviews: Vec<i64>,
     pub decision: Decision,
+    #[serde(default)]
+    pub applied: Option<Applied>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Applied {
+    pub enabled: bool,
+    pub companion: Option<String>,
+}
+
+impl Recommendation {
+    pub fn status(&self) -> &'static str {
+        match (&self.decision, &self.applied) {
+            (Decision::Pending, _) => "Pending",
+            (Decision::Disapproved, _) => "Disapproved",
+            (_, None) => "Approved · not applied",
+            (_, Some(a)) if a.enabled => "Applied",
+            _ => "Disabled",
+        }
+    }
 }
 
 #[derive(Default, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct List(Vec<Recommendation>);
 
+#[derive(Clone)]
 pub enum Action {
     Suggest {
         reviews: Vec<i64>,
@@ -30,6 +51,9 @@ pub enum Action {
     },
     Edit(usize, String),
     Decide(usize, Decision),
+    Apply(usize, Option<String>),
+    Disable(usize),
+    Remove(usize),
 }
 
 fn checked(text: String) -> Result<String, &'static str> {
@@ -45,6 +69,44 @@ fn checked(text: String) -> Result<String, &'static str> {
 }
 
 impl List {
+    pub fn guidance<'a>(&'a self, project: &str, skills: &[String]) -> Vec<&'a str> {
+        self.0
+            .iter()
+            .filter(|r| {
+                r.decision == Decision::Approved
+                    && r.repository.as_deref().is_none_or(|p| p == project)
+                    && r.applied.as_ref().is_some_and(|a| {
+                        a.enabled
+                            && a.companion
+                                .as_ref()
+                                .is_none_or(|name| skills.contains(name))
+                    })
+            })
+            .map(|r| r.wording.as_str())
+            .collect()
+    }
+    pub fn conflict(&self, i: usize) -> Option<usize> {
+        let rule = self.0.get(i)?;
+        let key = |s: &str| {
+            s.split_whitespace()
+                .map(str::to_lowercase)
+                .filter(|s| !matches!(s.as_str(), "never" | "always" | "do" | "not" | "don't"))
+                .collect::<Vec<_>>()
+        };
+        let words = key(&rule.wording);
+        self.0
+            .iter()
+            .enumerate()
+            .find(|(j, r)| {
+                *j != i
+                    && r.decision != Decision::Disapproved
+                    && (r.repository.is_none()
+                        || rule.repository.is_none()
+                        || r.repository == rule.repository)
+                    && key(&r.wording) == words
+            })
+            .map(|(j, _)| j)
+    }
     pub fn items(&self) -> &[Recommendation] {
         &self.0
     }
@@ -80,6 +142,7 @@ impl List {
                         repository,
                         reviews,
                         decision: Decision::Pending,
+                        applied: None,
                     });
                 }
             }
@@ -87,13 +150,82 @@ impl List {
                 let item = self.0.get_mut(i).ok_or("Unknown recommendation")?;
                 item.wording = checked(text)?;
                 item.decision = Decision::Pending;
+                item.applied = None;
             }
             Action::Decide(i, decision) => {
-                self.0.get_mut(i).ok_or("Unknown recommendation")?.decision = decision
+                let item = self.0.get_mut(i).ok_or("Unknown recommendation")?;
+                if decision != Decision::Approved {
+                    item.applied = None;
+                }
+                item.decision = decision;
             }
+            Action::Apply(i, companion) => {
+                if self.conflict(i).is_some() {
+                    return Err("Check the overlapping recommendation first");
+                }
+                let item = self.0.get_mut(i).ok_or("Unknown recommendation")?;
+                if item.decision != Decision::Approved {
+                    return Err("Approve the recommendation first");
+                }
+                item.applied = Some(Applied {
+                    enabled: true,
+                    companion,
+                });
+            }
+            Action::Disable(i) => {
+                self.0
+                    .get_mut(i)
+                    .and_then(|r| r.applied.as_mut())
+                    .ok_or("Guidance is not applied")?
+                    .enabled = false
+            }
+            Action::Remove(i) => self.0.get_mut(i).ok_or("Unknown recommendation")?.applied = None,
         }
         Ok(())
     }
+}
+
+#[test]
+fn only_applied_wording_follows_the_selected_scope() {
+    let mut list = List::default();
+    let suggest = |wording: &str| Action::Suggest {
+        reviews: vec![3, 3, 5],
+        repository: Some("team/app".into()),
+        wording: wording.into(),
+        reason: "private evidence".into(),
+    };
+    list.apply(suggest("Always check empty inputs")).unwrap();
+    assert_eq!(list.items()[0].status(), "Pending");
+    assert!(list.apply(Action::Apply(0, None)).is_err());
+    list.apply(Action::Decide(0, Decision::Approved)).unwrap();
+    assert_eq!(list.items()[0].status(), "Approved · not applied");
+    list.apply(suggest("Never check empty inputs")).unwrap();
+    assert_eq!(list.conflict(0), Some(1));
+    assert!(list.apply(Action::Apply(0, None)).is_err());
+    list.apply(Action::Decide(1, Decision::Disapproved))
+        .unwrap();
+    assert_eq!(list.items()[1].status(), "Disapproved");
+    list.apply(Action::Apply(0, None)).unwrap();
+    assert_eq!(list.items()[0].status(), "Applied");
+    assert!(list.guidance("other/app", &[]).is_empty());
+    assert_eq!(
+        list.guidance("team/app", &[]),
+        ["Always check empty inputs"]
+    );
+    list.apply(Action::Disable(0)).unwrap();
+    assert_eq!(list.items()[0].status(), "Disabled");
+    assert!(list.guidance("team/app", &[]).is_empty());
+    list.apply(Action::Apply(0, Some("parser".into()))).unwrap();
+    assert!(list.guidance("team/app", &[]).is_empty());
+    assert_eq!(
+        list.guidance("team/app", &["parser".into()]),
+        ["Always check empty inputs"]
+    );
+    list.apply(Action::Remove(0)).unwrap();
+    assert!(list.items()[0].applied.is_none());
+    list.apply(Action::Apply(0, None)).unwrap();
+    list.apply(Action::Edit(0, "Changed".into())).unwrap();
+    assert!(list.items()[0].applied.is_none());
 }
 
 #[test]

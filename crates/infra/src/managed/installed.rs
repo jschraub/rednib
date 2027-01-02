@@ -182,7 +182,8 @@ async fn connect(
     {
         return Err(MODEL);
     }
-    let instructions = guidance(review, &local.skills)?;
+    let mut instructions = guidance(review, &local.skills)?;
+    instructions.extend(review.personal.iter().cloned());
     Ok((
         client
             .post(format!("{}/api/experimental/generate/text", reg.url))

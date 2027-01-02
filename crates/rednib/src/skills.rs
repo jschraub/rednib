@@ -7,6 +7,11 @@ mod analysis;
 
 #[derive(Default)]
 pub struct Panel {
+    pub preview: Option<String>,
+    change: Option<Action>,
+    pub companion: Option<String>,
+    snapshot: Option<String>,
+    workspace: String,
     pub analysis: Option<analysis::Analysis>,
     owners: Vec<String>,
     owner: usize,
@@ -21,6 +26,66 @@ pub struct Panel {
 }
 
 impl Panel {
+    pub fn conflict(&self, index: usize) -> Option<&str> {
+        self.list
+            .conflict(index)
+            .map(|i| self.list.items()[i].wording.as_str())
+    }
+    fn preview_change(&mut self, i: usize, action: Action) {
+        let mut next = self.list.clone();
+        if let Err(e) = next.apply(action.clone()) {
+            self.notice = e.into();
+            return;
+        }
+        let before = &self.list.items()[i];
+        let after = &next.items()[i];
+        let destination = |r: &Recommendation| {
+            r.applied
+                .as_ref()
+                .and_then(|a| a.companion.clone())
+                .unwrap_or_else(|| "RedNib review skill".into())
+        };
+        let mut text = format!(
+            "Preview changes · {} · {}\nScope: {}\n",
+            self.workspace,
+            self.label(),
+            before.repository.as_deref().unwrap_or("Workspace")
+        );
+        if before.applied.is_some() {
+            text += &format!(
+                "\n− {} · {}\n{}\n",
+                destination(before),
+                before.status(),
+                before.wording
+            );
+        }
+        self.snapshot = None;
+        if let Some(a) = &after.applied {
+            if let Some(name) = &a.companion
+                && a.enabled
+            {
+                let Some(contents) = rednib_infra::managed::personal_skill(name) else {
+                    self.notice = "Choose an available instruction-only OpenCode skill".into();
+                    return;
+                };
+                self.snapshot = Some(contents);
+                text += "\nUsed only with this configured skill. Its file stays unchanged.\n";
+            }
+            text += &format!(
+                "\n+ {} · {}\n{}\n",
+                destination(after),
+                after.status(),
+                after.wording
+            );
+        } else {
+            text += "\nRemove guidance. Keep the recommendation.\n";
+        }
+        self.notice.clear();
+        self.companion = None;
+        self.preview = Some(text);
+        self.change = Some(action);
+        self.scroll = 0;
+    }
     pub fn label(&self) -> &str {
         self.owners
             .get(self.owner)
@@ -57,6 +122,19 @@ impl Panel {
         rows
     }
     pub fn paste(&mut self, text: &str) {
+        if self.preview.is_some() {
+            return;
+        }
+        if let Some(name) = &mut self.companion {
+            if name.len() + text.len() <= 128
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
+                name.push_str(text)
+            }
+            return;
+        }
         if let Some((body, i)) = &mut self.editing {
             let value = text.replace("\r\n", "\n").replace('\r', "\n");
             if body.len() + value.len() <= 4096 {
@@ -92,6 +170,44 @@ impl Panel {
         use KeyCode::*;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let index = self.rows().get(self.selected).map(|(i, _)| *i);
+        if self.preview.is_some() {
+            match key.code {
+                PageDown => self.scroll = self.scroll.saturating_add(5),
+                PageUp => self.scroll = self.scroll.saturating_sub(5),
+                Esc | Char('s') if key.code == Esc || ctrl => {
+                    self.preview = None;
+                    self.scroll = 0;
+                    let action = self.change.take().unwrap();
+                    if key.code != Esc {
+                        if let Action::Apply(_, Some(name)) = &action
+                            && self.snapshot != rednib_infra::managed::personal_skill(name)
+                        {
+                            self.notice = "Personal skill changed / preview again".into();
+                        } else {
+                            self.save(db, action);
+                        }
+                    }
+                    self.snapshot = None;
+                }
+                _ => (),
+            }
+            return true;
+        }
+        if let Some(name) = &mut self.companion {
+            match key.code {
+                Esc => self.companion = None,
+                Backspace => {
+                    name.pop();
+                }
+                Char(c) if !ctrl => self.paste(&c.to_string()),
+                Enter if let Some(i) = index => {
+                    let name = name.clone();
+                    self.preview_change(i, Action::Apply(i, Some(name)));
+                }
+                _ => (),
+            }
+            return true;
+        }
         if let Some((text, i)) = &mut self.editing {
             match key.code {
                 Esc => {
@@ -174,6 +290,18 @@ impl Panel {
                 let end = text.len();
                 self.editing = Some((text, end));
             }
+            Char('p' | 'x' | 'u' | 'l') if let Some(i) = index => {
+                let item = &self.list.items()[i];
+                match key.code {
+                    Char('l') => self.companion = Some(String::new()),
+                    Char('x') => self.preview_change(i, Action::Disable(i)),
+                    Char('u') if item.applied.is_some() => {
+                        self.preview_change(i, Action::Remove(i))
+                    }
+                    Char('p') => self.preview_change(i, Action::Apply(i, None)),
+                    _ => self.notice = "No applied guidance to remove".into(),
+                }
+            }
             Char('a' | 'd') if let Some(i) = index => {
                 let decision = if key.code == Char('a') {
                     Decision::Approved
@@ -191,7 +319,10 @@ impl Panel {
 
 impl Controls {
     pub fn open_skills(&mut self) {
-        let mut panel = Panel::default();
+        let mut panel = Panel {
+            workspace: self.storage.as_deref().unwrap_or("default").into(),
+            ..Default::default()
+        };
         let result = (|| -> io::Result<()> {
             let owner = self.reviewer();
             if self.local.db.is_none() {
@@ -277,6 +408,28 @@ fn personal_rules_remain_editable_without_an_open_diff() {
             .collect::<String>()
     };
     assert!(draw(&mut c, &app, &mut hits).contains("Repeated review feedback"));
+    let id = c.skills.as_ref().unwrap().list.items()[0].reviews[0];
+    let mut peer = Journal::shared(home.path()).unwrap();
+    let propose = || Action::Suggest {
+        reviews: vec![id],
+        repository: None,
+        wording: "Never check empty files".into(),
+        reason: "Overlapping guidance".into(),
+    };
+    let panel = c.skills.as_mut().unwrap();
+    panel.list.apply(propose()).unwrap();
+    assert!(draw(&mut c, &app, &mut hits).contains("Possible conflict"));
+    c.skill_key(Char('r').into());
+    c.skill_key(Char('a').into());
+    c.skill_key(Char('p').into());
+    let panel = c.skills.as_ref().unwrap();
+    assert!(panel.preview.is_some());
+    peer.change_recommendations("demo", panel.version, Action::Decide(0, Decision::Pending))
+        .unwrap();
+    c.skill_key(KeyEvent::new(Char('s'), KeyModifiers::CONTROL));
+    assert!(draw(&mut c, &app, &mut hits).contains("Recommendations changed"));
+    c.skill_key(Char('r').into());
+    assert!(draw(&mut c, &app, &mut hits).contains("Pending"));
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 5,

@@ -11,7 +11,7 @@ import time
 from contextlib import contextmanager
 
 from publication import recording_host
-from terminal import config, headers, header, palette_action, paste, session, step, DOWN
+from terminal import config, headers, header, palette_action, paste, session, step, DOWN, completed
 
 
 def binary():
@@ -130,9 +130,59 @@ def batch(test, live=False):
         print("Confirmed two inbox reviews, durable findings and zero host writes")
 
 
+def skill_flow(test, capture=False):
+    args = [test, "--ignored", "--exact", "manual_review", "--nocapture"]
+    with tempfile.TemporaryDirectory() as directory, recording_host("agent") as host, service(Path(directory), False):
+        home = Path(directory)
+        config(home, '[review]\nmodel="openai/fixture"\n')
+        (home / "mode").write_text("skill-flow")
+        with session(args, home, port=host.server_port, opencode="fake") as (fd, _, data):
+            headers[fd] = bytearray(data)
+            completed(fd, data, lambda d: b"TestReview" in d)
+            completed(fd, step(fd, b"\r"), lambda d: b"example.rs" in d)
+            step(fd, b"n")
+            paste(fd, b"Inspect malformed records")
+            step(fd, b"\x13")
+            palette_action(fd, b"suggest a review skill")
+            step(fd, b" ")
+            step(fd, b"\r")
+            assert not (home / "requests").exists()
+            completed(fd, step(fd, b"\x07"), lambda d: b"Pending" in d)
+            step(fd, b"a")
+            step(fd, b"p")
+            frame = bytes(headers.pop(fd)).split(b"\x1b[?1049h", 1)[1]
+            if capture:
+                step(fd, b"\x1b")
+                if b"Preview changes" in frame:
+                    step(fd, b"\x1b")
+            else:
+                assert b"Preview changes" in frame
+                step(fd, b"\x13")
+                step(fd, b"\x1b")
+            os.write(fd, b"q")
+        assert not host.writes
+        if capture:
+            return frame
+        with session(args, home, port=host.server_port, opencode="fake") as (fd, _, data):
+            completed(fd, data, lambda d: b"TestReview" in d)
+            completed(fd, step(fd, b"\r"), lambda d: b"example.rs" in d)
+            preview = step(fd, b"A")
+            completed(fd, preview, lambda d: any("Personal guidance" in header(d, target=y) for y in range(1, 37)))
+            assert len((home / "requests").read_text().splitlines()) == 1
+            completed(fd, step(fd, b"\r"), lambda d: b"1 finding" in d)
+            os.write(fd, b"q")
+        prompts = (home / "requests").read_text().splitlines()
+        assert len(prompts) == 2 and not host.writes
+        request = json.loads(json.loads(prompts[1]).split("No tools.\n")[1])
+        assert request["guidance"] == ["Check bounds before indexing."]
+        assert "Inspect malformed records" not in prompts[1] and "Bounds feedback" not in prompts[1]
+        print("Personal guidance survived restart, with no private evidence or host writes")
+
+
 def verify(live):
     test = binary()
     if not live:
+        skill_flow(test)
         batch(test)
     with tempfile.TemporaryDirectory() as directory, recording_host("agent") as host, service(Path(directory),live):
         home = Path(directory)
