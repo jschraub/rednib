@@ -39,6 +39,8 @@ pub enum Command {
     TogglePin,
     SearchRepositories,
     ToggleOwner,
+    ScrollPreview(i16),
+    ScrollCode(i16),
     MarkReview,
     ClearReviews,
     RemoveRecent,
@@ -101,6 +103,7 @@ impl Binding {
             | RemoveRecent
             | SearchRepositories
             | ToggleOwner
+            | ScrollPreview(_)
             | MarkReview
             | ClearReviews
             | TogglePin
@@ -114,7 +117,7 @@ impl Binding {
                 "Review"
             }
             Find | FindChange | FindRepo | Next | Previous => "Search",
-            Fold | Split | DiffSigns | AnnotationHints => "Diff",
+            Fold | Split | DiffSigns | AnnotationHints | ScrollCode(_) => "Diff",
             Explore("threads") => "Discussions",
             Explore("submit" | "mark all and submit") => "Submission",
             Explore(
@@ -205,6 +208,10 @@ impl Binding {
             TogglePin => "Pin or unpin the highlighted repository or pull request.",
             SearchRepositories => "Filter by owner or repository name. Esc clears the filter.",
             ToggleOwner => "Collapse or expand this group. Remember the choice across sessions.",
+            ScrollPreview(_) => {
+                "Scroll the preview one line without changing the selected proposal."
+            }
+            ScrollCode(_) => "Scroll horizontally by eight columns without moving the cursor.",
             MarkReview => {
                 "Select or deselect the highlighted pull request for an agent review batch."
             }
@@ -288,6 +295,7 @@ impl Binding {
                     return Some("Select a repository under Recently opened");
                 }
                 Command::Review(TogglePreview)
+                | Command::ScrollPreview(_)
                 | Command::Zoom
                 | Command::Grow
                 | Command::Shrink
@@ -481,6 +489,17 @@ impl Binding {
                 Some("Select a file in Files")
             }
             Command::Review(TogglePreview) if pane.is_some() => Some("Available in Inbox"),
+            Command::ScrollPreview(_)
+                if pane.is_some() || app.showing_details() || app.state.selected.is_none() =>
+            {
+                Some("Select an inbox proposal")
+            }
+            Command::ScrollPreview(_) if controls.zoom || app.state.preview_hidden => {
+                Some("Show the inbox preview first")
+            }
+            Command::ScrollCode(_) if pane != Some(Pane::Code) || app.showing_details() => {
+                Some("Focus the code pane")
+            }
             Command::Review(Back)
                 if pane.is_none()
                     && controls.inbox_back.is_none()
@@ -771,6 +790,10 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
             "p",
         ),
         (Review(Back), "Back", "return inbox repositories", "Esc"),
+        (ScrollPreview(-1), "Scroll preview up", "inbox description", if inbox && !repositories {"["} else {""}),
+        (ScrollPreview(1), "Scroll preview down", "inbox description", if inbox && !repositories {"]"} else {""}),
+        (ScrollCode(-8), "Scroll code left", "horizontal", if inbox {""} else {"["}),
+        (ScrollCode(8), "Scroll code right", "horizontal", if inbox {""} else {"]"}),
         (Review(Up), "Move up", "previous", "Up"),
         (Review(Down), "Move down", "next", "Down"),
         (Palette, "Commands", "palette search", "Ctrl+P"),
@@ -1598,6 +1621,13 @@ impl Controls {
             Command::Icons => self.prefs.icons = !self.prefs.icons,
             Command::DiffSigns => self.prefs.diff_signs = !self.prefs.diff_signs,
             Command::Zoom => self.zoom = !self.zoom,
+            Command::ScrollPreview(delta) => {
+                self.preview_offset = self.preview_offset.saturating_add_signed(delta)
+            }
+            Command::ScrollCode(delta) => {
+                let view = app.state.review.as_mut().unwrap();
+                view.horizontal = view.horizontal.saturating_add_signed(delta);
+            }
             Command::Collapse if app.state.review.is_none() => {
                 return app.dispatch(Action::TogglePreview);
             }
@@ -1904,17 +1934,6 @@ impl Controls {
                 }
                 _ => v.extend(file, key.code == KeyCode::Up),
             }
-        } else if let Some(v) = &mut app.state.review
-            && v.focus == Pane::Code
-            && matches!(key.code, KeyCode::Char('[' | ']'))
-        {
-            v.horizontal = v
-                .horizontal
-                .saturating_add_signed(if key.code == KeyCode::Char('[') {
-                    -8
-                } else {
-                    8
-                });
         } else if self.inbox_label == "Repositories" && self.repository_key(app, key) {
             return ControlFlow::Continue(());
         } else if let Some(name) = key_name(key) {
