@@ -155,6 +155,9 @@ impl Controls {
         if let Some(arg) = action.strip_prefix("retry ") {
             return Some(self.retry_record(arg));
         }
+        if action == "check-publication" {
+            return Some(self.check_publication());
+        }
         if action == "receipts" {
             self.board.positions = false;
             self.board.visible = true;
@@ -317,7 +320,15 @@ impl Controls {
         let s = self.local.active.as_mut().ok_or("No review")?;
         let mut w = s.work.clone();
         let r = w.records.get_mut(i).ok_or("Unknown receipt")?;
-        if !r.needs_check() || !r.candidates(self.board.data.as_ref().unwrap()).is_empty() {
+        let data = self.board.data.as_ref().ok_or("Check publication first")?;
+        if s.work.discussion.as_ref() != Some(data)
+            || r.node != data.node
+            || r.reviewer != data.reviewer
+            || r.head != data.head
+        {
+            return Err("Check the original account and revision before retrying".into());
+        }
+        if !r.needs_check() || !r.candidates(data).is_empty() {
             return Err("Inspect matching published feedback first".into());
         }
         r.outcome = rednib_core::publication::Outcome::Cancelled;
@@ -696,25 +707,7 @@ impl Controls {
                 .into();
         }
         if self.board.receipts {
-            let mut out = String::from("Publication receipts / Esc Back\n");
-            if let Some(s) = &self.local.active {
-                for (i, r) in s.work.records.iter().enumerate() {
-                    if r.needs_check() {
-                        out += "Verification required / refresh discussions before retry / duplicate risk\n";
-                        if let Some(d) = &self.board.data {
-                            out += &format!("Candidates: {:?}\n", r.candidates(d))
-                        }
-                    }
-                    out += &format!(
-                        "\n{} / {:?} / {}\n{}",
-                        i + 1,
-                        r.outcome,
-                        r.head,
-                        r.action.describe()
-                    )
-                }
-            }
-            return out;
+            return self.receipt_text();
         }
         if self.board.preview
             && let (Some(s), Some(d)) = (&self.local.active, &self.board.data)
@@ -770,6 +763,9 @@ impl Controls {
                 self.board.visible = false;
                 self.board.load = None
             }
+            Char('v') if self.board.receipts => {
+                self.notice = self.check_publication().unwrap_or_else(|e| e)
+            }
             Char(':') => self.prompt = Some(String::new()),
             Down | PageDown => {
                 self.board.scroll =
@@ -789,6 +785,8 @@ impl Controls {
         }
     }
 }
+mod receipts;
+pub(crate) use receipts::completion;
 use rednib_core::{publication::Preview, session::Session};
 use rednib_infra::sessions::Journal;
 use std::sync::{
@@ -994,5 +992,20 @@ with recording_host("success") as service,tempfile.TemporaryDirectory() as home:
     assert_eq!(c.board.completed, Some((Verdict::Comment, 0)));
     c.local.active.as_mut().unwrap().work.records[0].outcome =
         rednib_core::publication::Outcome::Uncertain;
-    assert!(c.board_text("").contains("duplicate risk"));
+    let text = c.board_text("");
+    assert!(text.contains("duplicate risk") && text.contains("[v] Check GitHub"));
+    c.board_key(KeyCode::Char('v'));
+    assert!(c.board.receipts && c.board.load.is_some());
+    c.board_action(
+        &mut Change::default(),
+        &mut Review::default(),
+        "check-publication",
+    )
+    .unwrap()
+    .unwrap();
+    while c.board.load.is_some() {
+        c.board_poll();
+        assert!(start.elapsed().as_secs() < 5);
+    }
+    assert!(c.board.fresh && !c.sending());
 }

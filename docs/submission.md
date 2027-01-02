@@ -1,5 +1,7 @@
 # Review submission and recovery
 
+If a response is lost, open **Publication receipts** and press `v` or choose **Check publication status**. This reads host discussions without sending feedback. Inspect possible matches before retrying. If no match is found, **Enable retry after verification** asks for the receipt number and explicit duplicate-risk consent. Open a new preview and confirm separately.
+
 [Decision history](https://github.com/jschraub/rednib/issues/11) · [Review sessions](sessions.md) · [Inbox](inbox.md)
 
 ## Preview and confirm
