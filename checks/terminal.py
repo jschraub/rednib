@@ -486,6 +486,118 @@ def gitlab_inbox(binary, home):
         os.write(fd, b"q")
 
 
+def gitlab_review(binary, home):
+    gitlab_fixture(home)
+    cli = home / "glab"
+    recorder = home / "record.py"
+    recorder.write_text("""
+import json, sys
+from pathlib import Path
+home = Path.home()
+endpoint = sys.argv[1]
+payload = json.load(sys.stdin)
+with (home / "requests").open("a") as log:
+    print(json.dumps([endpoint, payload]), file=log)
+file = home / "threads.json"
+threads = json.loads(file.read_text())
+note = dict(threads[0]["notes"][1], id=sum(len(t["notes"]) for t in threads)+1,
+            body=payload["body"], position=payload.get("position"))
+if endpoint.endswith("/discussions"):
+    result = dict(id="new", individual_note=False, notes=[note])
+    threads.append(result)
+else:
+    assert endpoint.endswith("/discussions/abc/notes")
+    threads[0]["notes"].append(note)
+    result = note
+file.write_text(json.dumps(threads))
+print(json.dumps(result))
+""")
+    cli.write_text(cli.read_text().replace('case "$*" in',f'''case "$*" in
+"api --hostname gitlab.com --method POST --input - projects/9/merge_requests/42/"*)
+    exec "{sys.executable}" -I "$HOME/record.py" "$8";;'''))
+    def open_diff(fd, initial, mouse=False):
+        data = completed(fd, initial, lambda d: any("!42" in header(d, target=n)[:10] for n in range(4,7)))
+        row=next(n for n in range(4,7) if "!42" in header(data, target=n)[:10])
+        if mouse:
+            click=f"\x1b[<0;20;{row}M".encode()
+            if row!=4:
+                data+=step(fd,click)
+            data+=step(fd,click)
+        else:
+            for _ in range(row-4):
+                data+=step(fd,DOWN)
+            data+=step(fd,b"\r")
+        return completed(fd, data, lambda d: b"jump(line)" in d)
+    def annotate(fd, key, body):
+        step(fd, key)
+        paste(fd, body)
+        step(fd, b"\x13")
+    with session([binary],home) as (fd,_,data):
+        open_diff(fd,data)
+        step(fd,DOWN)
+        annotate(fd,b"c",b"Check removed line")
+        annotate(fd,b"n",b"Private reminder")
+        os.write(fd,b"q")
+    cli.rename(home/"offline")
+    with session([binary,"resume","1"],home) as (fd,_,data):
+        assert b"jump(line)" in data
+        step(fd,DOWN)
+        annotate(fd,b"c",b"Keep this local")
+        os.write(fd,b"q")
+    (home/"offline").rename(cli)
+    with session([binary],home) as (fd,_,data):
+        open_diff(fd,data,True)
+        completed(fd,step(fd,b"P"),lambda d: b"42#note_2" in d or "Discussions updated" in header(d,target=2))
+        command(fd,b"exclude 3")
+        command(fd,b"reply 1")
+        paste(fd,b"Covered in the next test")
+        step(fd,b"\x13")
+        preview=command(fd,b"submit")
+        completed(fd,preview,lambda d: "Discussions updated" in header(d,target=2))
+        palette_action(fd,b"comment only")
+        assert not (home/"requests").exists()
+        os.write(fd,b"\x1b[19~")
+        receive(fd,b"Reviewed")
+        os.write(fd,b"q")
+    sent=list(map(json.loads,(home/"requests").read_text().splitlines()))
+    assert len(sent)==2, sent
+    endpoint, payload=sent[0]
+    assert endpoint.endswith("/discussions") and payload["body"]=="Check removed line"
+    assert payload["position"]==dict(position_type="text",old_path="src/editor.rs",new_path="src/editor.rs",
+                                     old_line=13,base_sha="a"*40,start_sha="b"*40,head_sha="c"*40)
+    assert sent[1]==["projects/9/merge_requests/42/discussions/abc/notes",{"body":"Covered in the next test"}]
+    with sqlite3.connect(next(home.rglob("reviews.sqlite"))) as db:
+        state,reviewer,work=db.execute("select state,reviewer,work from reviews").fetchone()
+        assert state=="completed" and reviewer=="gitlab:7"
+        assert "Private reminder" in work and "Keep this local" in work
+        assert [r["outcome"] for r in json.loads(work)["records"]]==[{"Published":"3"},{"Published":"4"}]
+    def update(name, transform):
+        path = home / name
+        data = json.loads(path.read_text())
+        transform(data["data"]["project"])
+        path.write_text(json.dumps(data))
+
+    def push(project):
+        row = (project["mergeRequest"] if "diffs" in project.get("mergeRequest", {})
+               else project["mergeRequests"]["nodes"][0])
+        row["diffHeadSha"] = row["diffRefs"]["headSha"] = "d" * 40
+
+    for name in ["page.json", "current.json", "diff.json"]:
+        update(name, push)
+    with session([binary], home) as (fd, _, data):
+        completed(fd, data, lambda d: any("New commits" in header(d,target=n) for n in range(4,7)))
+        os.write(fd,b"q")
+    update("page.json", lambda p: p["mergeRequests"]["nodes"].pop(0))
+    update("current.json", lambda p: p["mergeRequests"]["nodes"][0].update(state="merged"))
+    with session([binary], home) as (fd, _, data):
+        completed(fd, data, lambda d: "!42" not in "".join(header(d,target=i) for i in range(4,7)) and "!41" in header(d,target=4))
+        history = command(fd,b"history")
+        completed(fd, history, lambda d: b"merged" in d)
+        completed(fd, step(fd,b"\r"), lambda d: b"jump(line)" in d)
+        os.write(fd,b"q")
+    assert len((home/"requests").read_text().splitlines()) == 2
+
+
 def isolated_config(binary, home):
     file = config(home, "[workspaces.one]\ngithub='sam'\n[workspaces.two]\ngithub='ren'\n")
     helper = home / "gh"
@@ -1716,6 +1828,8 @@ if __name__ == "__main__":
         isolated_config(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:
         gitlab_inbox(binary, Path(home))
+    with tempfile.TemporaryDirectory() as home:
+        gitlab_review(binary, Path(home))
     artifacts = subprocess.check_output([
         "cargo", "test", "--locked", "--no-run", "--bin", "rednib", "--message-format=json"
     ])
