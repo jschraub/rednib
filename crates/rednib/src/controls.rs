@@ -117,8 +117,9 @@ impl Binding {
                 "Review"
             }
             Find | FindChange | FindRepo | Next | Previous => "Search",
-            Fold | Split | DiffSigns | AnnotationHints | ScrollCode(_) => "Diff",
+            Fold | Split | DiffSigns | AnnotationHints => "Diff",
             Explore("threads") => "Discussions",
+            ScrollCode(_) => "Diff",
             Explore("submit" | "mark all and submit") => "Submission",
             Explore(
                 "comment" | "comment change" | "note" | "instruction" | "suggest" | "items"
