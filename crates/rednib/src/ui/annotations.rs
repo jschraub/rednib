@@ -384,12 +384,7 @@ pub(super) fn panel(
                 .messages
                 .iter()
                 .map(|m| {
-                    let author = m.author.as_ref().map_or("deleted", |a| &a.login);
-                    let label = format!(
-                        "@{author}  {}  {}",
-                        m.author_association,
-                        m.state.as_deref().unwrap_or("")
-                    );
+                    let label = super::conversations::byline(m, crate::live::now());
                     (label, Color::Green, message(&m.body))
                 })
                 .chain(std::iter::once((

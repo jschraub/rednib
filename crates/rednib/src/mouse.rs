@@ -10,6 +10,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
+    Conversation(usize),
     Stack(u64),
     Preference(usize),
     ReviewTab(usize),
@@ -63,6 +64,16 @@ impl Pointer {
         use MouseEventKind::*;
         if c.board.visible && c.local.editor.is_none() && c.prompt.is_none() && c.dialog.is_none() {
             match event.kind {
+                Down(MouseButton::Left)
+                    if let Some((Target::Conversation(index), _)) = hits.at(event) =>
+                {
+                    if c.board.conversation.selected == index {
+                        c.board_key(crossterm::event::KeyCode::Enter);
+                    } else {
+                        c.board.conversation.selected = index;
+                        c.board.scroll = 0;
+                    }
+                }
                 ScrollDown => c.board_key(crossterm::event::KeyCode::Down),
                 ScrollUp => c.board_key(crossterm::event::KeyCode::Up),
                 Down(MouseButton::Left)
@@ -292,7 +303,7 @@ impl Pointer {
                 }
             }
             Target::Shortcut(command) if wheel.is_none() => return c.invoke(app, command),
-            Target::Shortcut(_) => (),
+            Target::Shortcut(_) | Target::Conversation(_) => (),
             Target::Result(first) => {
                 let count = c.results(app).len();
                 let index = first + offset;

@@ -171,11 +171,16 @@ impl Discussion {
             }
             out += text;
         }
+        out += &self.other_feedback(unresolved);
+        out
+    }
+    pub fn other_feedback(&self, unresolved: bool) -> String {
+        let mut out = String::new();
         if self.drafts_unknown {
             out += "\nPrivate drafts unavailable / check GitLab access before submission\n";
         }
         if !self.pending.is_empty() {
-            out += if host == "gitlab.com" {
+            out += if self.node.starts_with("gid://gitlab/") {
                 "\nPrivate GitLab drafts / import copies locally only\n"
             } else {
                 "\nPending on GitHub / submission blocked / Import pending draft copies locally only\n"

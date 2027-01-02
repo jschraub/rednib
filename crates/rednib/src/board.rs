@@ -75,6 +75,7 @@ fn local_positions_never_authorize_publication() {
 }
 #[derive(Default)]
 pub struct Board {
+    pub conversation: Conversation,
     stack: Option<String>,
     peers: Option<Receiver<String>>,
     gitlab_plan: Option<rednib_infra::gitlab::submission::Plan>,
@@ -93,6 +94,38 @@ pub struct Board {
     pub data: Option<Discussion>,
     pub unresolved: bool,
     load: Option<Receiver<Result<Discussion, String>>>,
+}
+#[derive(Default)]
+pub struct Conversation {
+    pending: bool,
+    pub selected: usize,
+    pub inline: bool,
+    pub details: bool,
+}
+impl Board {
+    pub fn conversations(&self) -> Option<&Discussion> {
+        (self.visible
+            && !self.conversation.pending
+            && !self.preview
+            && !self.positions
+            && !self.receipts
+            && self.load.is_none()
+            && self.sending.is_none())
+        .then_some(self.data.as_ref()?)
+    }
+    pub fn choices(&self) -> Vec<usize> {
+        self.conversations()
+            .into_iter()
+            .flat_map(|d| d.threads.iter().enumerate())
+            .filter_map(|(i, t)| (!self.unresolved || !t.is_resolved).then_some(i))
+            .collect()
+    }
+    pub fn current(&self) -> Option<usize> {
+        self.choices().get(self.conversation.selected).copied()
+    }
+    pub fn anchor_open(&self) -> bool {
+        self.conversation.inline && !self.conversation.details && self.current().is_some()
+    }
 }
 impl Board {
     pub(crate) fn load_stack(
@@ -133,6 +166,35 @@ impl Controls {
         v: &mut Review,
         action: &str,
     ) -> Option<Result<String, String>> {
+        if action == "conversation-details" {
+            self.board.conversation.details = true;
+            self.board.scroll = 0;
+            return Some(Ok("Discussion details".into()));
+        }
+        if matches!(action, "thread" | "reply") {
+            let result = (|| {
+                let index = self.board.current().ok_or("Select a discussion first")?;
+                let n = (index + 1).to_string();
+                if action == "reply"
+                    && self.board.data.as_ref().unwrap().threads[index]
+                        .line
+                        .is_none()
+                {
+                    return self.reply(c, v, &n);
+                }
+                let note = self.jump_thread(c, v, &n)?;
+                self.board.visible = true;
+                self.board.conversation.inline = true;
+                self.board.conversation.details = false;
+                self.board.scroll = 0;
+                if action == "reply" {
+                    self.reply(c, v, &n)
+                } else {
+                    Ok(note)
+                }
+            })();
+            return Some(result);
+        }
         if let Some(arg) = action.strip_prefix("after ") {
             match arg {
                 "stay" => self.board.after = After::Stay,
@@ -216,7 +278,11 @@ impl Controls {
             return Some(self.preview_review(c, v, action.starts_with("mark")));
         }
         match action {
-            "pending" | "threads" | "unresolved" => Some(self.threads(c, action == "unresolved")),
+            "pending" | "threads" | "unresolved" => {
+                let result = self.threads(c, action == "unresolved");
+                self.board.conversation.pending = action == "pending";
+                Some(result)
+            }
             _ => None,
         }
     }
@@ -586,6 +652,7 @@ impl Controls {
         Ok(format!("Reply to thread {} / Add to review only", i + 1))
     }
     fn threads(&mut self, c: &Change, unresolved: bool) -> Result<String, String> {
+        self.board.conversation = Conversation::default();
         self.board.stack = None;
         self.board.peers = None;
         if c.comparison.is_none() {
@@ -744,6 +811,21 @@ impl Controls {
             }
             return text;
         }
+        if self.board.load.is_some() {
+            return "Reading discussions".into();
+        }
+        if self.board.conversation.details
+            && let Some(index) = self.board.current()
+        {
+            let d = self.board.data.as_ref().unwrap();
+            let t = &d.threads[index];
+            let mut out = format!("Thread {} / {} / {}\n", index + 1, t.id, t.path);
+            for (i, m) in t.messages.iter().enumerate() {
+                out += &m.text(&format!("{}.{} / {}", index + 1, i + 1, m.id));
+            }
+            out += &d.other_feedback(self.board.unresolved);
+            return out;
+        }
         self.board.data.as_ref().map_or_else(
             || "No cached discussions".into(),
             |d| {
@@ -756,6 +838,30 @@ impl Controls {
         )
     }
     pub fn board_key(&mut self, key: KeyCode) {
+        use KeyCode::*;
+        if self.board.current().is_some() {
+            let count = self.board.choices().len();
+            let view = &mut self.board.conversation;
+            match key {
+                Esc if view.details => view.details = false,
+                Esc if view.inline => view.inline = false,
+                Up if !view.inline && !view.details => {
+                    view.selected = view.selected.saturating_sub(1)
+                }
+                Down if !view.inline && !view.details => {
+                    view.selected = (view.selected + 1).min(count - 1)
+                }
+                Char('i') => view.details = true,
+                Enter if !view.details => self.submitted = Some("thread".into()),
+                Char('r') if !view.details => self.submitted = Some("reply".into()),
+                _ => return self.scroll_board(key),
+            }
+            self.board.scroll = 0;
+            return;
+        }
+        self.scroll_board(key)
+    }
+    fn scroll_board(&mut self, key: KeyCode) {
         use KeyCode::*;
         if let Some(job) = &self.board.sending {
             if key == Esc {

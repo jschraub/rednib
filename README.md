@@ -175,7 +175,7 @@ Open a comparison and press `c` on a line or range. The editor opens just below 
 | --- | --- |
 | Record progress | `R` marks a file. `:review hunk`, `:review next` and `:undo mark` adjust coverage. Files shows ✓ for reviewed, ◐ for partial and a blank for unreviewed. With icons off, the markers are `[x]` and `[-]`. |
 | Write | `c` or Alt-click for a public draft, `n` for a private note, `I` for a saved instruction. `:comment change` writes a summary. Tab changes destination. |
-| Discuss | Open discussions, choose **Reply to thread** and enter its number. Inspect **Pending review drafts** before choosing **Import pending draft** to keep an excluded copy. |
+| Discuss | Open discussions. Use Up/Down or click a thread. Enter jumps to its line, `r` drafts a local reply, `i` shows identifiers, timestamps and links. Esc returns to the list. Use PgUp/PgDn for long messages. Inspect **Pending review drafts** before choosing **Import pending draft** to keep an excluded copy. |
 | Preview | Press `P` inside a diff or select **Submit review**. Use **Edit summary**, **Exclude item** or **Include item**. Choose **Approve**, **Comment only** or **Request changes**. Approval requires acknowledging any concerns you marked as blocking. |
 | Publish | **F8 sends the displayed actions.** GitLab sends notes and replies individually before approval. Formal change requests are unavailable on GitLab. Esc stops future requests. **Publication receipts** shows outcomes. Reopen the connected review to verify an interrupted submission. |
 | Single action | `:post N`, `:reply-now N` and `:reply-resolve N` take a local item number. `:resolve N` and `:reopen N` take a thread number. Each opens a confirmation preview. |

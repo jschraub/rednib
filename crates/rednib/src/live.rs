@@ -2890,6 +2890,9 @@ esac"#).replace("\"draft\":true",&format!(r#""draft":true,"diffHeadSha":"{}","di
         c.board_action(&mut change.clone(), &mut view.clone(), action)
             .unwrap()
             .unwrap();
+        if action == "threads" {
+            assert_eq!(c.board_text(""), "Reading discussions");
+        }
         let start = std::time::Instant::now();
         while !c.board_poll() {
             assert!(start.elapsed().as_secs() < 4);
@@ -2929,7 +2932,7 @@ esac"#).replace("\"draft\":true",&format!(r#""draft":true,"diffHeadSha":"{}","di
     };
     assert!(action(&mut c, "import 1").unwrap().contains("excluded"));
     assert!(action(&mut c, "import 1").is_err());
-    action(&mut c, "reply 1").unwrap();
+    action(&mut c, "reply").unwrap();
     c.local.editor.as_mut().unwrap().insert("local response");
     refresh(&mut c, "threads", &script.replace("Why?", "Updated"));
     assert!(c.board_text("").contains("Updated"));
@@ -2973,6 +2976,43 @@ esac"#).replace("\"draft\":true",&format!(r#""draft":true,"diffHeadSha":"{}","di
         });
     }
     let mut cursor = view.clone();
+    {
+        use crossterm::event::KeyCode::*;
+        c.board.data.as_mut().unwrap().threads[2].viewer_can_reply = true;
+        c.board.data.as_mut().unwrap().threads[2]
+            .messages
+            .push(rednib_core::discussion::Message {
+                body: "Second question".into(),
+                id: "second-id".into(),
+                ..Default::default()
+            });
+        c.board_key(Down);
+        c.board_key(Down);
+        c.board_key(Up);
+        c.board_key(Down);
+        assert_eq!(c.board.current(), Some(2));
+        for (key, name) in [(Enter, "thread"), (Char('r'), "reply")] {
+            c.board_key(key);
+            assert_eq!(c.submitted.take().as_deref(), Some(name));
+            action(&mut c, name).unwrap();
+            assert!(c.board.anchor_open());
+            terminal
+                .draw(|f| crate::ui::draw(f, app, &mut c, &mut crate::mouse::Hits::default()))
+                .unwrap();
+        }
+        assert_eq!(
+            c.local.editor.take().unwrap().item.link,
+            Some(rednib_core::discussion::Link::Reply("two".into()))
+        );
+        c.board_key(Char('i'));
+        assert!(c.board_text("").contains("second-id"));
+        c.board_key(Esc);
+        c.board_key(Esc);
+        assert!(!c.board.anchor_open() && c.board.current() == Some(2));
+        action(&mut c, "conversation-details").unwrap();
+        c.board_key(PageDown);
+        c.board_key(Esc);
+    }
     for n in [2, 3] {
         let notice = c
             .board_action(&mut change.clone(), &mut cursor, &format!("thread {n}"))
