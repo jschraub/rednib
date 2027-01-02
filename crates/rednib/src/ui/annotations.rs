@@ -255,7 +255,11 @@ fn tabs(frame: &mut Frame, area: Rect, hits: &mut Hits, g: &Groups) {
     }
 }
 
-pub(super) fn finding_lines(f: &rednib_core::findings::Finding, width: u16) -> Vec<Line<'static>> {
+pub(super) fn finding_lines(
+    f: &rednib_core::findings::Finding,
+    width: u16,
+    status: Line<'static>,
+) -> Vec<Line<'static>> {
     let mut lines = description_lines(&f.message)
         .map(|l| l.bold())
         .collect::<Vec<_>>();
@@ -272,7 +276,7 @@ pub(super) fn finding_lines(f: &rednib_core::findings::Finding, width: u16) -> V
     let columns = fields
         .map(|(label, value)| Line::from(vec![format!("{label:<12}").dim(), Span::raw(value)]));
     let left = columns[0].width().max(columns[2].width()) + 4;
-    lines.push(Line::default());
+    lines.push(status);
     if left + columns[1].width().max(columns[3].width()) <= usize::from(width) {
         let [a, b, c, d] = columns;
         for [mut a, b] in [[a, b], [c, d]] {
@@ -298,6 +302,20 @@ pub(super) fn finding_lines(f: &rednib_core::findings::Finding, width: u16) -> V
     lines
 }
 
+pub(super) fn decision(a: rednib_core::assessment::Assessment) -> &'static str {
+    use rednib_core::assessment::{Decision, Scope};
+    match a.decision {
+        Decision::NeedsReview => "Needs review",
+        Decision::Investigating => "Investigating",
+        Decision::Dismissed => match a.scope {
+            Scope::Occurrence => "Handled · Dismissed",
+            Scope::Session => "Dismissed · Session",
+            Scope::Change => "Dismissed · Change",
+        },
+        Decision::Accepted => "Handled · Accepted",
+    }
+}
+
 pub(super) fn panel(
     frame: &mut Frame,
     area: Rect,
@@ -305,6 +323,7 @@ pub(super) fn panel(
     c: &Controls,
     g: &Groups,
     work: &Work,
+    app: &App,
 ) {
     if area.is_empty() {
         return;
@@ -324,24 +343,79 @@ pub(super) fn panel(
     let [heading, body] =
         Layout::vertical([Length(u16::from(inner.height > 1)), Fill(1)]).areas(inner);
     if let Some(f) = g.finding() {
-        let body = inner;
-        let mut lines = finding_lines(f, body.width);
-        if n > 1 {
-            lines.insert(0, format!("Finding {} of {n}", pos + 1).dim().into());
+        let Some(index) = c.inline_index(app) else {
+            frame.render_widget("Finding changed · Esc to reopen", inner);
+            return;
+        };
+        let actions = c.modal_actions();
+        let bar = bottom(panel);
+        let width = actions[..3]
+            .iter()
+            .map(|a| a.label.len() + 6)
+            .sum::<usize>();
+        let compact = width > usize::from(bar.width) && inner.height > 2;
+        let body = if compact {
+            modal_hints(
+                frame,
+                Rect {
+                    y: bar.y - 1,
+                    ..bar
+                },
+                hits,
+                &actions[..1],
+            );
+            modal_hints(frame, bar, hits, &actions[1..3]);
+            Rect {
+                height: inner.height - 1,
+                ..inner
+            }
+        } else {
+            modal_hints(frame, bar, hits, &actions[..3]);
+            inner
+        };
+        if panel.width >= 32 && g.types().count() == 1 || panel.width >= 68 {
+            modal_hints(
+                frame,
+                Rect::new(panel.right() - 13, panel.y, 12, 1),
+                hits,
+                &actions[3..4],
+            );
         }
+        let status = {
+            let change = &app.changes[app.state.index(&app.changes).unwrap()];
+            let workspace = c.storage.as_deref().unwrap_or("default");
+            let report = c.findings.visible(workspace, change).unwrap();
+            let a = c.findings.assessment(workspace, change, index);
+            let remaining = c.findings.overview(workspace, change).unwrap().findings;
+            let mut status = format!(
+                "{} · {remaining} remaining · {} of {}",
+                decision(a),
+                index + 1,
+                report.findings.len()
+            );
+            if work.wording.draft(&report.pins, f).is_some() {
+                status.push_str(" · Draft added");
+            }
+            if a.blocking {
+                status.push_str(" · Blocking");
+            }
+            status.into()
+        };
+        let lines = finding_lines(f, body.width, status);
         let text = Paragraph::new(lines).wrap(Wrap { trim: false });
         let last = text
             .line_count(body.width)
             .saturating_sub(body.height.into())
             .min(u16::MAX.into()) as u16;
         frame.render_widget(text.scroll((g.scroll.min(last), 0)), body);
-        if last > 0 && body.width >= 30 {
+        if last > 0 && usize::from(body.width) >= width + 12 {
             frame.render_widget(
                 " PgUp/PgDn ".fg(ACCENT),
                 Rect::new(body.right() - 11, body.bottom(), 11, 1),
             );
         }
     } else {
+        modal_hints(frame, bottom(panel), hits, &c.modal_actions()[..2]);
         let (unfinished, item) = g.item(work, g.active());
         let loc = item.location();
         let linked = thread(work, item);
@@ -407,13 +481,6 @@ pub(super) fn panel(
             frame.render_widget(text.scroll((g.scroll.min(last), 0)), body);
         }
     }
-    let actions = c.modal_actions();
-    modal_hints(
-        frame,
-        bottom(panel),
-        hits,
-        &actions[..if group == FINDINGS { 1 } else { 2 }],
-    );
     if extra > 0 {
         let mut x = area.x + 1;
         use crossterm::event::{KeyCode, KeyEvent};

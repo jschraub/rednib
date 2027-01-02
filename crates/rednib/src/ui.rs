@@ -2276,6 +2276,10 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             footer,
         );
     }
+    if controls.findings.wording.open && controls.local.groups.is_some() {
+        findings_panel(frame, app, controls, hits);
+        return;
+    }
     if let Some(g) = &controls.local.groups {
         let empty = Default::default();
         let work = controls.local.active.as_ref().map_or(&empty, |s| &s.work);
@@ -2283,7 +2287,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             (g.count(crate::groups::FINDINGS) > 0).then(|| body.centered(Max(84), Max(14)))
         }) {
             clear_overlay(frame, slot);
-            annotations::panel(frame, slot, hits, controls, g, work);
+            annotations::panel(frame, slot, hits, controls, g, work, app);
             return;
         }
         let area = body.centered(Max(84), Max(12));
@@ -2655,6 +2659,8 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
         lines.extend(description_lines(&p.wording.content(s)));
         if p.wording.editing {
             "[Enter] Finish editing  [Backspace] Delete"
+        } else if !p.wording.ready(s) {
+            "[e] Edit  [t] Style  [r] Rewrite  [x] Reject  [Esc] Back"
         } else {
             "[Enter] Add to review  [e] Edit  [t] Style  [r] Rewrite  [x] Reject  [Esc] Back"
         }
@@ -2728,7 +2734,13 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
         } else {
             lines.push(Line::from(overview.map_or_else(
                 || "No run for this comparison".into(),
-                |o| o.indicator(),
+                |o| {
+                    if o.status == rednib_core::findings::Status::Complete {
+                        format!("{} remaining", o.findings)
+                    } else {
+                        format!("{} · {} remaining", o.indicator(), o.findings)
+                    }
+                },
             )));
             lines.push(Line::default());
             if let Some(report) = p.visible(workspace, change) {
@@ -2760,17 +2772,7 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                 } else if let Some(f) = report.findings.get(p.selected) {
                     use rednib_core::assessment::Decision;
                     let a = p.assessment(workspace, change, p.selected);
-                    let state = match a.decision {
-                        Decision::NeedsReview => "Needs review",
-                        Decision::Investigating => "Investigating",
-                        Decision::Dismissed => match a.scope {
-                            rednib_core::assessment::Scope::Occurrence => "Handled · Dismissed",
-                            rednib_core::assessment::Scope::Session => "Dismissed · Session",
-                            rednib_core::assessment::Scope::Change => "Dismissed · Change",
-                        },
-                        Decision::Accepted => "Handled · Accepted",
-                    };
-                    let mut labels = vec![state];
+                    let mut labels = vec![annotations::decision(a)];
                     if !p.marked_findings.is_empty() {
                         labels.push(if p.marked_findings.contains(&p.selected) {
                             "Selected"
@@ -2859,7 +2861,7 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                                 );
                             }
                         }
-                        lines.extend(annotations::finding_lines(f, body.width));
+                        lines.extend(annotations::finding_lines(f, body.width, Line::default()));
                     }
                 }
             }
@@ -3530,7 +3532,7 @@ mod tests {
         let g = c.local.groups.as_ref().unwrap();
         let height = annotations::height(g, &work, 64);
         let mut term = Terminal::new(TestBackend::new(64, height)).unwrap();
-        term.draw(|f| annotations::panel(f, f.area(), &mut Hits::default(), &c, g, &work))
+        term.draw(|f| annotations::panel(f, f.area(), &mut Hits::default(), &c, g, &work, &app))
             .unwrap();
         let rows: Vec<String> = term
             .backend()
@@ -3558,6 +3560,7 @@ mod tests {
                         &c,
                         c.local.groups.as_ref().unwrap(),
                         &work,
+                        &app,
                     )
                 })
                 .unwrap();
@@ -4502,7 +4505,7 @@ mod tests {
                 (Some(KeyCode::Esc), 8),
             ] {
                 if let Some(key) = key {
-                    c.group_key(key);
+                    c.group_key(&app, key);
                 }
                 term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
                     .unwrap();

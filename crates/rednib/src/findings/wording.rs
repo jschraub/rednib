@@ -117,7 +117,7 @@ impl Writer {
             f.evidence,
             e.prose.style(),
         );
-        for item in overlaps(&s.work, f) {
+        for item in overlaps(&s.work, f).filter(|_| !self.editing && e.prose.validate().is_ok()) {
             text.push_str(&format!(
                 "\nOverlapping draft · [Shift+S] Add separately and keep both\n{}\n",
                 item.text
@@ -127,6 +127,10 @@ impl Writer {
             text.push_str(&self.message)
         }
         text
+    }
+    pub fn ready(&self, s: &Session) -> bool {
+        let e = &self.entries[self.current];
+        e.prose.validate().is_ok() && overlaps(&s.work, &e.finding).next().is_none()
     }
     pub fn key(&mut self, key: KeyCode, local: &mut Local) {
         use KeyCode::*;

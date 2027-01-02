@@ -113,6 +113,18 @@ pub fn overlaps<'a>(work: &'a Work, f: &'a Finding) -> impl Iterator<Item = &'a 
 }
 
 impl Proposal {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.waiting() || self.text.trim().is_empty() || self.text.contains('\0') {
+            return Err("Finish the wording first");
+        }
+        if self.text.lines().any(|line| {
+            let line = line.to_ascii_lowercase();
+            (line.contains("```") || line.contains("~~~")) && line.contains("suggestion")
+        }) {
+            return Err("Use a separate replacement suggestion");
+        }
+        Ok(())
+    }
     /// Call within the journal update, comparing the displayed overlaps with
     /// the latest ones before accepting a separate comment.
     pub fn add(
@@ -127,15 +139,7 @@ impl Proposal {
         if let Some(i) = work.wording.draft(pins, f) {
             return Ok(i);
         }
-        if self.waiting() || self.text.trim().is_empty() || self.text.contains('\0') {
-            return Err("Finish the wording first");
-        }
-        if self.text.lines().any(|line| {
-            let line = line.to_ascii_lowercase();
-            (line.contains("```") || line.contains("~~~")) && line.contains("suggestion")
-        }) {
-            return Err("Use a separate replacement suggestion");
-        }
+        self.validate()?;
         if location.path != f.path
             || location.side != f.side
             || location.first != f.first

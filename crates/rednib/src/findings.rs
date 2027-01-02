@@ -1147,6 +1147,9 @@ impl Controls {
                 PageUp => p.scroll.move_by(-5),
                 _ => p.wording.key(key, &mut self.local),
             }
+            if !p.wording.open && self.local.groups.is_some() {
+                p.open = false;
+            }
             return;
         }
         if key == Esc {
@@ -1712,6 +1715,7 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
         );
     }
     check_decisions(&mut controls, &app);
+    check_inline_decisions(controls.findings.visible("default", first).unwrap());
     let mut open = App::load(&Demo);
     let _ = open.dispatch(rednib_core::Action::Open);
     controls.findings.details = false;
@@ -1916,6 +1920,7 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
     assert!(draw(&mut controls).contains("Review wording"));
     press(&mut controls, 'w');
     assert!(draw(&mut controls).contains("Writing…"));
+    assert!(!draw(&mut controls).contains("Add to review"));
     for key in ['t', 'r', 'e', '!', 'λ'] {
         press(&mut controls, key);
     }
@@ -1943,6 +1948,7 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
         controls.findings_key(&open, key);
     }
     assert!(draw(&mut controls).contains("Overlapping draft"));
+    assert!(!draw(&mut controls).contains("Add to review"));
     press(&mut controls, 'x');
     assert!(!controls.findings.wording.open);
     press(&mut controls, 'w');
@@ -2095,6 +2101,115 @@ fn check_decisions(c: &mut Controls, app: &App) {
     assert!(screen(c).contains("Reported coverage"));
     c.findings_key(app, KeyCode::Esc);
     assert!(!c.findings.open);
+}
+
+#[cfg(test)]
+fn check_inline_decisions(report: &Report) {
+    use crate::mouse::{Hits, Pointer, Target};
+    use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+    use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+    let mut app = App::load(&Demo);
+    let _ = app.dispatch(rednib_core::Action::Open);
+    let source = &app.changes[0];
+    let view = report.findings[1]
+        .view(source, app.state.review.as_ref().unwrap())
+        .unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut db = rednib_infra::sessions::Journal::shared(home.path()).unwrap();
+    let mut c = Controls::default();
+    c.local.active = Some(db.start("demo", source, &view).unwrap());
+    c.local.db = Some(db);
+    c.findings.demo = true;
+    let pinned = Demo::pinned(source).unwrap();
+    let approval = rednib_core::context::Preview::new(
+        "default",
+        &pinned,
+        &Default::default(),
+        &Default::default(),
+    )
+    .approve()
+    .unwrap();
+    let mut feed = Feed::retained(&approval, &Default::default());
+    feed.report = report.clone();
+    feed.report.status = Status::Incomplete;
+    c.findings.follow(feed);
+    let render = |c: &mut Controls, app: &App, width| {
+        let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        term.draw(|f| crate::ui::draw(f, app, c, &mut Hits::default()))
+            .unwrap();
+        term.backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    app.state.review = Some(view.clone());
+    c.show_findings(&app);
+    assert!(render(&mut c, &app, 80).contains("Incomplete · 2 remaining"));
+    c.findings_key(&app, KeyCode::Char('b'));
+    c.findings_key(&app, KeyCode::Esc);
+    c.local.groups = c.inline_groups(&app.changes[0], &view);
+    let mut hits = Hits::default();
+    hits.add(
+        Rect::new(0, 0, 10, 1),
+        Target::Annotation(crate::groups::FINDINGS, None),
+    );
+    let mut pointer = Pointer::default();
+    for kind in [MouseEventKind::ScrollUp, MouseEventKind::ScrollDown] {
+        let _ = pointer.handle(
+            MouseEvent {
+                kind,
+                column: 1,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            &hits,
+            &mut c,
+            &mut app,
+        );
+        assert_eq!(c.inline_index(&app), Some(1));
+    }
+    c.findings.marked_findings.insert(0);
+    c.group_key(&app, KeyCode::Char('a'));
+    let text = render(&mut c, &app, 40);
+    for label in [
+        "Blocking",
+        "Accepted",
+        "Review wording",
+        "Dismiss",
+        "Investigate",
+    ] {
+        assert!(text.contains(label), "{label}: {text}");
+    }
+    assert!(
+        c.findings
+            .assessment("default", &app.changes[0], 0)
+            .outstanding()
+    );
+    c.group_key(&app, KeyCode::Char('w'));
+    c.findings_key(&app, KeyCode::Esc);
+    assert!(
+        c.findings
+            .wording
+            .poll(std::time::Instant::now() + std::time::Duration::from_secs(2))
+    );
+    assert_eq!(c.inline_index(&app), Some(1));
+    assert!(!c.findings.open);
+    let removed = c.findings.runs[0].report.findings.pop().unwrap();
+    assert!(render(&mut c, &app, 80).contains("Finding changed"));
+    c.group_key(&app, KeyCode::Char('d'));
+    assert!(
+        c.findings
+            .assessment("default", &app.changes[0], 0)
+            .outstanding()
+    );
+    c.findings.runs[0].report.findings.push(removed);
+    c.findings.advance = true;
+    c.group_key(&app, KeyCode::Char('i'));
+    assert_eq!(c.findings.selected, 0);
+    assert!(c.findings.open && c.local.groups.is_none());
+    assert!(c.local.active.unwrap().work.items.is_empty());
 }
 
 #[test]

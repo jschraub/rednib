@@ -345,7 +345,38 @@ impl Controls {
             findings,
         )
     }
-    pub fn group_key(&mut self, key: KeyCode) {
+    pub fn inline_index(&self, app: &rednib_app::App) -> Option<usize> {
+        let f = self.local.groups.as_ref()?.finding()?;
+        let c = &app.changes[app.state.index(&app.changes)?];
+        self.findings
+            .visible(self.storage.as_deref().unwrap_or("default"), c)?
+            .findings
+            .iter()
+            .position(|item| item == f)
+    }
+    pub fn group_key(&mut self, app: &rednib_app::App, key: KeyCode) {
+        if matches!(key, KeyCode::Char('a' | 'd' | 'i' | 'w' | 'u' | 'r'))
+            && let Some(index) = self.inline_index(app)
+        {
+            let p = &mut self.findings;
+            p.selected = index;
+            p.marked_findings.clear();
+            p.overview = false;
+            p.details = false;
+            p.more = false;
+            // Starting the first local session replaces Local. Keep the open
+            // evidence and its scroll position across that transition.
+            let groups = self.local.groups.take();
+            self.findings_key(app, key);
+            self.local.groups = groups;
+            if self.findings.wording.open {
+                self.findings.open = true;
+            } else if self.findings.selected != index {
+                self.local.groups = None;
+                self.findings.show();
+            }
+            return;
+        }
         let Some(g) = &mut self.local.groups else {
             return;
         };

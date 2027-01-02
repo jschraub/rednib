@@ -670,7 +670,7 @@ fn run(
                     Event::Key(key)
                         if controls.local.groups.is_some() && key.kind != KeyEventKind::Release =>
                     {
-                        controls.group_key(key.code)
+                        controls.group_key(&app, key.code)
                     }
                     Event::Paste(text) if controls.local.editor.is_some() => {
                         controls.local.editor.as_mut().unwrap().paste(&text)

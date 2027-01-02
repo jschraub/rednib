@@ -1404,8 +1404,27 @@ impl Controls {
                 add(Char('y'), "Ctrl+Y", "Redo");
             }
         } else if let Some(g) = &self.local.groups {
-            add(Esc, "Esc", "Back");
-            if g.finding().is_none() {
+            if let Some(f) = g.finding() {
+                if let Some(s) = &self.local.active
+                    && let Some(report) = self
+                        .findings
+                        .visible(self.storage.as_deref().unwrap_or("default"), &s.source)
+                    && s.work.assessments.at(&report.pins).is_some_and(|d| {
+                        d.get(f).decision == rednib_core::assessment::Decision::Accepted
+                    })
+                    && s.work.wording.draft(&report.pins, f).is_none()
+                {
+                    add(Char('w'), "w", "Review wording");
+                } else {
+                    add(Char('a'), "a", "Accept");
+                }
+                add(Char('d'), "d", "Dismiss");
+                add(Char('i'), "i", "Investigate");
+                add(Esc, "Esc", "Back");
+                add(Char('u'), "u", "Undo decision");
+                add(Char('r'), "r", "Reopen");
+            } else {
+                add(Esc, "Esc", "Back");
                 add(Enter, "Enter", "Edit");
             }
             add(Down, "Down", "Next");

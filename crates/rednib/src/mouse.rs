@@ -189,11 +189,14 @@ impl Pointer {
             }
             Target::Annotation(group, position) => {
                 if let Some(direction) = wheel {
-                    c.group_key(if direction == Action::Up {
-                        crossterm::event::KeyCode::Up
-                    } else {
-                        crossterm::event::KeyCode::Down
-                    });
+                    c.group_key(
+                        app,
+                        if direction == Action::Up {
+                            crossterm::event::KeyCode::Up
+                        } else {
+                            crossterm::event::KeyCode::Down
+                        },
+                    );
                 } else {
                     if c.local.groups.is_none() {
                         invoke(app, c, Action::Open)?;
