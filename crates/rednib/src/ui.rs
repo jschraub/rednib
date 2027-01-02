@@ -2286,7 +2286,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         let separator = bar.repeat(body.width.saturating_sub(2).into());
         let text = controls.board_text(&separator);
         let block = rule(Borders::ALL, theme).title(hotkeys(if controls.gitlab_ready() {
-            " [Esc] Back / [F8] Publish GitLab review "
+            " [Esc] Back / [F8] Confirm displayed GitLab actions "
         } else if controls.gitlab {
             " GitLab / [Esc] Back "
         } else if controls.board.preview && controls.board.fresh {

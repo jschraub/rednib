@@ -58,6 +58,13 @@ fn local_positions_never_authorize_publication() {
         .unwrap()
         .unwrap();
     assert!(c.board_text("").contains("No cached discussions"));
+    for command in ["revise g1 text", "resolve 1", "retry 1"] {
+        assert!(
+            c.board_action(&mut change, &mut view, command)
+                .unwrap()
+                .is_err()
+        );
+    }
     c.board.data = Some(Discussion::default());
     c.board.preview = true;
     assert!(
@@ -187,11 +194,7 @@ impl Controls {
         args: &str,
     ) -> Result<String, String> {
         use rednib_core::publication::{ChangeRequest, Correction, Kind};
-        let d = self
-            .board
-            .data
-            .as_ref()
-            .ok_or("Open GitHub discussions first")?;
+        let d = self.board.data.as_ref().ok_or("Open discussions first")?;
         let (reference, body) = args.split_once(' ').unwrap_or((args, ""));
         let index = |s: &str| {
             s.parse::<usize>()
@@ -252,7 +255,7 @@ impl Controls {
                 .data
                 .as_ref()
                 .and_then(|d| d.threads.get(n - 1))
-                .ok_or("Open GitHub discussions first")?;
+                .ok_or("Open discussions first")?;
             Intent::Resolution {
                 thread: thread.id.clone(),
                 resolve: name == "resolve",
@@ -270,7 +273,7 @@ impl Controls {
     fn retry_record(&mut self, arg: &str) -> Result<String, String> {
         let (n, warning) = arg.split_once(' ').unwrap_or((arg, ""));
         if warning != "--risk-duplicate" || !self.board.fresh {
-            return Err("Refresh GitHub discussions before enabling retry. Duplicate risk.".into());
+            return Err("Refresh discussions before enabling retry. Duplicate risk.".into());
         }
         let i = n
             .parse::<usize>()

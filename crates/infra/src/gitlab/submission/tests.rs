@@ -222,7 +222,7 @@ fn record_only_exact_confirmed_actions() {
             &s,
             &d,
             &Intent::One {
-                item: 1,
+                item: 2,
                 resolve: false
             }
         )

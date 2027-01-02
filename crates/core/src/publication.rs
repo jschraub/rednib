@@ -750,6 +750,14 @@ impl Record {
             };
         }
         if let Operation::Correct(change) = &self.action.op {
+            if let Some(access) = &d.merge_access
+                && matches!(change.action, Correction::Withdraw(_))
+                && access.approved_by_viewer == Some(false)
+                && self.head == d.head
+                && change.id == format!("approval:{}", d.reviewer)
+            {
+                return vec![change.id.clone()];
+            }
             if let Some(m) = change.target(d)
                 && m.viewer_did_author
                 && match &change.action {
@@ -890,7 +898,13 @@ impl ChangeRequest {
                 Correction::Withdraw(reason) => {
                     self.kind == Kind::Summary
                         && m.state.as_deref() == Some("APPROVED")
-                        && matches!(d.permission.as_str(), "WRITE" | "MAINTAIN" | "ADMIN")
+                        && d.merge_access.as_ref().map_or_else(
+                            || matches!(d.permission.as_str(), "WRITE" | "MAINTAIN" | "ADMIN"),
+                            |a| {
+                                a.approved_by_viewer == Some(true)
+                                    && self.id == format!("approval:{}", d.reviewer)
+                            },
+                        )
                         && !reason.trim().is_empty()
                 }
             }
@@ -1036,4 +1050,19 @@ fn edits_require_owned_unchanged_feedback() {
     d.general[0].viewer_can_update = true;
     d.general[0].body = "other".into();
     assert!(!change.allowed(&d));
+    d.reviews.push(crate::discussion::Message {
+        state: Some("APPROVED".into()),
+        viewer_did_author: true,
+        ..Default::default()
+    });
+    let withdraw = ChangeRequest {
+        kind: Kind::Summary,
+        id: String::new(),
+        before: String::new(),
+        updated: String::new(),
+        action: Correction::Withdraw("rebased".into()),
+    };
+    assert!(!withdraw.allowed(&d));
+    d.permission = "WRITE".into();
+    assert!(withdraw.allowed(&d));
 }

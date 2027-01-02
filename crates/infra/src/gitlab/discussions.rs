@@ -119,6 +119,14 @@ fn assemble(
         let first = group.notes.first().ok_or(Failure::Denied)?;
         let mut t = Thread {
             id: group.id,
+            viewer_can_resolve: first.resolvable
+                && first.resolved == Some(false)
+                && !first.system
+                && p.author.eq_ignore_ascii_case(login),
+            viewer_can_unresolve: first.resolvable
+                && first.resolved == Some(true)
+                && !first.system
+                && p.author.eq_ignore_ascii_case(login),
             is_resolved: first.resolvable && first.resolved == Some(true),
             viewer_can_reply: !first.system
                 && !group.individual_note
@@ -139,6 +147,12 @@ fn assemble(
                 created_at: n.created_at,
                 updated_at: n.updated_at,
                 viewer_did_author: n.author.id == uid,
+                viewer_can_update: !n.system
+                    && n.author.id == uid
+                    && p.gitlab.is_some_and(|a| a.create_note == Some(true)),
+                viewer_can_delete: !n.system
+                    && n.author.id == uid
+                    && p.gitlab.is_some_and(|a| a.create_note == Some(true)),
                 author: Some(Person {
                     login: n.author.username,
                 }),
@@ -242,6 +256,19 @@ fn with_approvals(mut d: Discussion, approvals: Option<ApprovalState>) -> Discus
                 .any(|entry| entry.user.id == d.reviewer),
         );
         access.approvals_left = Some(a.approvals_left);
+        if access.approved_by_viewer == Some(true) {
+            d.reviews.push(Message {
+                id: format!("approval:{}", d.reviewer),
+                state: Some("APPROVED".into()),
+                viewer_did_author: true,
+                author: Some(Person {
+                    login: d.login.clone(),
+                }),
+                body: "Your approval".into(),
+                updated_at: d.head.clone(),
+                ..Default::default()
+            });
+        }
     }
     d
 }
@@ -348,6 +375,21 @@ fn overlapping_positions_and_private_drafts() {
         )
     };
     let d = read(groups.clone(), None).unwrap();
+    let mut resolved = groups.clone();
+    resolved[0]["notes"][0]["resolved"] = json!(true);
+    let own = assemble(
+        "sam",
+        7,
+        &Pull {
+            author: "sam".into(),
+            ..p.clone()
+        },
+        serde_json::from_value(resolved).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert!(own.threads[0].viewer_can_unresolve && !own.threads[0].viewer_can_resolve);
+    assert!(!d.threads[0].viewer_can_resolve);
     assert!(
         d.text(false).contains("System activity") && d.text(false).contains("drafts unavailable")
     );
