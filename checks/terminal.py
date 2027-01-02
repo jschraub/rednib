@@ -401,6 +401,7 @@ def gitlab_fixture(home):
 case "$*" in
 "api --hostname gitlab.com --paginate projects/9/merge_requests/42/discussions?per_page=100") exec /bin/cat "$HOME/threads.json";;
 "api --hostname gitlab.com --paginate projects/9/merge_requests/42/draft_notes?per_page=100") echo '[]'; exit 0;;
+"api --hostname gitlab.com projects/9/merge_requests/42/approvals") echo '{"id":100,"iid":42,"project_id":9,"approved_by":[],"approvals_left":1}'; exit 0;;
 esac
 [ "$*" = "api --hostname gitlab.com graphql --input -" ] || exit 1
 body=$(/bin/cat)
@@ -427,7 +428,7 @@ esac
                          reviewers={"nodes": []}, assignees={"nodes": []},
                          conflicts=False, userDiscussionsCount=2,
                          currentUserTodos={"nodes":[{"action":"mentioned"}]},
-                         headPipeline={"status": "SUCCESS"}, userPermissions={"createNote": True}))
+                         headPipeline={"status": "SUCCESS"}, userPermissions={"createNote": True,"canApprove":True}))
     refs = dict(baseSha="a"*40, startSha="b"*40, headSha="c"*40)
     rows[0].update(diffHeadSha=refs["headSha"], diffRefs=refs)
     data = dict(currentUser=dict(id="gid://gitlab/User/7", username="sam"),

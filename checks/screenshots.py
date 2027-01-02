@@ -145,7 +145,7 @@ def capture(binary):
     return images
 
 
-def gitlab(binary, open_diff=False, threads=False):
+def gitlab(binary, open_diff=False, threads=False, submission=False):
     screen = Screen()
     with tempfile.TemporaryDirectory() as home:
         gitlab_fixture(Path(home))
@@ -159,8 +159,12 @@ def gitlab(binary, open_diff=False, threads=False):
                 for key in (b"\x10", *map(lambda ch: bytes([ch]), b"threads"), b"\r"):
                     data += step(fd, key)
                 data = completed(fd, data, lambda d: b"42#note_2" in d or "Refresh failed" in header(d, target=2))
+            if submission:
+                for key in (DOWN, b"c", b"\x1b[200~Please cover the empty file case.\x1b[201~", b"\x13", b"P"):
+                    data += step(fd, key)
+                data = completed(fd, data, lambda d: "Discussions updated" in header(d, target=2))
             screen.update(data)
-            if threads:
+            if threads or submission:
                 step(fd,b"\x1b")
             os.write(fd, b"q")
     return {"gitlab": screen.image()}
@@ -194,12 +198,15 @@ if __name__ == "__main__":
     parser.add_argument("--gitlab", action="store_true", help="show a simulated GitLab project inbox")
     parser.add_argument("--gitlab-diff", action="store_true", help="open the simulated GitLab diff")
     parser.add_argument("--gitlab-threads", action="store_true", help="inspect simulated GitLab replies")
+    parser.add_argument("--gitlab-submission", action="store_true", help="preview a simulated GitLab review")
     args = parser.parse_args()
     scene = gitlab if args.gitlab else capture
     if args.gitlab_diff:
         scene = lambda binary: gitlab(binary, True)
     if args.gitlab_threads:
         scene = lambda binary: gitlab(binary, True, True)
+    if args.gitlab_submission:
+        scene = lambda binary: gitlab(binary, True, submission=True)
     images = screenshots(args.binary, args.verify, scene)
     if args.before:
         before = screenshots(args.before, args.verify, scene)

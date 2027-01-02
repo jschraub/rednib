@@ -18,6 +18,10 @@ fn local_positions_never_authorize_publication() {
     let mut c = Controls::default();
     let mut change = Change::default();
     let mut view = Review::default();
+    assert_eq!(
+        c.preview_review(&mut change, &mut view, false),
+        Err("Open a pinned comparison".into())
+    );
     assert!(
         c.board_action(&mut change, &mut view, "positions")
             .unwrap()
@@ -54,6 +58,10 @@ fn local_positions_never_authorize_publication() {
         .unwrap()
         .unwrap();
     assert!(c.board_text("").contains("No cached discussions"));
+    c.board.data = Some(Discussion::default());
+    c.board.preview = true;
+    assert!(c.board_text("").contains("Preview only"));
+    assert!(c.confirm().is_err());
 }
 #[derive(Default)]
 pub struct Board {
@@ -381,7 +389,7 @@ impl Controls {
         mark: bool,
     ) -> Result<String, String> {
         if c.tree_revision.is_some() || c.comparison.is_none() {
-            return Err("Open a pinned GitHub comparison".into());
+            return Err("Open a pinned comparison".into());
         }
         self.local_action(c, v, "start")?;
         if mark {
@@ -651,7 +659,9 @@ impl Controls {
             && let (Some(s), Some(d)) = (&self.local.active, &self.board.data)
         {
             if self.gitlab {
-                return "GitLab submission unavailable / local drafts preserved".into();
+                let plan =
+                    rednib_infra::gitlab::submission::Plan::prepare(s, d, &self.board.intent);
+                return format!("Preview only · publication unavailable\n{}", plan.render());
             }
             let plan = Preview::prepare(s, d, &self.board.intent);
             let text = plan.render(s, d);
