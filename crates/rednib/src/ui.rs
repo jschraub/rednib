@@ -2094,6 +2094,14 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             }
             if let Some(key) = b.keys.first() {
                 let label = match (command, controls.selected_pin) {
+                    (Review(Open), _)
+                        if app.state.review.is_none()
+                            && app.state.index(&app.changes).is_some_and(|i| {
+                                app.changes[i].inbox_row.as_ref().is_some_and(|r| r.folded)
+                            }) =>
+                    {
+                        "Continue stack"
+                    }
                     (Command::StartAgent, _) if selecting => "Review selected",
                     (Command::StartAgent, _) => "Agent review",
                     (Command::MarkReview, _) => "Select",

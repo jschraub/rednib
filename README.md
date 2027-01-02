@@ -30,6 +30,12 @@ To remove an accidental visit, select the repository under **Recently opened** a
 
 In the PR inbox, **✎** between the number and title marks a draft. With icons disabled, the column shows **D**.
 
+GitHub reports native stack order. Click the stack label or choose **Toggle stack navigator** in Commands to fold the group. Filtering reveals matching members. **Pin or unpin stack** moves the group as a unit. `P` still pins just the highlighted PR.
+
+Press Enter on a collapsed stack or choose **Continue stack review** to open the first visible member without a completed local review for the current head, target commit and parent branch. Expand the stack to open a specific PR. **Stack overview** shows the visible members, branches and saved review progress. It reads local snapshots, so refresh the inbox after a restack.
+
+In a diff, **Toggle stack navigator** shows adjacent members above Files. Use `{` and `}` for the previous and next member. These shortcuts stop at gaps in the current inbox. `<` and `>` still switch local review tabs. Each PR keeps its own feedback and verdict.
+
 Press **Ctrl+P** or click **Commands** at the top right, beside the agent status. Narrow screens show just the clickable shortcut. Type words in any order to search names, descriptions, categories and shortcuts. Use **Tab** and **Shift+Tab** to cycle through matching categories, or click the category beside the search field. **Ctrl+U** clears the search. **Esc** cancels.
 
 Choose **Filter inbox** and enter the search text, or choose **Snooze** and enter the number of minutes. The palette also works inside GitHub discussions and the submission preview. The `:` forms below remain available as shortcuts.

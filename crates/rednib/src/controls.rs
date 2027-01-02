@@ -47,6 +47,7 @@ pub enum Command {
     Stack,
     PinStack,
     StackOverview,
+    ContinueStack,
     StackStep(bool),
     AnalyzeSkills,
     AnnotationHints,
@@ -104,6 +105,7 @@ impl Binding {
             | TogglePin
             | PinStack
             | StackOverview
+            | ContinueStack
             | Refresh
             | Review(Action::TogglePreview) => "Inbox",
             Questions | Feedback | Summary | Skills | AnalyzeSkills | Stack | StackStep(_) => {
@@ -144,6 +146,9 @@ impl Binding {
             PinStack => "Keep this stack at the top of the inbox. Member pins stay independent.",
             StackStep(_) => "Move one position in the stack. Leave review tabs unchanged.",
             StackOverview => "Inspect stack order, dependencies and saved review progress.",
+            ContinueStack => {
+                "Open the first visible member without a completed review at its current revision."
+            }
             AnalyzeSkills => {
                 "Select your feedback, notes and questions to suggest a repository rule."
             }
@@ -301,12 +306,17 @@ impl Binding {
             return Some("Open Repositories first");
         }
         match self.command {
-            Command::Stack | Command::PinStack | Command::StackOverview
+            Command::Stack
+            | Command::PinStack
+            | Command::StackOverview
+            | Command::ContinueStack
                 if membership(app).is_none() =>
             {
                 Some("Select a stacked pull request")
             }
-            Command::PinStack if pane.is_some() => Some("Return to the inbox first"),
+            Command::PinStack | Command::ContinueStack if pane.is_some() => {
+                Some("Return to the inbox first")
+            }
             Command::Stack
                 if pane.is_none()
                     && matches!(controls.inbox_label, "Filtered" | "Linked pull request") =>
@@ -490,6 +500,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
     let mut entries = vec![
         (Stack,"Toggle stack navigator","expand collapse files",""),
         (StackOverview,"Stack overview","dependencies progress discussions findings",""),
+        (ContinueStack,"Continue stack review","next unfinished resume",""),
         (PinStack,"Pin or unpin stack","group favorite priority",""),
         (StackStep(false),"Previous stack member","parent pull request","{"),
         (StackStep(true),"Next stack member","child pull request","}"),
@@ -1419,6 +1430,15 @@ impl Controls {
             }
             Command::Stack => self.stack_expanded = !self.stack_expanded,
             Command::StackOverview => self.submitted = Some("stack overview".into()),
+            Command::ContinueStack => self.submitted = Some("continue stack".into()),
+            Command::Review(Action::Open)
+                if app.state.review.is_none()
+                    && app.state.index(&app.changes).is_some_and(|i| {
+                        app.changes[i].inbox_row.as_ref().is_some_and(|m| m.folded)
+                    }) =>
+            {
+                self.submitted = Some("continue stack".into())
+            }
             Command::PinStack => self.submitted = Some("pin stack".into()),
             Command::StackStep(next) => self.stack_step = Some(next),
             Command::Skills => self.open_skills(),
