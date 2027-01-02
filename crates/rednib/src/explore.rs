@@ -125,6 +125,7 @@ enum Response {
     File(usize, Diff),
 }
 struct Job {
+    combined: bool,
     stop: Arc<AtomicBool>,
     rx: mpsc::Receiver<Result<Response, String>>,
     start: (usize, usize, usize, Pane),
@@ -136,6 +137,7 @@ impl Drop for Job {
 }
 #[derive(Default)]
 pub struct Explorer {
+    pub stack_changed: bool,
     pub gitlab: bool,
     pub prior_progress: Option<rednib_core::session::Progress>,
     pub pending: Option<(Change, rednib_core::inbox::Pull)>,
@@ -173,6 +175,12 @@ fn full(path: String, side: Side, bytes: Vec<u8>) -> Result<Diff, String> {
     })
 }
 impl Explorer {
+    pub fn invalidate_stack(&mut self) {
+        self.stack_changed = true;
+        if self.job.as_ref().is_some_and(|job| job.combined) {
+            self.job = None;
+        }
+    }
     pub fn combined(
         &mut self,
         v: &Review,
@@ -231,6 +239,7 @@ impl Explorer {
             };
             Ok(Response::Revision(Box::new((row, access.pull)), note, true))
         });
+        self.job.as_mut().unwrap().combined = true;
         Ok("Checking stack revisions / Esc Cancel".into())
     }
     pub fn reset_view(&mut self) {
@@ -280,6 +289,7 @@ impl Explorer {
             let _ = tx.send(work(flag));
         });
         self.job = Some(Job {
+            combined: false,
             stop,
             rx,
             start: location(v),

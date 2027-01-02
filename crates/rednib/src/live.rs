@@ -118,6 +118,9 @@ impl Source {
                 if let Some(group) = groups.get(&p.id) {
                     row.inbox_row.as_mut()?.stack = Some(group.clone());
                 }
+                if row.inbox_row.as_ref()?.stack.is_some() {
+                    row.inbox_row.as_mut()?.endpoint = Some(p.endpoint());
+                }
                 if let Some(access) = p.gitlab {
                     let label = |v| match v {
                         Some(true) => "yes",
@@ -421,6 +424,21 @@ fn round_label(p: &Pull, round: Option<&Round>) -> String {
         count(r.threads),
         count(r.findings)
     )
+}
+
+fn member_signature(
+    row: &Change,
+) -> (
+    u64,
+    &str,
+    &Option<rednib_core::inbox::Membership>,
+    &Option<rednib_core::inbox::StackEndpoint>,
+) {
+    let data = row.inbox_row.as_ref().unwrap();
+    (row.id, &row.project, &data.stack, &data.endpoint)
+}
+fn same_member(old: &Change, new: &Change) -> bool {
+    member_signature(old) == member_signature(new)
 }
 
 fn stack_key(row: &Change) -> Option<String> {
@@ -974,6 +992,28 @@ impl Live {
                 .map(|a| &a.pull)
                 .or_else(|| self.pulls.iter().find(|p| p.id == id));
             if let Some(old) = pinned {
+                let source = c
+                    .explorer
+                    .preview
+                    .as_ref()
+                    .map(|(row, _)| row)
+                    .or_else(|| app.changes.iter().find(|r| r.id == id));
+                let restacked = source.is_some_and(|source| {
+                    let Some(key) = stack_key(source) else {
+                        return false;
+                    };
+                    let fresh = self.source.rows(&pulls, &self.decisions);
+                    let belongs = |r: &&Change| stack_key(r).as_ref() == Some(&key);
+                    let previous = app
+                        .changes
+                        .iter()
+                        .map(|row| if row.id == id { source } else { row })
+                        .filter(belongs);
+                    let next = fresh.iter().filter(belongs);
+                    !previous
+                        .map(member_signature)
+                        .eq(next.map(member_signature))
+                });
                 let warning = match pulls.iter().find(|p| p.id == id) {
                     None => Some("Absent from inbox / Check new revisions"),
                     Some(p) if p.outcome.is_some() => Some("Proposal closed / Check new revisions"),
@@ -985,9 +1025,17 @@ impl Live {
                     {
                         Some("Review changes / Check new revisions")
                     }
+                    _ if restacked => Some("Stack changed / return to the inbox and refresh"),
                     _ => None,
                 };
                 if let Some(text) = warning {
+                    if restacked {
+                        c.explorer.invalidate_stack();
+                        c.stack_info = None;
+                        c.stack_request = None;
+                        c.stack_step = None;
+                    }
+                    c.board.fresh = false;
                     self.validation = None;
                     c.workspace = text.into();
                 }
@@ -1346,9 +1394,7 @@ impl Live {
             })
             .map(|row| row.id)
             .collect();
-        if !visible.iter().any(|r| {
-            r.id == current.id && r.inbox_row.as_ref().unwrap().stack.as_ref() == Some(member)
-        }) {
+        if c.explorer.stack_changed || !visible.iter().any(|r| same_member(current, r)) {
             return Err("Stack changed / return to the inbox and refresh");
         }
         let saved = self
@@ -1527,14 +1573,11 @@ impl Live {
         {
             let fresh = self.source.rows(&self.pulls, &self.decisions);
             let current = &app.changes[app.state.index(&app.changes).unwrap()];
-            if ![current, destination].iter().all(|old| {
-                fresh.iter().any(|row| {
-                    row.id == old.id
-                        && row.project == old.project
-                        && row.inbox_row.as_ref().unwrap().stack
-                            == old.inbox_row.as_ref().unwrap().stack
-                })
-            }) {
+            if c.explorer.stack_changed
+                || ![current, destination]
+                    .iter()
+                    .all(|old| fresh.iter().any(|row| same_member(old, row)))
+            {
                 c.notice = "Stack changed / return to the inbox".into();
                 return;
             }
@@ -3303,6 +3346,54 @@ fn check_combined(live: &mut Live, app: &mut App, c: &mut Controls) {
     app.state.selected = Some(32);
     assert!(wait(app, c).contains("switching reviews"));
     app.state.selected = Some(31);
+    let before = live.pulls.clone();
+    live.opened = Some(31);
+    c.explorer.access.as_mut().unwrap().pull = before[0].clone();
+    c.board.fresh = true;
+    live.accept_metadata(before.clone(), app, c);
+    assert!(!c.explorer.stack_changed && c.board.fresh);
+    let mut moved = before.clone();
+    moved[1].revision = "e".repeat(40);
+    open(live, app, c);
+    live.accept_metadata(moved, app, c);
+    assert!(c.explorer.stack_changed && c.explorer.poll(app).is_none());
+    assert!(c.workspace.contains("Stack changed"));
+    assert!(!c.board.fresh);
+    assert_eq!(app.changes[0], original);
+    assert!(live.combined(app, c).is_err());
+    c.explorer.reset_view();
+    for variant in 0..5 {
+        let mut changed = before.clone();
+        match variant {
+            0 => {
+                changed.pop();
+            }
+            1 => changed[1].outcome = Some("merged".into()),
+            2 => changed[1].target = "main".into(),
+            3 => {
+                for p in &mut changed {
+                    let m = p.stack.as_mut().unwrap();
+                    m.position = 3 - m.position;
+                }
+            }
+            _ => {
+                let mut third = changed[1].clone();
+                third.id += 1;
+                third.number += 1;
+                third.stack.as_mut().unwrap().position = 3;
+                changed.push(third);
+                for p in &mut changed {
+                    p.stack.as_mut().unwrap().size = 3;
+                }
+            }
+        }
+        c.stack_step = Some(true);
+        live.accept_metadata(changed, app, c);
+        assert!(c.explorer.stack_changed && c.stack_step.is_none());
+        assert_eq!(app.changes[0], original);
+        c.explorer.reset_view();
+    }
+    live.pulls = before;
     live.pulls[1].revision = "f".repeat(40);
     open(live, app, c);
     assert!(wait(app, c).contains("diverged"));
@@ -3617,6 +3708,7 @@ fn check_continue_stack(live: &mut Live, app: &mut App, c: &mut Controls) {
         p.revision = "b".repeat(40);
         p.target_revision = "a".repeat(40);
     }
+    live.render(app);
     let mut db = rednib_infra::sessions::Journal::open(workspace.path()).unwrap();
     let files = App::load(&rednib_infra::Demo).changes[0].files.clone();
     for id in 1..=3 {
