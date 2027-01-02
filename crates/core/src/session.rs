@@ -309,8 +309,13 @@ impl Work {
     pub fn confirmed_review(&self) -> Option<(crate::publication::Verdict, usize)> {
         use crate::publication::{Operation, Outcome};
         let batch = self.records.get(self.final_batch?..)?;
-        let Operation::Review { verdict, .. } = &batch.last()?.action.op else {
-            return None;
+        let last = batch.last()?;
+        let verdict = match &last.action.op {
+            Operation::Review { verdict, .. } => verdict.clone()?,
+            Operation::Reply { .. } if last.node.starts_with("gid://gitlab/MergeRequest/") => {
+                crate::publication::Verdict::Comment
+            }
+            _ => return None,
         };
         if !batch
             .iter()
@@ -318,10 +323,7 @@ impl Work {
         {
             return None;
         }
-        Some((
-            verdict.clone()?,
-            batch.iter().map(|r| r.action.items.len()).sum(),
-        ))
+        Some((verdict, batch.iter().map(|r| r.action.items.len()).sum()))
     }
     pub fn published(&self, n: usize) -> bool {
         self.records.iter().any(|r| {

@@ -145,7 +145,7 @@ def capture(binary):
     return images
 
 
-def gitlab(binary, open_diff=False, threads=False):
+def gitlab(binary, open_diff=False, threads=False, submission=False):
     screen = Screen()
     with tempfile.TemporaryDirectory() as home:
         gitlab_fixture(Path(home))
@@ -159,8 +159,19 @@ def gitlab(binary, open_diff=False, threads=False):
                 for key in (b"\x10", *map(lambda ch: bytes([ch]), b"threads"), b"\r"):
                     data += step(fd, key)
                 data = completed(fd, data, lambda d: b"42#note_2" in d or "Refresh failed" in header(d, target=2))
+            if submission:
+                for key in (DOWN, b"c", b"\x1b[200~Please cover the empty file case.\x1b[201~", b"\x13", b"P"):
+                    data += step(fd, key)
+                data = completed(fd, data, lambda d: "Discussions updated" in header(d, target=2))
+                if submission == "ready":
+                    for key in (b"\x10", *map(lambda ch: bytes([ch]), b"comment only"), b"\r"):
+                        data += step(fd, key)
+                if submission == "single":
+                    for key in (*map(lambda ch: bytes([ch]), b":post 1"), b"\r"):
+                        data += step(fd, key)
+                    data = completed(fd, data, lambda d: "Discussions updated" in header(d, target=2))
             screen.update(data)
-            if threads:
+            if threads or submission:
                 step(fd,b"\x1b")
             os.write(fd, b"q")
     return {"gitlab": screen.image()}
@@ -228,6 +239,9 @@ if __name__ == "__main__":
     parser.add_argument("--gitlab", action="store_true", help="show a simulated GitLab project inbox")
     parser.add_argument("--gitlab-diff", action="store_true", help="open the simulated GitLab diff")
     parser.add_argument("--gitlab-threads", action="store_true", help="inspect simulated GitLab replies")
+    parser.add_argument("--gitlab-submission", action="store_true", help="preview a simulated GitLab review")
+    parser.add_argument("--gitlab-ready", action="store_true", help="select the explicit comment verdict")
+    parser.add_argument("--gitlab-single", action="store_true", help="preview one selected GitLab note")
     parser.add_argument("--skill-sources", action="store_true", help="use --binary with the rednib test executable")
     parser.add_argument("--skill-apply", action="store_true", help="preview personal guidance with the rednib test executable")
     args = parser.parse_args()
@@ -236,6 +250,12 @@ if __name__ == "__main__":
         scene = lambda binary: gitlab(binary, True)
     if args.gitlab_threads:
         scene = lambda binary: gitlab(binary, True, True)
+    if args.gitlab_submission:
+        scene = lambda binary: gitlab(binary, True, submission=True)
+    if args.gitlab_ready:
+        scene = lambda binary: gitlab(binary, True, submission="ready")
+    if args.gitlab_single:
+        scene = lambda binary: gitlab(binary, True, submission="single")
     if args.skill_sources:
         scene = skill_sources
     if args.skill_apply:

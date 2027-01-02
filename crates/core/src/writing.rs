@@ -75,6 +75,11 @@ impl Proposal {
         self.pending = None;
         self.text = text;
     }
+    pub fn finish(&mut self, text: String) {
+        if self.pending.take().is_some() {
+            self.text = text;
+        }
+    }
     pub fn finish_demo(&mut self, evidence: &Finding) {
         if let Some(style) = self.pending.take() {
             self.text = Request { evidence, style }.simulate();

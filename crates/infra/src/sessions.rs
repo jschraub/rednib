@@ -200,6 +200,14 @@ impl Journal {
         uid: u64,
         next: Work,
     ) -> io::Result<SubmissionLock> {
+        self.reserve_for(s, &format!("github:{uid}"), next)
+    }
+    pub(crate) fn reserve_for(
+        &mut self,
+        s: &mut Session,
+        reviewer: &str,
+        next: Work,
+    ) -> io::Result<SubmissionLock> {
         let lock = self.submission_lock(s.id)?;
         let (_, g) = self
             .lease
@@ -210,7 +218,7 @@ impl Journal {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(Error::other)?;
         crate::backup::compatible(&tx)?;
-        if tx.execute("UPDATE writers SET submitting=1,owner=? WHERE id=? AND owner=? AND generation=? AND expires>unixepoch() AND submitting=0",params![self.submitter,s.id,self.owner,g]).map_err(Error::other)?!=1 ||tx.execute("UPDATE reviews SET work=?,version=version+1 WHERE id=? AND version=? AND reviewer=? AND state='open'",params![encode(&next)?,s.id,s.version,format!("github:{uid}")]).map_err(Error::other)?!=1{return Err(Error::other("Account or review changed"))}
+        if tx.execute("UPDATE writers SET submitting=1,owner=? WHERE id=? AND owner=? AND generation=? AND expires>unixepoch() AND submitting=0",params![self.submitter,s.id,self.owner,g]).map_err(Error::other)?!=1 ||tx.execute("UPDATE reviews SET work=?,version=version+1 WHERE id=? AND version=? AND reviewer=? AND state='open'",params![encode(&next)?,s.id,s.version,reviewer]).map_err(Error::other)?!=1{return Err(Error::other("Account or review changed"))}
         tx.commit().map_err(Error::other)?;
         s.work = next;
         s.version += 1;
