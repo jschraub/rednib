@@ -121,6 +121,7 @@ pub struct Github {
     transport: Transport,
 }
 mod comparisons;
+pub mod stacks;
 /// A workspace connection shares verified identity and HTTP pooling, never cancellation.
 #[derive(Clone, Default)]
 pub struct ReadSession(std::sync::Arc<std::sync::Mutex<Option<Github>>>);
@@ -162,6 +163,14 @@ impl Github {
             .ok_or(Failure::Invalid)
     }
     pub fn comparison(&self, pull: &Pull) -> Result<rednib_core::comparison::Comparison, Failure> {
+        self.compare(&pull.repo, &pull.target_revision, &pull.revision)
+    }
+    fn compare(
+        &self,
+        repo: &str,
+        target: &str,
+        head: &str,
+    ) -> Result<rednib_core::comparison::Comparison, Failure> {
         use rednib_core::comparison::*;
         #[derive(Deserialize)]
         struct Revision {
@@ -173,15 +182,14 @@ impl Github {
             merge_base_commit: Revision,
             files: Vec<Patch>,
         }
-        if !repository(&pull.repo) {
+        if !repository(repo) {
             return Err(Failure::Invalid);
         }
-        let head = Commit::try_from(pull.revision.clone()).map_err(|_| Failure::Invalid)?;
-        let target =
-            Commit::try_from(pull.target_revision.clone()).map_err(|_| Failure::Invalid)?;
+        let head = Commit::try_from(head.to_owned()).map_err(|_| Failure::Invalid)?;
+        let target = Commit::try_from(target.to_owned()).map_err(|_| Failure::Invalid)?;
         let path = format!(
             "/repos/{}/compare/{}...{}?per_page=1",
-            pull.repo,
+            repo,
             target.id(),
             head.id()
         );
@@ -842,7 +850,7 @@ mod tests {
         net::TcpListener,
         thread,
     };
-    fn fake(login: &str, replies: Vec<&str>) -> Result<Github, Failure> {
+    pub(super) fn fake(login: &str, replies: Vec<&str>) -> Result<Github, Failure> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let replies = replies.into_iter().map(str::to_owned).collect::<Vec<_>>();
