@@ -343,7 +343,7 @@ impl Controls {
                 }
                 Err(_) => self.notice = "Rescue failed / text retained".into(),
             },
-            Key::Tab if e.item.replacement.is_none() => {
+            Key::Tab if e.item.replacement.is_none() && !e.item.stack_note() => {
                 e.item.destination = e.item.destination.next();
                 e.dirty = Some(std::time::Instant::now())
             }

@@ -516,6 +516,9 @@ impl Controls {
                 return Err("Published item / open Publication receipts".into());
             }
             let item = next.work.items.get_mut(i).ok_or("Unknown item")?;
+            if item.stack_note() && matches!(name, "general" | "relocate") {
+                return Err("Choose a member line and use Place stack note".into());
+            }
             item.placement = Some(match name {
                 "relocate" => Placement::At(Location::capture(c, v, "")?),
                 "general" => Placement::General,
@@ -541,6 +544,9 @@ impl Controls {
                 .first()
                 .and_then(|(c, _)| c.comparison.as_ref())
                 .map(|d| d.pins.head.clone())
+        }
+        if matches!(name, "stack-note" | "stack-place") {
+            return self.stack_feedback(c, v, name, scope);
         }
         if self.explorer.preview.is_some()
             && !matches!(
@@ -700,6 +706,9 @@ impl Controls {
                 .ok_or("Unknown item")?
                 .clone();
             if name != "edit" {
+                if item.stack_note() {
+                    return Err("Choose a member line and use Place stack note".into());
+                }
                 item.replacement = None;
                 item.destination =
                     Destination::parse(target).ok_or("Choose comment, instruction or note")?;
@@ -799,6 +808,96 @@ impl Controls {
             return Err("Read-only / Take over local review to edit".into());
         }
         Ok(String::new())
+    }
+
+    fn stack_feedback(
+        &mut self,
+        c: &mut Change,
+        v: &mut Review,
+        name: &str,
+        scope: &str,
+    ) -> Result<String, String> {
+        use rednib_core::{
+            annotation::{Destination, Item, Location},
+            inbox::StackOrigin,
+            publication::Inline,
+            reconcile::Placement,
+        };
+        let access = self
+            .explorer
+            .access
+            .as_ref()
+            .filter(|a| {
+                !self.explorer.stack_changed
+                    && a.uid != 0
+                    && !a.store.is_gitlab()
+                    && a.archive.is_none()
+                    && a.pull.id == c.id
+                    && a.repo == c.project
+                    && a.pull.outcome.is_none()
+            })
+            .ok_or("Refresh the connected stack member")?;
+        let stack = access
+            .pull
+            .stack
+            .as_ref()
+            .filter(|m| m.origin == StackOrigin::Native)
+            .ok_or("Open a native stack member")?
+            .id;
+        let mut item = Item {
+            original: Location::capture(c, v, "")?,
+            destination: Destination::Note,
+            placement: Some(Placement::Stack(stack)),
+            text: String::new(),
+            replacement: None,
+            copied_from: None,
+            link: None,
+        };
+        let note = name == "stack-note";
+        if note {
+            if !self.explorer.can_identify() {
+                return Err("Open a current combined stack diff first".into());
+            }
+            (*c, *v) = self.explorer.preview.take().unwrap();
+            self.explorer.reset_view();
+        } else {
+            let diff = c
+                .comparison
+                .as_ref()
+                .filter(|d| {
+                    self.explorer.preview.is_none()
+                        && c.tree_revision.is_none()
+                        && c.number == Some(access.pull.number)
+                        && c.target == access.pull.target
+                        && d.pins.head.id() == access.pull.revision
+                        && d.pins.target.id() == access.pull.target_revision
+                })
+                .ok_or("Select a line on the current pinned member")?;
+            item.destination = Destination::Comment;
+            item.placement = None;
+            let (review, number) = scope.split_once(' ').ok_or("Choose review and item")?;
+            let id = review.parse().map_err(|_| "Choose a local review ID")?;
+            let index = number
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .ok_or("Choose a note number")?;
+            let db =
+                journal(self.storage.as_deref().unwrap_or("default")).map_err(|e| e.to_string())?;
+            let source = db
+                .stack_note(&access.reviewer(), &c.project, stack, id, index)
+                .map_err(|e| e.to_string())?;
+            item.text = source;
+            Inline::map(diff, &item, false)?;
+        }
+        self.local_action(c, v, "start")?;
+        self.local.editor = Some(crate::editor::Editor::new(item, None));
+        Ok(if note {
+            "Private / choose a member line and use Place stack note"
+        } else {
+            "Check the new anchor and wording / Ctrl+S saves a local draft"
+        }
+        .into())
     }
 }
 

@@ -117,6 +117,12 @@ impl Task {
     pub fn description(self) -> &'static str {
         match self.action {
             "connect" => "Use an existing GitHub sign-in.",
+            "stack-note" => {
+                "Keep feedback privately in the original review. Choose a member and use Place stack note."
+            }
+            "stack-place" => {
+                "Copy a private stack note into a new draft on this member at the selected line."
+            }
             "mark" => "Add or remove this row from the bulk selection.",
             "pin" => "Keep marked pull requests at the top of the priority list.",
             "unpin" => "Return marked pull requests to their normal priority.",
@@ -204,6 +210,16 @@ impl Task {
             }
             Scope::Inbox => None,
             _ if app.state.review.is_none() || app.showing_details() => Some("Open a diff first"),
+            _ if self.action == "stack-note" && !c.explorer.can_identify() => {
+                Some("Open a current combined stack diff first")
+            }
+            _ if self.action == "stack-place"
+                && (c.explorer.preview.is_some()
+                    || c.explorer.stack_changed
+                    || crate::controls::membership(app).is_none()) =>
+            {
+                Some("Select a line in a current stack member")
+            }
             Scope::Discussion if c.board.data.is_none() => Some("Open review discussions"),
             Scope::Submission
                 if c.findings.demo
@@ -393,6 +409,13 @@ pub fn register(entries: &mut Vec<Binding>) {
             keys: Vec::new(),
         });
     };
+    add(Review, "Save private stack note", "stack-note", Run);
+    add(
+        Review,
+        "Place stack note",
+        "stack-place",
+        Pair("Source local review ID", "Stack note item number"),
+    );
     add(
         Inbox,
         "Connect GitHub account",

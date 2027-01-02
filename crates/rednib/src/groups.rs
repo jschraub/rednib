@@ -241,6 +241,7 @@ impl Groups {
             &item.original
         };
         let status = match item.placement {
+            Some(Placement::Stack(_)) => " / combined / Place stack note",
             Some(Placement::Uncertain) => " / unresolved",
             Some(Placement::Addressed) => " / addressed",
             Some(Placement::General) => " / general",
