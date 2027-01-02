@@ -450,10 +450,14 @@ fn repository_list(
     }
     if app.changes.is_empty() {
         frame.render_widget(
-            if c.picker.query.is_empty() {
-                "  No repositories"
-            } else {
+            if !c.picker.query.is_empty() {
                 "  No matching repositories"
+            } else if c.refresh_status.is_some() {
+                "  Reading repository list…"
+            } else if let Some(Err(_)) = c.inbox_read {
+                "  Repository list unavailable"
+            } else {
+                "  No repositories"
             },
             list,
         );
@@ -596,6 +600,32 @@ fn repository_list(
     }
 }
 
+fn empty_inbox(c: &Controls) -> &'static str {
+    use rednib_infra::github::Failure::*;
+    if c.inbox_back == Some("filter") {
+        return "No changes match this filter";
+    }
+    if c.refresh_status.is_some() {
+        return "Loading proposed changes…";
+    }
+    match c.inbox_read {
+        Some(Err(Credentials | Rejected | MissingTool)) => {
+            "Sign-in required\nCheck your configured credentials and retry."
+        }
+        Some(Err(Denied | Mismatch)) => {
+            "Access unavailable\nCheck the connected account and repository permissions."
+        }
+        Some(Err(Offline)) => "Offline\nCheck connectivity and retry.",
+        Some(Err(Limited)) => "Rate limit reached\nRetry when the host allows more requests.",
+        Some(Err(Invalid)) => {
+            "Inbox unavailable\nThe latest read was incomplete. Retry to refresh."
+        }
+        None if c.connected_inbox => "Waiting for inbox data",
+        None => "Choose Connect GitHub account in Commands or open a local review.",
+        Some(Ok(())) => "No proposed changes",
+    }
+}
+
 fn inbox(
     frame: &mut Frame,
     app: &App,
@@ -619,7 +649,10 @@ fn inbox(
         controls.preview_offset = 0;
     }
     let Some(index) = app.state.index(&app.changes) else {
-        frame.render_widget("No proposed changes", area);
+        frame.render_widget(
+            Paragraph::new(empty_inbox(controls)).wrap(Wrap { trim: false }),
+            area,
+        );
         return area;
     };
     let list = if app.state.preview_hidden || controls.zoom || area.height < 5 {
@@ -2244,6 +2277,11 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                 }
             },
         )
+    } else if app.changes.is_empty() && controls.inbox_label != "Repositories" {
+        (
+            inbox(frame, app, body, hits, controls),
+            [Review(Back), Command::Refresh, Review(Quit)],
+        )
     } else if controls.inbox_label == "Repositories" {
         (
             inbox(frame, app, body, hits, controls),
@@ -2298,6 +2336,12 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             }
             if let Some(key) = b.keys.first() {
                 let label = match (command, controls.selected_pin) {
+                    (Review(Back), _)
+                        if app.changes.is_empty() && controls.inbox_back == Some("filter") =>
+                    {
+                        "Clear filter"
+                    }
+                    (Command::Refresh, _) if matches!(controls.inbox_read, Some(Err(_))) => "Retry",
                     (Review(Open), _)
                         if app.state.review.is_none()
                             && app.state.index(&app.changes).is_some_and(|i| {
@@ -4555,6 +4599,61 @@ mod tests {
     }
 
     #[test]
+    fn empty_inbox_requires_a_successful_read() {
+        use rednib_infra::github::Failure::*;
+        let mut app = App::load(&Demo);
+        app.changes.clear();
+        app.state = Default::default();
+        let mut c = Controls::default();
+        c.connected_inbox = true;
+        assert!(
+            c.binding(&app, Command::Review(Action::TogglePreview))
+                .disabled(&app, &c)
+                .is_some()
+        );
+        assert!(empty_inbox(&c).contains("Waiting"));
+        let render = |c: &mut Controls| {
+            let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            term.draw(|f| draw(f, &app, c, &mut Hits::default()))
+                .unwrap();
+            term.backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        c.refresh_status = Some("Loading pull requests".into());
+        assert!(render(&mut c).contains("Loading proposed"));
+        for (result, message) in [
+            (Err(Credentials), "Sign-in required"),
+            (Err(Offline), "Offline"),
+            (Err(Denied), "Access unavailable"),
+            (Err(Limited), "Rate limit reached"),
+            (Err(Invalid), "Inbox unavailable"),
+            (Ok(()), "No proposed changes"),
+        ] {
+            c.refresh_status = None;
+            c.inbox_read = Some(result);
+            let screen = render(&mut c);
+            assert!(
+                screen.contains(message) && !screen.contains("Toggle preview"),
+                "{screen}"
+            );
+            assert_eq!(screen.contains("No proposed changes"), result.is_ok());
+            assert_eq!(screen.contains("[r] Retry"), result.is_err());
+        }
+        c.inbox_back = Some("filter");
+        let screen = render(&mut c);
+        assert!(screen.contains("Clear filter") && screen.contains("No changes match"));
+        c.inbox_label = "Repositories";
+        assert!(render(&mut c).contains("No repositories"));
+        c.inbox_read = Some(Err(Denied));
+        assert!(render(&mut c).contains("Repository list unavailable"));
+        c.refresh_status = Some("Loading repositories".into());
+        assert!(render(&mut c).contains("Reading repository list"));
+    }
+    #[test]
     fn preview_follows_selection_and_can_be_hidden() {
         let mut app = App::load(&Demo);
         assert!(screen(&app, 120, 36).contains("Review requested"));
@@ -4564,7 +4663,7 @@ mod tests {
         let _ = app.dispatch(Action::TogglePreview);
         assert!(!screen(&app, 70, 30).contains("verified_bytes"));
         app.changes.clear();
-        assert!(screen(&app, 70, 30).contains("No proposed changes"));
+        assert!(screen(&app, 70, 30).contains("Connect GitHub"));
     }
     #[test]
     fn inline_hint_italicizes_only_the_single_item_preview() {

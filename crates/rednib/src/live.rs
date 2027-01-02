@@ -769,6 +769,7 @@ impl Live {
         fold_stacks(&mut app.changes, &cache, &source, None);
         app.state = State::initial(&app.changes);
         c.picker = Default::default();
+        c.inbox_read = None;
         source.navigation(c);
         let mut live = Self {
             previewed: None,
@@ -846,14 +847,17 @@ impl Live {
             }
             return Some("Loading pull requests...".into());
         };
-        let age = now().saturating_sub(updated).max(0);
-        let elapsed = match age {
-            0..60 => format!("{age}s"),
-            _ => rednib_core::inbox::compact_age(age),
-        };
+        let elapsed = Self::cache_age(updated);
         Some(format!(
             "Refreshing...  Showing cached results ({elapsed} old)"
         ))
+    }
+    fn cache_age(updated: i64) -> String {
+        let age = now().saturating_sub(updated).max(0);
+        match age {
+            0..60 => format!("{age}s"),
+            _ => rednib_core::inbox::compact_age(age),
+        }
     }
     fn refresh(&mut self, c: &mut Controls) {
         if self.source.target.is_none()
@@ -969,6 +973,7 @@ impl Live {
                 {
                     self.source.uid = Some(uid);
                     self.updated = Some(s.updated);
+                    c.inbox_read = Some(Ok(()));
                     c.workspace = format!(
                         "{} / @{} / {scope} / shared",
                         self.source.workspace, self.source.login
@@ -1113,6 +1118,7 @@ impl Live {
         let repo_id = self.pulls.first().map_or(0, |p| p.repo_id);
         self.pulls.clear();
         self.updated = None;
+        c.inbox_read = None;
         self.source.navigation(c);
         c.repository = None;
         // A restored inbox can be opened before the first repository listing.
@@ -1857,6 +1863,7 @@ impl Live {
         c.picker.searching = false;
         c.picker.query.clear();
         self.updated = snapshot.as_ref().map(|s| s.updated);
+        c.inbox_read = None;
         self.pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
         self.source.target = None;
         self.follow_on_open = false;
@@ -2115,6 +2122,7 @@ impl Live {
         };
         self.pending = None;
         let label = self.source.repo.as_deref().unwrap_or("Choose repository");
+        c.inbox_read = Some(Err(Failure::Invalid));
         c.workspace = format!(
             "{} / @{} / {label}",
             self.source.workspace, self.source.login
@@ -2123,6 +2131,7 @@ impl Live {
             match self.cache.bind_identity(*uid) {
                 Ok(true) => (),
                 Ok(false) => {
+                    c.inbox_read = Some(Err(Failure::Mismatch));
                     c.notice = self.source.advice(Failure::Mismatch).into();
                     return true;
                 }
@@ -2134,6 +2143,7 @@ impl Live {
         }
         match result {
             Ok(Page::Repositories(uid, repos)) => {
+                c.inbox_read = Some(Ok(()));
                 self.source.uid = Some(uid);
                 let selected = app
                     .state
@@ -2156,6 +2166,7 @@ impl Live {
             )) => {
                 let t = now();
                 if self.source.target.is_some() {
+                    c.inbox_read = Some(Ok(()));
                     self.source.uid = Some(uid);
                     if app.state.review.is_some() {
                         self.accept_metadata(pulls, app, c);
@@ -2176,6 +2187,7 @@ impl Live {
                     return true;
                 }
                 if let Some((scope, error)) = failures.first() {
+                    c.inbox_read = Some(Err(*error));
                     self.retry = t + 60;
                     if failures.iter().any(|(_, e)| *e == Failure::Limited) {
                         self.limited_until = t + 3600;
@@ -2193,6 +2205,7 @@ impl Live {
                     return true;
                 }
                 if failures.is_empty() {
+                    c.inbox_read = Some(Ok(()));
                     let previous: std::collections::HashMap<_, _> =
                         self.pulls.iter().map(|p| (p.id, p)).collect();
                     for p in &pulls {
@@ -2210,6 +2223,7 @@ impl Live {
                 self.render(app);
             }
             Err(e) => {
+                c.inbox_read = Some(Err(e));
                 if e == Failure::Limited {
                     self.limited_until = now() + 3600;
                 }
@@ -2221,11 +2235,11 @@ impl Live {
                     self.retry = now() + 60;
                 }
                 c.workspace = format!(
-                    "{} / {label}: {} [r] Retry",
-                    if self.updated.is_some() {
-                        "Stale"
+                    "{}: {}",
+                    if let Some(t) = self.updated {
+                        format!("Stale / {label} · cached {} old", Self::cache_age(t))
                     } else {
-                        "No cache"
+                        format!("No cache / {label}")
                     },
                     self.source.advice(e)
                 );
@@ -2646,6 +2660,8 @@ esac"#);
     assert!(cached.refresh_status().unwrap().contains("cached"));
     wait(&mut cached, &mut app, &mut c);
     assert!(c.workspace.contains("Stale / team/api") && !c.workspace.contains("private"));
+    assert_eq!(c.inbox_read, Some(Err(Failure::Limited)));
+    assert!(Live::cache_age(now() - 7200).ends_with('h'));
     assert_eq!(app.changes[0].id, 31);
     assert!(cached.limited_until > now());
     let mut linked = cached.source.clone();
@@ -2666,6 +2682,7 @@ esac"#);
     cached.retry(&mut c);
     wait(&mut cached, &mut app, &mut c);
     assert!(app.changes.is_empty());
+    assert_eq!(c.inbox_read, Some(Ok(())));
     cached.source.section = Section::History;
     cached.render(&mut app);
     assert_eq!(app.changes[0].number, Some(12));
@@ -3420,6 +3437,45 @@ fn refresh_during_composition_keeps_the_pinned_view() {
     assert!(live.schedule(&mut app, &mut c));
     assert_eq!(live.source.uid, Some(7));
     check_stack_navigation(&mut live);
+    app.state.review = None;
+    live.updated = None;
+    live.source.repo = Some("org/ui".into());
+    live.source.target = None;
+    let deliver = |live: &mut Live, app: &mut App, c: &mut Controls, result| {
+        let (tx, rx) = mpsc::channel();
+        live.pending = Some(rx);
+        tx.send(result).unwrap();
+        assert!(live.consume_refresh(app, c));
+    };
+    deliver(&mut live, &mut app, &mut c, Err(Failure::Credentials));
+    assert!(c.workspace.contains("No cache") && c.inbox_read == Some(Err(Failure::Credentials)));
+    deliver(
+        &mut live,
+        &mut app,
+        &mut c,
+        Ok(Page::Pulls(
+            7,
+            Discovery {
+                failures: vec![("org/ui".into(), Failure::Denied)],
+                ..Default::default()
+            },
+        )),
+    );
+    assert_eq!(c.inbox_read, Some(Err(Failure::Denied)));
+    live.repositories = vec![Repo {
+        id: 1,
+        full_name: "org/ui".into(),
+        pushed_at: None,
+    }];
+    live.show_repositories(&mut app, &mut c);
+    assert!(c.inbox_read.is_none());
+    deliver(
+        &mut live,
+        &mut app,
+        &mut c,
+        Ok(Page::Repositories(7, vec![])),
+    );
+    assert_eq!(c.inbox_read, Some(Ok(())));
 }
 
 #[cfg(test)]
