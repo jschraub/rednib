@@ -583,7 +583,7 @@ fn repository_list(
                 hits.add(area, Target::List(None, i));
             }
             Row::Heading(label, count, i) => {
-                let mut title = Line::from(format!("  {}", safe(label))).bold().dim();
+                let mut title = Line::from(format!("  {}", safe(label))).dim();
                 if c.picker.section(&app.changes[i]).is_none() {
                     title.push_span(format!("  ({count})").not_bold());
                 }
@@ -654,31 +654,43 @@ fn inbox(
         let inner = block.inner(preview);
         hits.add(inner, Target::Preview);
         let c = &app.changes[index];
-        let mut lines = vec![
-            Line::from(if c.number.is_none() {
-                safe(&c.project)
-            } else {
-                format!(
-                    "{}  {}{}",
-                    safe(&c.project),
-                    if controls.gitlab { '!' } else { '#' },
-                    c.number.unwrap_or_default()
-                )
-            })
-            .bold(),
-        ];
-        if c.inbox_row.is_some() {
-            lines.push(Line::from(safe(&c.title)).bold());
+        let mut lines = if let Some(meta) = &c.inbox_row {
+            vec![
+                Line::from(safe(&meta.reason)).italic(),
+                Line::from(safe(&c.title)).bold(),
+            ]
+        } else {
+            vec![
+                Line::from(c.number.map_or_else(
+                    || safe(&c.project),
+                    |n| format!("{}  #{n}", safe(&c.project)),
+                ))
+                .bold(),
+                Line::from(safe(&c.status)).italic(),
+            ]
+        };
+        if !c.description.trim().is_empty() {
+            lines.push(Line::default());
+            lines.extend(description_lines(&c.description));
         }
-        lines.push(Line::from(safe(&c.status)).italic());
+        if let Some(meta) = &c.inbox_row {
+            if !meta.activity.is_empty() || !meta.branches.is_empty() {
+                lines.push(Line::default());
+            }
+            for text in [&meta.activity, &meta.branches]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+            {
+                lines.push(Line::from(safe(text)));
+            }
+        } else {
+            lines.push(Line::default());
+            lines.push(Line::from(format!("+ {}", safe(&c.excerpt))));
+        }
         if let Some(summary) = &controls.stack_preview {
             lines.push(Line::default());
             lines.extend(summary.lines().map(|line| Line::from(safe(line))));
         }
-        lines.push(Line::default());
-        lines.extend(description_lines(&c.description));
-        lines.push(Line::default());
-        lines.push(Line::from(format!("+ {}", safe(&c.excerpt))));
         let text = Paragraph::new(lines).wrap(Wrap { trim: false });
         if controls.preview_offset > 0 {
             let last = text
@@ -2075,7 +2087,15 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     let room = left
         .saturating_sub(logo_width)
         .saturating_sub((Span::raw(&identity).width() + nav_width + 2) as u16);
-    let workspace = format!("{}  /  ", safe(&controls.workspace));
+    let workspace = format!(
+        "{}  /  ",
+        safe(
+            controls
+                .workspace
+                .strip_suffix(" / Choose repository")
+                .unwrap_or(&controls.workspace)
+        )
+    );
     let fits = Span::raw(&workspace).width() <= usize::from(room);
     let mut heading =
         Line::from(
@@ -2581,6 +2601,10 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                 "{}\n{}\n{}\n\n{}\n",
                 row.title, row.status, row.excerpt, controls.notice
             );
+            if let Some(meta) = &row.inbox_row {
+                text.push_str(meta.details.trim());
+                text.push('\n');
+            }
             if let Some(diff) = &row.comparison {
                 text.push_str(&format!(
                     "{}\nBase   {}\nTarget {}\nHead   {}\n",
@@ -4044,6 +4068,63 @@ mod tests {
         }
     }
 
+    #[test]
+    fn compact_preview_keeps_revisions_in_details() {
+        let mut app = App::load(&Demo);
+        let hash = "a".repeat(40);
+        let row = rednib_core::inbox::Pull {
+            id: 1,
+            number: 9,
+            title: "A change with a long title ".repeat(3),
+            repo: "org/ui".into(),
+            body: "Preserve the cursor".into(),
+            source: "topic".into(),
+            fork: Some("ren/ui".into()),
+            target: "main".into(),
+            revision: hash.clone(),
+            author: "ren".into(),
+            ci: Some("passed".into()),
+            ..Default::default()
+        }
+        .row(0);
+        app.changes = vec![row];
+        app.state.selected = Some(1);
+        let mut c = Controls::default();
+        c.connected_inbox = true;
+        for width in [80, 120] {
+            let mut t = Terminal::new(TestBackend::new(width, 36)).unwrap();
+            let mut render = |c: &mut Controls| {
+                t.draw(|f| draw(f, &app, c, &mut Hits::default())).unwrap();
+                t.backend()
+                    .buffer()
+                    .content
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>()
+            };
+            let text = render(&mut c);
+            assert!(
+                text.contains("Preserve the cursor")
+                    && text.contains("ren/ui:topic -> main")
+                    && text.contains("CI passed")
+            );
+            assert!(!text.contains(&hash) && !text.contains("review unknown"));
+            c.inspect = true;
+            c.review_info = true;
+            assert!(render(&mut c).contains(&hash));
+            c.inspect = false;
+        }
+        assert!(app.state.review.is_none() && c.local.active.is_none());
+        app.changes[0].number = None;
+        app.changes[0].inbox_row = None;
+        assert!(!screen(&app, 120, 36).contains("#0"));
+        app.changes.clear();
+        assert!(
+            c.binding(&app, Command::Details)
+                .disabled(&app, &c)
+                .is_some()
+        );
+    }
     #[test]
     fn boundary_clearance() {
         let mut app = App::load(&Demo);

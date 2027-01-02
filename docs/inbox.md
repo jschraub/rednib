@@ -6,6 +6,8 @@ This specification describes planned behavior. Discovery rules control what RedN
 
 ## Discover changes
 
+The preview starts with the reason for attention. Press `i` for **Review details** to inspect the full revision, permissions and discovery reasons without opening the diff. GitHub fork branches include the source repository when the host supplies it.
+
 Monitor individual repositories, GitHub organizations and GitLab groups. Discover new repositories within monitored collections automatically and honor exclusions. A workspace can also discover direct review requests across a connected account. For an unmonitored repository, offer a temporary review or permanent enrollment.
 
 Combine discovery modes per repository. Enable direct requests, team requests and active reviews by default. Other modes include all open changes, assignments, code ownership, previous participation and authorship. Each mode independently selects **ready only**, **draft only** or **ready and draft** for both PRs and MRs. By default, direct requests include drafts and other modes select ready changes. Mark drafts visibly.

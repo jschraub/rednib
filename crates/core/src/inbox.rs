@@ -43,6 +43,8 @@ pub struct Pull {
     pub created: String,
     pub updated: String,
     pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork: Option<String>,
     pub target: String,
     pub labels: Vec<String>,
     pub direct: bool,
@@ -334,6 +336,25 @@ fn display_ages_keep_filters_in_days() {
     assert_eq!(pull.row(630 * 86400).inbox_row.unwrap().age, "1.7y");
     assert_eq!(timestamp_age("", 0), None);
 }
+#[test]
+fn preview_omits_absent_metadata_and_flags_unverified_access() {
+    let mut p = Pull::default();
+    assert!(p.activity(0).is_empty() && p.branches().is_empty());
+    p.target = "main".into();
+    assert_eq!(p.branches(), "Target: main");
+    p.target.clear();
+    p.source = "fix".into();
+    assert_eq!(p.branches(), "Source: fix");
+    p.gitlab = Some(Default::default());
+    p.ci = Some("unknown".into());
+    p.discussions = Some(2);
+    p.conflicts = Some(true);
+    p.updated = "1970-01-01T00:00:00Z".into();
+    assert_eq!(
+        p.activity(3600),
+        "Updated 1h / Discussions: 2 / Conflicts / Access unverified"
+    );
+}
 impl Pull {
     pub fn since_update(&self, now: i64) -> Option<i64> {
         elapsed(&self.updated, now)
@@ -358,6 +379,12 @@ impl Pull {
             project: self.repo.clone(),
             title: self.title.clone(),
             inbox_row: Some(Row {
+                reason: self
+                    .outcome
+                    .clone()
+                    .unwrap_or_else(|| if self.draft { "Draft" } else { "Open" }.into()),
+                activity: self.activity(now),
+                branches: self.branches(),
                 endpoint: None,
                 stack: self.stack.clone(),
                 author: format!("@{}", self.author),
@@ -375,22 +402,69 @@ impl Pull {
             } else {
                 self.body.clone()
             },
-            excerpt: format!(
-                "{} -> {} / {}",
-                self.source,
-                self.target,
+            excerpt: [
+                self.branches(),
                 if self.revision.is_empty() {
-                    "head unknown"
+                    "head unknown".into()
                 } else {
-                    &self.revision
-                }
-            ),
+                    self.revision.clone()
+                },
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" / "),
             ..Default::default()
         }
+    }
+    fn branches(&self) -> String {
+        let source = match &self.fork {
+            Some(repo) if !self.source.is_empty() => format!("{repo}:{}", self.source),
+            _ => self.source.clone(),
+        };
+        match (source.is_empty(), self.target.is_empty()) {
+            (false, false) => format!("{source} -> {}", self.target),
+            (true, false) => format!("Target: {}", self.target),
+            (false, true) => format!("Source: {source}"),
+            _ => String::new(),
+        }
+    }
+    fn activity(&self, now: i64) -> String {
+        let mut parts = vec![];
+        if !self.author.is_empty() {
+            parts.push(format!("@{}", self.author));
+        }
+        if let Some(age) = timestamp_age(&self.updated, now) {
+            parts.push(format!("Updated {age}"));
+        }
+        if let Some(n) = self.discussions.filter(|n| *n > 0) {
+            parts.push(format!("Discussions: {n}"));
+        }
+        if let Some(ci) = self
+            .ci
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "unknown")
+        {
+            parts.push(format!("CI {ci}"));
+        }
+        if self.conflicts == Some(true) {
+            parts.push("Conflicts".into());
+        }
+        if self
+            .gitlab
+            .is_some_and(|p| p.create_note.is_none() || p.can_approve.is_none())
+        {
+            parts.push("Access unverified".into());
+        }
+        parts.join(" / ")
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Row {
+    pub reason: String,
+    pub activity: String,
+    pub branches: String,
+    pub details: String,
     pub endpoint: Option<StackEndpoint>,
     pub stack_pinned: bool,
     pub folded: bool,

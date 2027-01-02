@@ -327,7 +327,7 @@ def cached_inbox(binary, home):
         os.write(fd, b"\r")
         receive(fd, b"Fix2")
         os.write(fd, b"\x1b")
-        while "Choose repository" not in header(headers[fd]):
+        while "Repositories" not in header(headers[fd]):
             receive(fd, FRAME)
         os.write(fd, b"P")
         receive(fd, b"Pinned")
@@ -336,7 +336,7 @@ def cached_inbox(binary, home):
         row = header(headers[fd], target=4)
         assert 0 < row.find("Fix2") < row.find("📌"), row
         os.write(fd, b"\x1b")
-        while "Choose repository" not in header(headers[fd]):
+        while "Repositories" not in header(headers[fd]):
             receive(fd, FRAME)
         del headers[fd]
         os.write(fd, b"q")
@@ -460,16 +460,21 @@ def gitlab_inbox(binary, home):
     with session([binary], home) as (fd, _, data):
         data = completed(fd, data, lambda d: "MR" in header(d, target=3))
         assert "!42" in header(data, target=4)
+        assert "Mentioned" in header(data,target=3),header(data,target=3)
+        assert "Approve:" not in data.decode(errors="replace")
+        data += step(fd,b"i")
+        assert "Approve: yes" in "\n".join(header(data,target=n) for n in range(1,37))
+        data += step(fd,b"\x1b")
         data += step(fd, DOWN)
-        assert "editor  !41" in header(data, target=3)
+        assert "Retry interrupted downloads" in header(data, target=4)
         data += step(fd, b"\r")
-        assert "editor  !41" in header(data, target=3)
+        assert "Retry interrupted downloads" in header(data, target=4)
         os.write(fd, b"q")
     link = "https://gitlab.com/studio/tools/editor/-/merge_requests/41"
     with session([binary, "open", link], home) as (fd, _, data):
-        data = completed(fd, data, lambda d: "merged" in header(d, target=5))
+        data = completed(fd, data, lambda d: "merged" in header(d, target=3))
         assert "Linked merge request" in header(data)
-        assert "editor  !41" in header(data, target=3)
+        assert "Retry interrupted downloads" in header(data, target=4)
         assert "!42" not in header(data, target=4)
         data += step(fd, b"\x1b")
         data = completed(fd, data, lambda d: "!42" in header(d, target=4))
@@ -478,7 +483,7 @@ def gitlab_inbox(binary, home):
     (home / "page.json").unlink()
     with session([binary, "--gitlab", "sam", "studio/tools/editor"], home) as (fd, _, data):
         data = completed(fd, data, lambda d: "Stale" in header(d, target=2))
-        assert "!42" in header(data, target=3)
+        assert "!42" in header(data, target=4)
         data += step(fd, b"\r")
         data = completed(fd, data, lambda d: b"jump(line)" in d)
         assert "!42" in header(data)
