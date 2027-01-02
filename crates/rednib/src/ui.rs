@@ -1052,13 +1052,18 @@ fn review(
         }
         return area;
     };
-    let minimum = if view.split { 80 } else { 32 };
+    let minimum = if view.split { 76 } else { 32 };
     let report = c
         .findings
         .visible(c.storage.as_deref().unwrap_or("default"), change)
         .filter(|_| c.explorer.preview.is_none());
-    let (tree, code) = if area.width >= minimum + 24 && !c.zoom && !c.prefs.collapsed {
-        let compact = c.prefs.files.clamp(14, area.width - minimum);
+    let (tree, code) = if area.width >= 96 && !c.zoom && !c.prefs.collapsed {
+        let limit = if area.width < 120 {
+            18
+        } else {
+            area.width - minimum
+        };
+        let compact = c.prefs.files.clamp(14, limit);
         let width = if view.focus == Pane::Files {
             let expanded = (area.width.saturating_mul(45) / 100)
                 .clamp(36, 72)
@@ -1257,6 +1262,26 @@ fn review(
         && !file.lines.is_empty()
         && c.explorer.preview.is_none()
     {
+        if !view.options.wrap
+            && file.lines.get(view.line).is_some_and(|line| {
+                view.horizontal > 0
+                    || Span::raw(source_text(&line.text)).width()
+                        > usize::from(end.saturating_sub(title_start).saturating_sub(12))
+            })
+        {
+            let hint = if view.horizontal > 0 {
+                " < Wrap "
+            } else {
+                " Wrap > "
+            };
+            let width = hint.len() as u16;
+            if end.saturating_sub(title_start) >= width + 8 {
+                end -= width;
+                let rect = Rect::new(end, name.y, width, name.height);
+                frame.render_widget(hint.fg(ACCENT), rect);
+                hits.add(rect, Target::Shortcut(Command::Explore("wrap")));
+            }
+        }
         for (action, label) in [
             ("instruction", "Ask AI"),
             ("note", "Note"),
@@ -2166,7 +2191,11 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                     {
                         [
                             if show_agent { agent_hint } else { Review(Left) },
-                            Command::Split,
+                            if body.width < 96 && show_agent {
+                                Review(Left)
+                            } else {
+                                Command::Split
+                            },
                             Review(Back),
                         ]
                     }
@@ -2654,7 +2683,12 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
         let s = c.local.active.as_ref().unwrap();
         lines.extend(description_lines(&p.wording.content(s)));
         if p.wording.editing {
-            "[Enter] Finish editing  [Backspace] Delete"
+            "[Enter] Finish editing  [Backspace] Delete  [Esc] Back"
+        } else if hints.width < 79 {
+            if p.wording.more {
+                lines.insert(0, hotkeys("[t] Style  [r] Rewrite  [x] Reject"));
+            }
+            "[Enter] Add to review  [e] Edit  [m] More  [Esc] Back"
         } else {
             "[Enter] Add to review  [e] Edit  [t] Style  [r] Rewrite  [x] Reject  [Esc] Back"
         }
@@ -2663,6 +2697,13 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
         if p.batch {
             if p.eligible() == 0 {
                 "[Esc] Back"
+            } else if hints.width < 72 {
+                lines.push(hotkeys(if p.installed {
+                    "[p] Pause on start  [PgDn] Context"
+                } else {
+                    "[d] Depth  [p] Pause on start"
+                }));
+                "[Enter] Start reviews  [Esc] Cancel"
             } else if p.installed {
                 "[Enter] Start reviews  [p] Pause on start  [PgDn] Context  [Esc] Cancel"
             } else {
@@ -2719,7 +2760,7 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
             }
             hits.add(
                 Rect {
-                    width: hints.width.min(16),
+                    width: if hints.width >= 16 { 16 } else { 0 },
                     ..hints
                 },
                 Target::Shortcut(Command::Findings),
@@ -2820,6 +2861,7 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                             ));
                         }
                         lines.push(hotkeys("[Space] Select for a bulk decision"));
+                        lines.push(hotkeys("[i] Investigate  [Up/Down] Skip"));
                         for action in [
                             "[s] Accept without requesting wording",
                             "[b] Toggle blocking",
@@ -2867,7 +2909,13 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
                 && p.visible(workspace, change)
                     .is_some_and(|r| !r.findings.is_empty())
             {
-                "[a] Accept  [d] Dismiss  [i] Investigate  [m] More  [Up/Down] Skip  [Esc] Back"
+                if hints.width < 64 {
+                    "[a] Accept  [d] Dismiss  [m] More  [Esc] Back"
+                } else if hints.width < 79 {
+                    "[a] Accept  [d] Dismiss  [i] Investigate  [m] More  [Esc] Back"
+                } else {
+                    "[a] Accept  [d] Dismiss  [i] Investigate  [m] More  [Up/Down] Skip  [Esc] Back"
+                }
             } else {
                 "[Up/Down] Finding  [Tab] Coverage  [F3] Size  [Esc] Back"
             }
@@ -2880,7 +2928,11 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
         .min(u16::MAX as usize) as u16;
     p.scroll.row = p.scroll.row.min(p.scroll.last);
     frame.render_widget(content.scroll((p.scroll.row, 0)), body);
-    frame.render_widget(hotkeys(keys), hints);
+    let mut actions = keys.split("  ").collect::<Vec<_>>();
+    while actions.len() > 2 && actions.join("  ").len() > usize::from(hints.width) {
+        actions.remove(actions.len() - 2);
+    }
+    frame.render_widget(hotkeys(&actions.join("  ")), hints);
 }
 
 fn context_panel(frame: &mut Frame, c: &mut Controls, hits: &mut Hits) {
@@ -3905,6 +3957,85 @@ mod tests {
         assert_eq!(term.backend().buffer(), &initial);
     }
 
+    #[test]
+    fn resize_preserves_split_preferences_and_selection() {
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let mut c = Controls::default();
+        c.prefs.theme = Theme::Mono;
+        app.changes[0].files[0].lines[1].text = "long line ".repeat(64);
+        let view = app.state.review.as_mut().unwrap();
+        view.split = true;
+        view.origin = Some(0);
+        view.line = 1;
+        view.options.wrap = false;
+        view.horizontal = 8;
+        let initial = app.state.clone();
+        for width in [120, 96, 95, 80, 79, 64, 120] {
+            app.state.review.as_mut().unwrap().split = width >= 80;
+            let before = app.state.clone();
+            let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let text: String = term
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert_eq!(
+                text.contains("CHANGELOG.md"),
+                width >= 96,
+                "{width}: {text}"
+            );
+            assert_eq!(
+                text.contains("Before") && text.contains("After"),
+                width >= 80,
+                "{width}: {text}"
+            );
+            assert!(text.contains("Wrap"), "{text}");
+            assert_eq!(app.state, before);
+            app.state.review.as_mut().unwrap().focus = Pane::Files;
+            term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+                .unwrap();
+            let files: String = term
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(files.contains("CHANGELOG.md"));
+            app.state.review.as_mut().unwrap().focus = Pane::Code;
+        }
+        assert_eq!(initial, app.state);
+        let view = app.state.review.as_mut().unwrap();
+        view.horizontal = 0;
+        view.split = false;
+        let mut term = Terminal::new(TestBackend::new(64, 24)).unwrap();
+        let mut hits = Hits::default();
+        let mut tiny = Terminal::new(TestBackend::new(15, 12)).unwrap();
+        tiny.draw(|f| draw(f, &app, &mut c, &mut hits)).unwrap();
+        term.draw(|f| draw(f, &app, &mut c, &mut hits)).unwrap();
+        let cells = &term.backend().buffer().content;
+        let text: String = cells.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("Wrap >"));
+        let index = text.chars().take_while(|ch| *ch != 'W').count();
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let _ = crate::mouse::Pointer::default().handle(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: (index % 64) as u16,
+                row: (index / 64) as u16,
+                modifiers: KeyModifiers::NONE,
+            },
+            &hits,
+            &mut c,
+            &mut app,
+        );
+        assert_eq!(c.submitted.as_deref(), Some("wrap"));
+    }
     #[test]
     fn brackets_follow_focus_and_respect_hidden_previews() {
         use crossterm::event::KeyCode::Char;

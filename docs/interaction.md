@@ -49,6 +49,8 @@ Expand context by lines, enclosing function or full file. Merge overlapping cont
 
 Use conspicuous, clickable horizontal fold dividers with the hidden range and line count. Keep wrapped continuations, folds and inline details aligned across both revisions. When space runs short, move Files to a separate picker first, then temporarily use unified view. Restore the preferred layout when space returns.
 
+At 96–119 columns Files uses a compact tree. Below 96, press `e` to open Files and Enter to return to code. Below 80 the diff temporarily uses unified view. Resizing leaves the saved split preference and pane widths intact. With wrapping off, click **Wrap** in the code header or choose **Toggle wrap** in Commands. In compact findings and wording dialogs, `m` shows more actions.
+
 Show compact summaries beneath the last line of each anchor. Group by location and type. Indicate the full range on focus. Collapse resolved threads and keep outdated discussions accessible at their original revision. Reading mode temporarily hides annotations and secondary controls without losing work.
 
 Support line, range, hunk and recognized function selection, plus independent investigation references. Keep selected code visible during inline composition. Allow expanding the editor below or to full screen. Start replacements from selected source, preview a miniature diff and require separate inclusion. Offer **Mark reviewed** and **Mark reviewed and advance**. Keep reviewed sections visible by default.
