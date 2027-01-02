@@ -1348,6 +1348,13 @@ impl Controls {
             .available(app)
             .iter()
             .filter(|b| {
+                if self.gitlab
+                    && let Command::Task(task) = b.command
+                    && let Some(d) = &self.board.data
+                    && !task.supported(d)
+                {
+                    return false;
+                }
                 if matches!(b.command, Command::MarkReview | Command::ClearReviews)
                     && b.disabled(app, self).is_some()
                 {
@@ -2205,6 +2212,24 @@ agent="unknown"
         assert_eq!(app.state.review.unwrap().focus, Pane::Files);
     }
 
+    #[test]
+    fn gitlab_palette_hides_unsupported_corrections() {
+        let mut app = App::load(&Demo);
+        let mut c = Controls::default();
+        press(&mut c, &mut app, KeyCode::Enter);
+        c.gitlab = true;
+        c.board.data = Some(Default::default());
+        let _ = c.invoke(&mut app, Command::Palette);
+        c.dialog.as_mut().unwrap().query = "Withdraw approval".into();
+        assert!(c.results(&app).is_empty());
+        c.board
+            .data
+            .as_mut()
+            .unwrap()
+            .reviews
+            .push(Default::default());
+        assert_eq!(c.results(&app).len(), 1);
+    }
     #[test]
     fn palette_arguments_cancel_and_never_confirm_on_empty_enter() {
         use KeyCode::*;

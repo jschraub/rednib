@@ -191,6 +191,9 @@ pub fn check_guidance(review: &Review) -> Result<(), &'static str> {
         .map_or(Ok(()), |failure| Err(failure.reason()))
 }
 
+pub fn personal_skill(name: &str) -> Option<String> {
+    instruction_only(&skills_root(), name)
+}
 fn skills_root() -> PathBuf {
     crate::settings::location("XDG_CONFIG_HOME", ".config")
         .and_then(|d| d.parent().map(|p| p.join("opencode/skills")))

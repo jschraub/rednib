@@ -610,11 +610,62 @@ impl Preview {
     }
 }
 impl Operation {
+    fn gitlab_matches<'a>(
+        &self,
+        d: &'a Discussion,
+        head: &str,
+    ) -> Vec<&'a crate::discussion::Message> {
+        if d.head != head {
+            return vec![];
+        }
+        match self {
+            Self::Reply { thread, body } => d
+                .threads
+                .iter()
+                .filter(|t| t.id == *thread)
+                .flat_map(|t| t.messages.iter().skip(1))
+                .filter(|m| m.viewer_did_author && m.body == *body)
+                .collect(),
+            Self::Review {
+                comments,
+                summary,
+                verdict: Some(Verdict::Comment),
+            } => match comments.as_slice() {
+                [] => d
+                    .general
+                    .iter()
+                    .filter(|m| m.viewer_did_author && m.body == *summary)
+                    .collect(),
+                [row] => d
+                    .threads
+                    .iter()
+                    .filter(|t| {
+                        !t.is_outdated
+                            && t.path == row.path
+                            && t.diff_side == if row.left { "LEFT" } else { "RIGHT" }
+                            && t.line == Some(row.last)
+                            && t.start_line == Some(row.first)
+                    })
+                    .filter_map(|t| t.messages.first())
+                    .filter(|m| {
+                        m.viewer_did_author
+                            && m.body == row.body
+                            && m.original_commit.as_ref().is_some_and(|c| c.oid == head)
+                    })
+                    .collect(),
+                _ => vec![],
+            },
+            _ => vec![],
+        }
+    }
     pub fn matches<'a>(
         &self,
         d: &'a Discussion,
         head: &str,
     ) -> Vec<&'a crate::discussion::Message> {
+        if d.merge_access.is_some() {
+            return self.gitlab_matches(d, head);
+        }
         match self {
             Self::Correct(_) | Self::Resolution { .. } => vec![],
             Self::Reply { thread, body } => d
@@ -683,7 +734,30 @@ impl Record {
         if self.reviewer != d.reviewer || self.node != d.node {
             return vec![];
         }
+        if let Some(access) = &d.merge_access
+            && matches!(
+                self.action.op,
+                Operation::Review {
+                    verdict: Some(Verdict::Approve),
+                    ..
+                }
+            )
+        {
+            return if d.head == self.head && access.approved_by_viewer == Some(true) {
+                vec![format!("approval:{}:{}", d.reviewer, d.head)]
+            } else {
+                vec![]
+            };
+        }
         if let Operation::Correct(change) = &self.action.op {
+            if let Some(access) = &d.merge_access
+                && matches!(change.action, Correction::Withdraw(_))
+                && access.approved_by_viewer == Some(false)
+                && self.head == d.head
+                && change.id == format!("approval:{}", d.reviewer)
+            {
+                return vec![change.id.clone()];
+            }
             if let Some(m) = change.target(d)
                 && m.viewer_did_author
                 && match &change.action {
@@ -723,16 +797,18 @@ impl Record {
             .collect()
     }
 }
+impl Outcome {
+    pub fn published_id(&self) -> Option<&String> {
+        match self {
+            Self::Published(id) => Some(id),
+            _ => None,
+        }
+    }
+}
 pub fn verify(records: &mut [Record], d: &Discussion) {
     let mut used: BTreeSet<_> = records
         .iter()
-        .filter_map(|r| {
-            if let Outcome::Published(id) = &r.outcome {
-                Some(id.clone())
-            } else {
-                None
-            }
-        })
+        .filter_map(|r| r.outcome.published_id().cloned())
         .collect();
     for r in records.iter_mut().filter(|r| r.needs_check()) {
         if let [id] = r.candidates(d).as_slice()
@@ -822,7 +898,13 @@ impl ChangeRequest {
                 Correction::Withdraw(reason) => {
                     self.kind == Kind::Summary
                         && m.state.as_deref() == Some("APPROVED")
-                        && matches!(d.permission.as_str(), "WRITE" | "MAINTAIN" | "ADMIN")
+                        && d.merge_access.as_ref().map_or_else(
+                            || matches!(d.permission.as_str(), "WRITE" | "MAINTAIN" | "ADMIN"),
+                            |a| {
+                                a.approved_by_viewer == Some(true)
+                                    && self.id == format!("approval:{}", d.reviewer)
+                            },
+                        )
                         && !reason.trim().is_empty()
                 }
             }
@@ -968,4 +1050,19 @@ fn edits_require_owned_unchanged_feedback() {
     d.general[0].viewer_can_update = true;
     d.general[0].body = "other".into();
     assert!(!change.allowed(&d));
+    d.reviews.push(crate::discussion::Message {
+        state: Some("APPROVED".into()),
+        viewer_did_author: true,
+        ..Default::default()
+    });
+    let withdraw = ChangeRequest {
+        kind: Kind::Summary,
+        id: String::new(),
+        before: String::new(),
+        updated: String::new(),
+        action: Correction::Withdraw("rebased".into()),
+    };
+    assert!(!withdraw.allowed(&d));
+    d.permission = "WRITE".into();
+    assert!(withdraw.allowed(&d));
 }
