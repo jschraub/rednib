@@ -109,7 +109,15 @@ def session(command, home, width=120, mono=False, failure=False, port=None, cras
                 assert b"\x1b[?1049h" in data
                 yield master, process, data
                 if crash:
-                    assert process.wait(timeout=5) == -signal.SIGKILL
+                    # Keep draining repaints until the simulated host kills the
+                    # client. A full PTY can block the draw preceding the write.
+                    deadline = time.monotonic() + 5
+                    while process.poll() is None:
+                        remaining = deadline - time.monotonic()
+                        assert remaining > 0, "client did not reach the simulated crash"
+                        if select.select([master], [], [], min(remaining, 0.05))[0]:
+                            os.read(master, 65536)
+                    assert process.returncode == -signal.SIGKILL
                     return
                 if not failure:
                     data = receive(master, b"\x1b[?1049l\x1b[?25h")
