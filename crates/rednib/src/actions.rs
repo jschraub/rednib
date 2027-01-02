@@ -41,6 +41,15 @@ fn positions_need_a_gitlab_review() {
     c.gitlab = true;
     assert_eq!(task.disabled(&app, &c), None);
     assert!(task.description().contains("paths"));
+    assert!(
+        Task {
+            action: "changes",
+            ..task
+        }
+        .disabled(&app, &c)
+        .unwrap()
+        .contains("Comment only")
+    );
 }
 
 impl Task {
@@ -112,6 +121,9 @@ impl Task {
     pub fn disabled(self, app: &App, c: &Controls) -> Option<&'static str> {
         let board = c.board.visible;
         match self.scope {
+            _ if self.action == "changes" && c.gitlab => {
+                Some("Formal change requests unavailable / choose Comment only explicitly")
+            }
             _ if self.action == "positions" && !c.gitlab => Some("Open a GitLab merge request"),
             Scope::Inbox if app.state.review.is_some() => Some("Return to the inbox"),
             Scope::Inbox if self.action != "connect" && !c.connected_inbox => {

@@ -86,6 +86,14 @@ fn assemble(
     drafts: Option<Vec<Draft>>,
 ) -> Result<Discussion, Failure> {
     let mut d = Discussion {
+        merge_access: Some(rednib_core::discussion::MergeAccess {
+            project: p.repo_id,
+            path: p.repo.clone(),
+            number: p.number,
+            merge_base: p.base_revision.clone(),
+            permissions: p.gitlab.unwrap_or_default(),
+            ..Default::default()
+        }),
         reviewer: uid,
         login: login.into(),
         proposal: p.id,
@@ -216,9 +224,86 @@ pub fn discussion(
         &format!("{path}/draft_notes?per_page=100"),
     )
     .ok();
-    assemble(login, uid, &verify()?, groups, drafts)
+    let approvals = approval_state(authenticated(Command::new("glab"), token)?, &path);
+    Ok(with_approvals(
+        assemble(login, uid, &verify()?, groups, drafts)?,
+        approvals,
+    ))
+}
+fn with_approvals(mut d: Discussion, approvals: Option<ApprovalState>) -> Discussion {
+    if let Some(access) = &mut d.merge_access
+        && let Some(a) = approvals.filter(|a| {
+            a.id == d.proposal && a.iid == access.number && a.project_id == access.project
+        })
+    {
+        access.approved_by_viewer = Some(
+            a.approved_by
+                .iter()
+                .any(|entry| entry.user.id == d.reviewer),
+        );
+        access.approvals_left = Some(a.approvals_left);
+    }
+    d
 }
 
+#[derive(Deserialize)]
+struct ApprovalState {
+    id: u64,
+    iid: u64,
+    project_id: u64,
+    approvals_left: u64,
+    approved_by: Vec<Approver>,
+}
+#[derive(Deserialize)]
+struct Approver {
+    user: Author,
+}
+fn approval_state(mut cli: Command, path: &str) -> Option<ApprovalState> {
+    let output = cli
+        .current_dir("/")
+        .args([
+            "api",
+            "--hostname",
+            "gitlab.com",
+            &format!("{path}/approvals"),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+#[test]
+fn approvals_must_match_the_verified_merge_request() {
+    let p = Pull {
+        id: 42,
+        number: 2,
+        repo_id: 9,
+        ..Default::default()
+    };
+    let d = assemble("sam", 7, &p, vec![], Some(vec![])).unwrap();
+    let read = || {
+        let mut cli = Command::new("/bin/sh");
+        cli.args(["-c",r#"echo '{"id":42,"iid":2,"project_id":9,"approvals_left":1,"approved_by":[{"user":{"id":7,"username":"sam"}}]}'"#]);
+        approval_state(cli, "test")
+    };
+    let mut wrong = d.clone();
+    wrong.proposal = 41;
+    assert!(
+        with_approvals(wrong, read())
+            .merge_access
+            .unwrap()
+            .approved_by_viewer
+            .is_none()
+    );
+    let access = with_approvals(d, read()).merge_access.unwrap();
+    assert_eq!(access.approved_by_viewer, Some(true));
+    assert_eq!(access.approvals_left, Some(1));
+    assert!(approval_state(Command::new("/bin/false"), "test").is_none());
+}
 #[test]
 fn overlapping_positions_and_private_drafts() {
     assert!(matches!(

@@ -2608,6 +2608,7 @@ fn check_gitlab_threads(source: &Controls, app: &mut App, fake: &std::path::Path
     );
     let script=original.replace("/bin/cat >/dev/null",r#"case "$4" in
 graphql) /bin/cat >/dev/null ;;
+projects/8/merge_requests/12/approvals) echo '{"id":31,"iid":12,"project_id":8,"approvals_left":2,"approved_by":[]}'; exit 0 ;;
 --paginate)
 case "$5" in
 projects/8/merge_requests/12/discussions*) echo '[{"id":"thread","individual_note":false,"notes":[{"id":1,"noteable_type":"MergeRequest","noteable_id":31,"body":"Why?","author":{"id":2,"username":"author"},"created_at":"today","updated_at":"today","system":false,"resolvable":true,"resolved":false}]}]' ;;
@@ -2674,7 +2675,9 @@ esac"#).replace("\"draft\":true",&format!(r#""draft":true,"diffHeadSha":"{}","di
     assert_eq!(restored.work.discussion, c.board.data);
     assert_eq!(restored.work.items.len(), 1);
     refresh(&mut c, "preview", &script);
-    assert!(c.board_text("").contains("submission unavailable"));
+    let preview = c.board_text("");
+    assert!(preview.contains("Approvals remaining  2"), "{preview}");
+    assert!(preview.contains("1 untouched") && !preview.contains("private feedback"));
     c.gitlab = false;
     assert!(!c.board_text("").is_empty());
     c.gitlab = true;
