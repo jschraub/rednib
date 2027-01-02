@@ -54,7 +54,7 @@ Choose **Changes since last completed review** on a connected GitHub PR to compa
 
 Choose **Combined stack diff** inside a member to inspect the changes from the stack base to the tip. RedNib checks the complete GitHub stack before and after fetching the diff. All members must be visible, open and linked by matching branches and commits in one repository. If a parent changes, refresh the inbox. Press Esc to return to the member and leave feedback there. The combined comparison is read-only.
 
-In the combined diff, choose **Identify stack origin** to compare the open file against each pinned member. RedNib identifies a PR only when its patch matches exactly and no other member touched either filename. Otherwise, choose the member and line yourself. Esc cancels the lookup.
+In a pinned member, **Stack overview** offers `c` for the combined comparison when the complete chain is available. In the combined diff, choose **Identify stack origin** to compare the open file against each pinned member. RedNib identifies a PR only when its patch matches exactly and no other member touched either filename. **Stack overview** selects that PR. Enter opens it and checks the patch again before jumping to the line. Otherwise, choose the member and line yourself. Esc cancels the lookup.
 
 To keep feedback while you decide where it belongs, select the combined lines and choose **Save private stack note**. RedNib returns to the original member. Ctrl+S saves the note privately with its combined location. Find the local review ID in the header and the note’s item number in the annotations list.
 

@@ -392,6 +392,7 @@ fn restore_source(
 use rednib_infra::sessions::stacks::Round;
 #[derive(Default)]
 pub struct StackPicker {
+    pub combined: bool,
     pub heading: String,
     pub members: Vec<(Change, String)>,
 }
@@ -554,9 +555,83 @@ struct Loaded {
     validation: Option<Validation>,
 }
 struct Opening {
+    jump: Option<StackJump>,
     pull: Pull,
     view: rednib_core::Review,
     request: ComparisonRequest,
+}
+struct StackJump {
+    head: String,
+    target: String,
+    patch: rednib_core::comparison::Patch,
+    anchor: rednib_core::annotation::Location,
+}
+impl StackJump {
+    fn capture(app: &App, c: &Controls, p: &Pull) -> Option<Self> {
+        let (number, patch) = c.explorer.verified(app)?;
+        if number != p.number {
+            return None;
+        }
+        let anchor = rednib_core::annotation::Location::capture(
+            &app.changes[app.state.index(&app.changes)?],
+            app.state.review.as_ref()?,
+            "",
+        )
+        .ok()?;
+        Some(Self {
+            head: p.revision.clone(),
+            target: p.target_revision.clone(),
+            anchor,
+            patch: patch.clone(),
+        })
+    }
+    fn place(&self, row: &Change, view: &mut rednib_core::Review) -> &'static str {
+        if self.apply(row, view).is_some() {
+            "Verified member line · check placement before commenting"
+        } else {
+            "Member patch changed · select a line manually"
+        }
+    }
+    fn apply(&self, row: &Change, view: &mut rednib_core::Review) -> Option<()> {
+        let pins = &row.comparison.as_ref()?.pins;
+        if row.tree_revision.is_some()
+            || pins.head.id() != self.head
+            || pins.target.id() != self.target
+            || pins.base != pins.target
+        {
+            return None;
+        }
+        let a = &self.anchor;
+        let i = row
+            .comparison
+            .as_ref()?
+            .files
+            .iter()
+            .position(|p| p == &self.patch)?;
+        let file = row.files.get(i).filter(|f| f.path == a.path)?;
+        let at = |n| {
+            file.lines
+                .iter()
+                .position(|line| line.number(a.side) == Some(n))
+        };
+        let (first, last) = (at(a.first)?, at(a.last)?);
+        view.open = i;
+        view.highlighted = i;
+        view.line = last;
+        view.origin = (first != last).then_some(first);
+        view.side = a.side;
+        view.focus = rednib_core::Pane::Code;
+        view.horizontal = 0;
+        view.folds.clear();
+        Some(())
+    }
+}
+fn stack_source<'a>(app: &'a App, c: &'a Controls) -> Option<&'a Change> {
+    c.explorer
+        .preview
+        .as_ref()
+        .map(|(source, _)| source)
+        .or_else(|| Some(&app.changes[app.state.index(&app.changes)?]))
 }
 struct ComparisonRequest {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1420,10 +1495,10 @@ impl Live {
         c.explorer.combined(view, current, stack)
     }
     fn stack_view(&self, app: &App, c: &Controls) -> Result<StackView, &'static str> {
-        let Some(member) = crate::controls::membership(app) else {
+        let current = stack_source(app, c).ok_or("Select a stacked pull request")?;
+        let Some(member) = current.inbox_row.as_ref().and_then(|r| r.stack.as_ref()) else {
             return Err("Select a stacked pull request");
         };
-        let current = &app.changes[app.state.index(&app.changes).unwrap()];
         let visible = self.source.rows(&self.pulls, &self.decisions);
         let ids: Vec<_> = visible
             .iter()
@@ -1585,8 +1660,8 @@ impl Live {
                 };
             }
         };
-        let member = crate::controls::membership(app).unwrap();
-        let current = &app.changes[app.state.index(&app.changes).unwrap()];
+        let current = stack_source(app, c).unwrap();
+        let member = current.inbox_row.as_ref().unwrap().stack.as_ref().unwrap();
         let mut text = format!(
             "{}  /  {}Stack #{}  /  Base {} @ {}\n{} of {} visible",
             current.project,
@@ -1625,7 +1700,27 @@ impl Live {
             }
             members.push((row.clone(), label));
         }
+        let combined = app.state.review.is_some()
+            && c.explorer.preview.is_none()
+            && !c.sending()
+            && rednib_infra::github::stacks::Stack::capture(
+                &members
+                    .iter()
+                    .map(|(m, _)| self.pulls.iter().find(|p| p.id == m.id).unwrap())
+                    .collect::<Vec<_>>(),
+            )
+            .is_some();
+        text.push_str(if combined {
+            "\n[c] Combined · base to tip · read-only"
+        } else if c.explorer.stack.is_some() {
+            "\nCombined active · Enter opens member"
+        } else if app.state.review.is_none() {
+            "\nCombined requires an open member"
+        } else {
+            "\nCombined needs a complete native GitHub chain on a pinned diff"
+        });
         StackPicker {
+            combined,
             heading: text,
             members,
         }
@@ -1696,16 +1791,23 @@ impl Live {
         c.notice = note;
     }
     pub fn after_input(&mut self, app: &mut App, c: &mut Controls) {
+        let mut jump = None;
         if let Some(request) = c.stack_request.take() {
             use crate::controls::StackRequest;
             let opening = matches!(request, StackRequest::Member(_));
             match request {
                 StackRequest::Overview => {
-                    let picker = self.stack_overview(app, c);
+                    let mut picker = self.stack_overview(app, c);
+                    let origin = c.explorer.verified(app).map(|(n, _)| n);
+                    if let Some(n) = origin {
+                        picker.heading.push_str(&format!(" · From #{n}"));
+                    }
                     c.configuration.row = picker
                         .members
                         .iter()
-                        .position(|(m, _)| Some(m.id) == app.state.selected)
+                        .position(|(m, _)| {
+                            origin.map_or(Some(m.id) == app.state.selected, |n| m.number == Some(n))
+                        })
                         .unwrap_or_default() as u16;
                     c.configuration.last = picker.members.len().saturating_sub(1) as u16;
                     c.stack_info = Some(picker);
@@ -1723,7 +1825,12 @@ impl Live {
                         return;
                     }
                     if app.state.review.is_some() {
-                        if !c.save_position(app) {
+                        let pull = self.pulls.iter().find(|p| p.id == member.id).unwrap();
+                        jump = StackJump::capture(app, c, pull);
+                        if c.explorer.preview.is_some() {
+                            c.explorer.back(app);
+                        }
+                        if c.explorer.preview.is_some() || !c.save_position(app) {
                             return;
                         }
                         crate::leave_review(c, false, false);
@@ -1828,6 +1935,7 @@ impl Live {
                 && let Some(view) = app.state.review.take()
             {
                 self.comparison = Some(Opening {
+                    jump,
                     pull: p.clone(),
                     view,
                     request: ComparisonRequest::start(&self.source, p.clone()),
@@ -2154,6 +2262,13 @@ impl Live {
                             ..Default::default()
                         };
                         c.recover_publication(row);
+                    }
+                    if let Some(jump) = opening.jump {
+                        c.notice = format!(
+                            "{} / {}",
+                            jump.place(row, app.state.review.as_mut().unwrap()),
+                            c.notice
+                        );
                     }
                 }
                 Err(e) => c.notice = format!("Diff unavailable: {} / Back to retry", e.advice()),
@@ -3793,16 +3908,18 @@ fn check_combined(live: &mut Live, app: &mut App, c: &mut Controls) {
     let _ = c.invoke(app, Command::StackOverview);
     live.after_input(app, c);
     assert!(c.stack_info.is_some());
-    let _ = c.key(app, crossterm::event::KeyCode::Esc.into());
+    assert!(c.stack_info.as_ref().unwrap().combined);
+    let _ = c.key(app, crossterm::event::KeyCode::Char('c').into());
+    live.after_input(app, c);
     let open = |live: &mut Live, app: &mut App, c: &mut Controls| {
         let _ = c.invoke(app, Command::StackDiff);
         live.after_input(app, c);
     };
-    open(live, app, c);
     assert!(c.notice.contains("Checking stack"), "{}", c.notice);
     assert!(live.combined(app, c).is_err());
     let note = wait(app, c);
-    assert!(note.contains("Esc Return"), "{note}");
+    assert!(note.contains("Stack overview"), "{note}");
+    assert!(app.changes[0].title.contains("Return to #12"));
     let result = c.local_action(
         &mut app.changes[0],
         app.state.review.as_mut().unwrap(),
@@ -3816,7 +3933,54 @@ fn check_combined(live: &mut Live, app: &mut App, c: &mut Controls) {
     app.state.review.as_mut().unwrap().open = 1;
     let _ = c.invoke(app, Command::StackOrigin);
     assert!(wait(app, c).contains("from #12"));
+    let _ = c.invoke(app, Command::StackOverview);
+    live.after_input(app, c);
+    assert!(c.stack_info.as_ref().unwrap().heading.contains("From #12"));
+    let _ = c.key(app, crossterm::event::KeyCode::Esc.into());
+    let combined = app.changes[0].clone();
+    let view = app.state.review.as_mut().unwrap();
+    view.line = combined.files[1]
+        .lines
+        .iter()
+        .position(|l| l.marker() == '+')
+        .unwrap();
+    let line = view.line;
+    c.dialog = Some(Default::default());
+    assert_eq!(c.results(app)[0].label, "Stack overview");
+    c.dialog = None;
+    assert!(StackJump::capture(app, c, &live.pulls[1]).is_none());
+    app.state.review.as_mut().unwrap().line = usize::MAX;
+    assert!(StackJump::capture(app, c, &live.pulls[0]).is_none());
+    app.state.review.as_mut().unwrap().line = line;
+    let jump = StackJump::capture(app, c, &live.pulls[0]).unwrap();
+    let mut member = combined.clone();
+    member.comparison.as_mut().unwrap().pins.head =
+        live.pulls[0].revision.clone().try_into().unwrap();
+    let mut target = Default::default();
+    assert!(jump.place(&combined, &mut target).contains("changed"));
+    assert!(jump.place(&member, &mut target).contains("Verified"));
+    assert_eq!((target.open, target.line), (1, line));
+    let _ = c.invoke(app, Command::StackOverview);
+    live.after_input(app, c);
+    let _ = c.key(app, crossterm::event::KeyCode::Enter.into());
+    let previous = c.explorer.preview.as_ref().unwrap().1.clone();
+    c.local.failed = true;
+    let saved = c.local.active.take();
+    c.local.active = Some(rednib_core::session::Session {
+        id: 1,
+        source: original.clone(),
+        work: Default::default(),
+        version: 1,
+    });
+    live.after_input(app, c);
+    assert_eq!(app.state.review.as_ref(), Some(&previous));
+    c.local.active = saved;
+    c.local.failed = false;
+    open(live, app, c);
+    wait(app, c);
+    app.state.review.as_mut().unwrap().open = 1;
     app.changes[0].comparison.as_mut().unwrap().files[1].patch = Some("different".into());
+    assert!(jump.apply(&app.changes[0], &mut target).is_none());
     let _ = c.invoke(app, Command::StackOrigin);
     assert!(wait(app, c).contains("Origin uncertain"));
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 24)).unwrap();
@@ -3835,6 +3999,33 @@ fn check_combined(live: &mut Live, app: &mut App, c: &mut Controls) {
     );
     check_stack_note(app, c, &live.pulls);
     assert_eq!(app.changes[0], original);
+    let (tx, result) = mpsc::channel();
+    tx.send(Ok(Loaded {
+        files: member.files,
+        diff: member.comparison.unwrap(),
+        validation: None,
+    }))
+    .unwrap();
+    live.comparison = Some(Opening {
+        jump: Some(jump),
+        pull: live.pulls[0].clone(),
+        view: Default::default(),
+        request: ComparisonRequest {
+            result,
+            stop: Default::default(),
+        },
+    });
+    let mut other = Controls::default();
+    let position = app.state.review.take();
+    assert!(live.poll_host(app, &mut other));
+    assert!(
+        other.notice.contains("Verified member line"),
+        "{}",
+        other.notice
+    );
+    assert_eq!(app.state.review.as_ref().unwrap().line, line);
+    app.state.review = position;
+    app.changes[0] = original.clone();
     open(live, app, c);
     app.state.selected = Some(32);
     assert!(wait(app, c).contains("switching reviews"));
@@ -4280,6 +4471,7 @@ fn check_folding(
         let (tx, result) = mpsc::channel();
         tx.send(Err(Failure::Offline)).unwrap();
         live.comparison = Some(Opening {
+            jump: None,
             pull,
             view: Default::default(),
             request: ComparisonRequest {

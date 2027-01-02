@@ -116,6 +116,7 @@ struct Snapshot {
     listing: Option<Listing>,
 }
 enum Response {
+    Origin(Option<u64>, Box<rednib_core::comparison::Patch>),
     Revision(
         Box<(Change, rednib_core::inbox::Pull)>,
         String,
@@ -142,6 +143,7 @@ impl Drop for Job {
 }
 #[derive(Default)]
 pub struct Explorer {
+    verified: Option<(u64, rednib_core::comparison::Patch)>,
     pub(crate) stack: Option<rednib_infra::github::stacks::Stack>,
     pub stack_changed: bool,
     pub gitlab: bool,
@@ -184,7 +186,18 @@ impl Explorer {
     pub fn can_identify(&self) -> bool {
         self.stack.is_some() && self.preview.is_some() && !self.stack_changed && self.job.is_none()
     }
+    pub fn verified(&self, app: &App) -> Option<(u64, &rednib_core::comparison::Patch)> {
+        let (number, patch) = self.verified.as_ref()?;
+        let current = &app.changes[app.state.index(&app.changes)?];
+        let file = current
+            .comparison
+            .as_ref()?
+            .files
+            .get(app.state.review.as_ref()?.open)?;
+        (self.can_identify() && patch == file).then_some((*number, patch))
+    }
     pub fn identify(&mut self, v: &Review, current: &Change) -> Result<String, &'static str> {
+        self.verified = None;
         let stack = self.stack.clone().ok_or("Open a combined comparison")?;
         let access = self.access.clone().ok_or("Reconnect to GitHub")?;
         let patch = current
@@ -197,15 +210,13 @@ impl Explorer {
         self.start(v, move |stop| {
             let api = access.connect(stop)?;
             let origin = stack.origin(&api, &patch).map_err(|e| e.advice())?;
-            Ok(Response::Note(match origin {
-                Some(n) => format!("Changed lines from #{n} / Esc to return and choose the member"),
-                None => "Origin uncertain / choose a member and line before commenting".into(),
-            }))
+            Ok(Response::Origin(origin, Box::new(patch)))
         });
         self.job.as_mut().unwrap().combined = true;
         Ok("Checking member patches / Esc Cancel".into())
     }
     pub fn invalidate_stack(&mut self) {
+        self.verified = None;
         self.stack_changed = true;
         if self.job.as_ref().is_some_and(|job| job.combined) {
             self.job = None;
@@ -245,11 +256,20 @@ impl Explorer {
                 }
                 other => other.advice(),
             })?;
-            let note = format!("Esc Return / {} / {}", diff.pins.label(), diff.coverage());
+            let note = format!(
+                "{} / {} / Stack overview to choose member",
+                diff.pins.label(),
+                diff.coverage()
+            );
             let row = Change {
                 id: access.pull.id,
                 project: access.repo,
-                title: format!("Stack #{number} / Combined / Read-only"),
+                title: format!(
+                    "Esc Return to #{} / Combined / Read-only / {} → {} / Stack #{number}",
+                    access.pull.number,
+                    diff.pins.base.short(),
+                    diff.pins.head.short()
+                ),
                 files: diff
                     .files
                     .iter()
@@ -358,6 +378,7 @@ impl Explorer {
             return true;
         }
         if let Some((source, view)) = self.preview.take() {
+            self.verified = None;
             self.stack = None;
             self.prior_progress = None;
             app.changes[i] = source;
@@ -920,6 +941,13 @@ impl Explorer {
         Some(match result {
             Err(e) => e,
             Ok(Response::Note(note)) => note,
+            Ok(Response::Origin(Some(n), patch)) => {
+                self.verified = Some((n, *patch));
+                format!("Changed lines from #{n} / Stack overview → Enter to jump")
+            }
+            Ok(Response::Origin(None, _)) => {
+                "Origin uncertain / choose a member and line before commenting".into()
+            }
             Ok(Response::Revision(row, note, preview, stack)) => {
                 if row.0.id != c.id || row.0.project != c.project {
                     return Some("Cancelled after switching reviews".into());
