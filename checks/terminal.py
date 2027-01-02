@@ -770,6 +770,23 @@ def paste(fd, text):
     return step(fd, b"\x1b[200~" + text + b"\x1b[201~")
 
 
+def narrow_review(binary, home):
+    for width in (64,79,80,95,96,120):
+        with session([binary,"--demo"],home,width=width,height=24,mono=True) as (fd,_,data):
+            headers[fd]=bytearray(data)
+            step(fd,b"\r")
+            def screen():
+                return "\n".join(header(headers[fd],width,y) for y in range(1,25))
+            assert ("CHANGELOG.md" in screen())==(width>=96),screen()
+            step(fd,b"e")
+            assert "CHANGELOG.md" in screen(),screen()
+            step(fd,b"\r")
+            step(fd,b"D")
+            assert ("Before" in screen() and "After" in screen())==(width>=80),screen()
+            step(fd,b"D")
+            del headers[fd]
+            os.write(fd,b"q")
+
 def range_note(binary, home):
     with session([binary, "--demo"], home, 140) as (fd, _, data):
         headers[fd] = bytearray(data)
@@ -1952,6 +1969,8 @@ if __name__ == "__main__":
                 low_color_editor(binary, Path(home), "vim" if vim else "standard", theme)
         with tempfile.TemporaryDirectory() as home:
             round_trip(binary, Path(home), vim)
+    with tempfile.TemporaryDirectory() as home:
+        narrow_review(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:
         ask_saved_question(binary, Path(home))
     with tempfile.TemporaryDirectory() as home:
