@@ -2975,7 +2975,7 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
             "[Enter] Add to review  [e] Edit  [t] Style  [r] Rewrite  [x] Reject  [Esc] Back"
         }
     } else if let Some(launch) = &p.launch {
-        lines.extend(launch.iter().map(|s| Line::from(safe(s))));
+        lines.extend(launch.iter().flat_map(|s| description_lines(s)));
         if p.batch {
             if p.eligible() == 0 {
                 "[Esc] Back"
@@ -3316,7 +3316,7 @@ fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) 
     let [body, status] = Layout::vertical([Fill(1), Length(1)]).areas(inner);
     if error.is_empty() {
         frame.render_widget(
-            " Local preview only • No agent will start".dark_gray(),
+            " Local only · Review context selects inputs before launch".dark_gray(),
             status,
         );
     } else {
@@ -3324,16 +3324,27 @@ fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) 
     }
     let e = effective.unwrap_or_default();
     let r = e.review;
+    let profile = r.profile.as_deref().unwrap_or_default();
     let field = |key: &str, label: &str, value: String| {
         let origin = e.sources.get(key).map_or("default", String::as_str);
+        let hint = if key == "profile" {
+            format!("Inherited from {origin}")
+        } else if origin == profile
+            || origin == "default"
+            || origin == format!("profiles.{profile}")
+        {
+            String::new()
+        } else {
+            format!("Override · {origin}")
+        };
         Line::from(vec![
             Span::raw(format!("{label:<18}")),
             Span::raw(format!("{:<23}", safe(&value))),
-            Span::raw(safe(origin)).dark_gray(),
+            Span::raw(safe(&hint)).dark_gray(),
         ])
     };
     let mut lines = vec![
-        field("profile", "Profile", r.profile.unwrap_or_default()),
+        field("profile", "Profile", profile.into()),
         field(
             "depth",
             "Depth",
@@ -3380,17 +3391,18 @@ fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) 
         }),
         hotkeys("Review choices    [Enter] Reset to configuration"),
     ];
-    for f in Focus::ALL {
+    for (i, f) in Focus::ALL.iter().enumerate() {
         let mark = if r.focus.as_ref().is_some_and(|v| v.contains(f)) {
             "[x]"
         } else {
             "[ ]"
         };
-        lines.push(field(
-            "focus",
-            "Focus",
-            format!("{mark} {f:?}").replace("ErrorHandling", "Error handling"),
-        ));
+        let label = format!("{mark} {f:?}").replace("ErrorHandling", "Error handling");
+        lines.push(if i == 0 {
+            field("focus", "Focus", label)
+        } else {
+            Line::raw(format!("                  {label}"))
+        });
     }
     let width = body.width.saturating_sub(2).max(1);
     let mut details = |label: &str, value: &str| {
@@ -3411,6 +3423,14 @@ fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) 
         }
     };
     details("Private brief", &panel.draft.brief);
+    details(
+        "Agent / model",
+        &format!(
+            "{} / {}",
+            r.agent.as_deref().unwrap_or("Unconfigured"),
+            r.model.as_deref().unwrap_or("Unconfigured")
+        ),
+    );
     for (key, values) in [("criteria", r.criteria), ("skills", r.skills)] {
         details(
             &format!(

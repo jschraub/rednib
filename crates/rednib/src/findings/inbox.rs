@@ -257,8 +257,9 @@ impl Controls {
         };
         let mut lines = vec![
             format!(
-                "OpenCode · {} eligible · Limit {} · {state}",
+                "OpenCode · {} eligible · {} skipped · Limit {} · {state}",
                 p.proposed.len(),
+                p.exclusions.len(),
                 self.resolved.as_ref().map_or(3, limit)
             ),
             "Active subscription · account can change · no tools or OS sandbox".into(),
@@ -317,7 +318,7 @@ impl Controls {
                     .iter()
                     .map(|s| format!("Personal guidance: {s}")),
             );
-            lines.extend(job.approval.patch_paths().map(|s| format!("  {s}")));
+            launch_details(&mut lines, &job.approval, &job.review);
         }
         p.launch = Some(lines);
     }
