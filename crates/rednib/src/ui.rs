@@ -284,6 +284,35 @@ fn pull_list(
                 .set_style(Rect::new(rows.x, y, w, 1), Style::new().reversed());
             draw_pointer(frame, cell(pointer));
         }
+        if data.folded
+            && let Some(m) = &data.stack
+        {
+            let group = if data.stack_pinned {
+                "Pinned stack"
+            } else {
+                "Stack"
+            };
+            let progress = controls
+                .continuation
+                .as_ref()
+                .filter(|(id, _)| *id == c.id)
+                .map_or("Progress unknown", |(_, s)| s);
+            let area = Rect::new(number.x, y, rows.right().saturating_sub(number.x), 1);
+            clipped(
+                frame,
+                area,
+                Line::raw(format!(
+                    "+ {}{group} #{} · {progress} · {} total · {}",
+                    m.origin.prefix(),
+                    m.number,
+                    m.size,
+                    safe(&c.project)
+                )),
+                ascii,
+            );
+            hits.add(area, Target::Stack(c.id));
+            continue;
+        }
         let id = format!(
             "{}{}",
             if controls.gitlab { '!' } else { '#' },
@@ -345,7 +374,15 @@ fn pull_list(
                     Target::Stack(c.id),
                 );
             } else {
-                spans.push(Span::styled("  ", secondary));
+                let label = if data.stack_pinned {
+                    "Pinned stack"
+                } else {
+                    "Stack"
+                };
+                spans.push(Span::styled(
+                    " ".repeat(format!("- {}{label} #{}  ", m.origin.prefix(), m.number).len()),
+                    secondary,
+                ));
             }
             spans.push(Span::styled(
                 format!("{}/{}  ", m.position, m.size),
@@ -722,6 +759,9 @@ fn inbox(
             lines.push(Line::from(format!("+ {}", safe(&c.excerpt))));
         }
         if let Some(summary) = &controls.stack_preview {
+            if c.inbox_row.as_ref().is_some_and(|r| r.folded) {
+                lines.clear();
+            }
             lines.push(Line::default());
             lines.extend(summary.lines().map(|line| Line::from(safe(line))));
         }
@@ -2400,6 +2440,13 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                         "Expand"
                     }
                     (Command::ToggleOwner, _) => "Collapse",
+                    (Command::TogglePin, _)
+                        if app.state.index(&app.changes).is_some_and(|i| {
+                            app.changes[i].inbox_row.as_ref().is_some_and(|m| m.folded)
+                        }) =>
+                    {
+                        "Toggle stack pin"
+                    }
                     (Command::TogglePin, Some(true)) => "Unpin",
                     (Command::TogglePin, Some(false)) => "Pin",
                     _ => b.label,
@@ -2794,8 +2841,33 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             text = panel.text();
             " Stack integration [Esc] Back [Up/Down] Scroll "
         } else if let Some(stack) = &controls.stack_info {
-            text = stack.clone();
-            " Stack overview [Esc] Back [Up/Down] Move "
+            let block = rule(Borders::ALL, theme).title(hotkeys(
+                " Stack overview [Up/Down] Select [Enter] Open [Esc] Back ",
+            ));
+            let [heading, list] = Layout::vertical([Length(2), Fill(1)]).areas(block.inner(area));
+            frame.render_widget(block, area);
+            frame.render_widget(
+                Paragraph::new(description_lines(&stack.heading).collect::<Vec<_>>()),
+                heading,
+            );
+            let selected = usize::from(controls.configuration.row);
+            let height = (list.height / 3).max(1);
+            let start = page(selected, height);
+            for (i, (_, label)) in stack
+                .members
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(height.into())
+            {
+                let item = Rect::new(list.x, list.y + 3 * (i - start) as u16, list.width, 3)
+                    .intersection(list);
+                hits.add(item, Target::Member(i as u16));
+                for (j, line) in label.lines().take(item.height.into()).enumerate() {
+                    row(frame, item, j, line, i == selected && j == 0);
+                }
+            }
+            return;
         } else if let Some(report) = &controls.readiness {
             text = report.clone();
             " Agent readiness [Esc] Back "

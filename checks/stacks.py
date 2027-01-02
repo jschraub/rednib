@@ -85,6 +85,25 @@ def capture(binary):
                 view.update(data)
                 return view
             inbox = screen()
+            if "--picker" in sys.argv:
+                for ch in b"\x10toggle stack navigator\r":
+                    data += step(fd,bytes([ch]))
+                folded=screen()
+                for ch in b"\x10stack overview\r":
+                    data += step(fd,bytes([ch]))
+                picker=screen()
+                if binary==Path(sys.argv[2]):
+                    assert "Continue #9" in folded.text(),folded.text()
+                    assert "3 of 3 visible" in picker.text() and "[Enter] Open" in picker.text()
+                    data += step(fd,b"\x1b[B")
+                    data += step(fd,b"\r")
+                    data = completed(fd,data,lambda d:b"example.rs" in d)
+                    assert "Stack 2/3" in screen().text(),screen().text()
+                else:
+                    step(fd,b"\x1b")
+                os.write(fd,b"q")
+                assert not host.writes
+                return {"picker":picker.image(),"folded":folded.image()}
             if "--preview" in sys.argv:
                 assert ("0/3 visible complete" in inbox.text()) == (binary == Path(sys.argv[2])), inbox.text()
                 os.write(fd, b"q")
