@@ -38,8 +38,10 @@ fn malformed_or_missing_receipts_require_verification() {
         inline.post(Command::new("/missing/glab"), &d),
         Outcome::Failed(_)
     ));
-    for command in ["/bin/true", "/bin/false"] {
-        assert_eq!(inline.post(Command::new(command), &d), Outcome::Uncertain);
+    for status in ["0", "1"] {
+        let mut cli = Command::new("/bin/sh");
+        cli.args(["-c", "/bin/cat >/dev/null; exit \"$0\"", status]);
+        assert_eq!(inline.post(cli, &d), Outcome::Uncertain);
     }
     d.general.push(rednib_core::discussion::Message {
         viewer_did_author: true,
