@@ -4,16 +4,25 @@ use rednib_core::{Change, Review, session::Session};
 use rednib_infra::{sessions::Journal, settings};
 use std::io::{self, Error};
 pub struct Tabs {
-    entries: Vec<(i64, String)>,
+    pub title: &'static str,
+    entries: Vec<(String, String)>,
     pub query: String,
     pub selected: usize,
 }
 impl Tabs {
-    pub fn matches(&self) -> impl Iterator<Item = &(i64, String)> {
+    pub fn new(title: &'static str, entries: Vec<(String, String)>) -> Self {
+        Self {
+            title,
+            entries,
+            query: String::new(),
+            selected: 0,
+        }
+    }
+    pub fn matches(&self) -> impl Iterator<Item = &(String, String)> {
         let q = self.query.to_lowercase();
-        self.entries.iter().filter(move |(id, label)| {
-            q.is_empty() || id.to_string().contains(&q) || label.to_lowercase().contains(&q)
-        })
+        self.entries
+            .iter()
+            .filter(move |(_, label)| q.is_empty() || label.to_lowercase().contains(&q))
     }
 }
 #[derive(Default)]
@@ -260,12 +269,18 @@ impl Controls {
     }
     pub fn choose_tab(&mut self, index: usize) {
         let Some(t) = &self.local.tabs else { return };
-        let Some(&(id, _)) = t.matches().nth(index) else {
+        let Some((action, _)) = t.matches().nth(index) else {
             return;
         };
+        let action = action.clone();
         self.local.tabs = None;
-        if self.local.active.as_ref().is_none_or(|s| s.id != id) {
-            self.submitted = Some(format!("tab {id}"));
+        if self
+            .local
+            .active
+            .as_ref()
+            .is_none_or(|s| format!("tab {}", s.id) != action)
+        {
+            self.submitted = Some(action);
         }
     }
     pub fn tabs_key(&mut self, key: crossterm::event::KeyEvent) {
@@ -316,14 +331,16 @@ impl Controls {
             None => vec![],
         };
         if let Some(query) = query {
-            let mut picker = Tabs {
-                entries: tabs,
-                query: query.into(),
-                selected: 0,
-            };
+            let mut picker = Tabs::new(
+                "Review tabs",
+                tabs.into_iter()
+                    .map(|(id, label)| (format!("tab {id}"), format!("{id:>3}  {label}")))
+                    .collect(),
+            );
+            picker.query = query.into();
             let selected = picker
                 .matches()
-                .position(|(id, _)| Some(*id) == active)
+                .position(|(action, _)| active.is_some_and(|id| *action == format!("tab {id}")))
                 .unwrap_or_default();
             picker.selected = selected;
             self.local.tabs = Some(picker);
@@ -423,6 +440,41 @@ impl Controls {
     ) -> Result<String, String> {
         use rednib_core::annotation::{Destination, Item, Location};
         let (name, scope) = action.split_once(' ').unwrap_or((action, ""));
+        if action == "destinations" {
+            let mut entries = c
+                .files
+                .iter()
+                .map(|f| (format!("jump-file {}", f.path), f.path.clone()))
+                .collect::<Vec<_>>();
+            if self.explorer.preview.is_none() && c.tree_revision.is_none() {
+                let history = self
+                    .local
+                    .active
+                    .iter()
+                    .flat_map(|s| s.work.history.iter())
+                    .enumerate()
+                    .map(|(i, (row, _))| (format!("prior {}", i + 1), row));
+                for (action, row) in history.chain(
+                    self.explorer
+                        .pending
+                        .iter()
+                        .map(|(row, _)| ("latest".into(), row)),
+                ) {
+                    if let Some(diff) = &row.comparison {
+                        entries.push((
+                            action.clone(),
+                            format!("Revision {action} · {}", diff.pins.head.id()),
+                        ));
+                    }
+                }
+            }
+            self.local.tabs = Some(Tabs::new("Files and revisions", entries));
+            return Ok(String::new());
+        }
+        if name == "jump-file" {
+            v.open_file(c, scope)?;
+            return Ok(String::new());
+        }
         if action == "compare edits" {
             if !self
                 .local
@@ -1046,6 +1098,77 @@ fn update_then_prepare_and_reopen_offline() {
         ..pull.clone()
     };
     c.explorer.pending = Some((next, fresh.clone()));
+    c.local
+        .active
+        .as_mut()
+        .unwrap()
+        .work
+        .history
+        .push((row.clone(), Default::default()));
+    let original = view.clone();
+    c.local_action(&mut row, &mut view, "destinations").unwrap();
+    use crossterm::event::KeyCode;
+    c.tabs_key(KeyCode::Esc.into());
+    assert_eq!(original, view);
+    c.local_action(&mut row, &mut view, "destinations").unwrap();
+    for ch in "latest".chars() {
+        c.tabs_key(KeyCode::Char(ch).into());
+    }
+    c.tabs_key(KeyCode::Enter.into());
+    assert_eq!(c.submitted.take().as_deref(), Some("latest"));
+    c.local.active.as_mut().unwrap().work.history.clear();
+    c.local_action(&mut row, &mut view, "destinations").unwrap();
+    c.choose_tab(0);
+    let action = c.submitted.take().unwrap();
+    view.tree
+        .collapsed
+        .insert(row.files[0].path.rsplit_once('/').unwrap().0.to_string());
+    view.open = 1;
+    c.local_action(&mut row, &mut view, &action).unwrap();
+    assert_eq!(view.open, 0);
+    assert!(view.tree.collapsed.is_empty());
+    c.local_action(&mut row, &mut view, &action).unwrap();
+    c.explorer.preview = Some((row.clone(), view.clone()));
+    c.local_action(&mut row, &mut view, "destinations").unwrap();
+    assert_eq!(
+        c.local.tabs.take().unwrap().matches().count(),
+        row.files.len()
+    );
+    c.explorer.preview = None;
+    let app = App::load(&rednib_infra::Demo);
+    c.tab(&app, "tabs").unwrap();
+    assert!(
+        c.local
+            .tabs
+            .as_ref()
+            .unwrap()
+            .matches()
+            .next()
+            .unwrap()
+            .1
+            .contains("org/ui")
+    );
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 16)).unwrap();
+    terminal
+        .draw(|f| crate::ui::draw(f, &app, &mut c, &mut Default::default()))
+        .unwrap();
+    assert!(
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+            .contains("current")
+    );
+    c.choose_tab(0);
+    assert!(c.submitted.is_none());
+    assert!(
+        c.local_action(&mut row, &mut view, "jump-file missing")
+            .is_err()
+    );
+    view = original;
     c.local_action(&mut row, &mut view, "impact").unwrap();
     assert_eq!(c.explorer.access.as_ref().unwrap().pull, pull);
     c.local_action(&mut row, &mut view, "update").unwrap();

@@ -119,10 +119,25 @@ fn installed_controls() {
     c.show_findings(&app);
     let screen = draw(&mut c, &app);
     assert!(screen.contains("Possible panic"));
+    let tab = |c: &Controls| {
+        let s = c.local.active.as_ref().unwrap();
+        c.local
+            .db
+            .as_ref()
+            .unwrap()
+            .tabs(Some(s.id), None)
+            .unwrap()
+            .into_iter()
+            .find(|(id, _)| *id == s.id)
+            .unwrap()
+            .1
+    };
+    assert!(tab(&c).contains("1 to assess") && !tab(&c).contains("Possible panic"));
     c.findings.overview = true;
     assert!(draw(&mut c, &app).contains("OpenCode review"));
     c.findings.overview = false;
     c.findings_key(&app, Char('a'));
+    assert!(!tab(&c).contains("to assess"));
     c.findings_key(&app, Char('w'));
     let later = || Instant::now() + Duration::from_secs(1);
     until(|| c.findings.wording.poll(later()));
