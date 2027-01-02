@@ -19,6 +19,24 @@ fn load(db: &Connection, reviewer: &str) -> io::Result<(i64, List)> {
     }
 }
 impl Journal {
+    pub fn personal_guidance(
+        &self,
+        owner: &str,
+        project: &str,
+        settings: &rednib_core::criteria::Review,
+    ) -> Result<Vec<String>, String> {
+        let (_, list) = self.recommendations(owner).map_err(|e| e.to_string())?;
+        Ok(list
+            .guidance(project, settings.skills.as_deref().unwrap_or_default())
+            .into_iter()
+            .map(str::to_owned)
+            .collect())
+    }
+    pub fn skill_reviews(&self, reviewer: &str, project: &str) -> io::Result<Vec<(i64, i64)>> {
+        self.db.prepare("SELECT id,version FROM reviews WHERE reviewer=? AND repo=? AND state IN ('open','paused','completed') ORDER BY id DESC")
+            .and_then(|mut query|query.query_map(params![reviewer,project],|r|Ok((r.get(0)?,r.get(1)?)))?.collect())
+            .map_err(Error::other)
+    }
     pub fn recommendation_owners(&self) -> io::Result<Vec<String>> {
         self.db
             .prepare("SELECT reviewer FROM skill_recommendations ORDER BY reviewer")
@@ -45,19 +63,23 @@ impl Journal {
             ));
         }
         if let Action::Suggest {
-            review, repository, ..
+            reviews,
+            repository,
+            ..
         } = &action
         {
-            let valid: bool = tx
+            for review in reviews {
+                let valid: bool = tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM reviews
-                     WHERE id=?1 AND reviewer=?2 AND (?3 IS NULL OR repo=?3))",
+                     WHERE id=?1 AND reviewer=?2 AND (?3 IS NULL OR repo=?3) AND state IN ('open','paused','completed'))",
                     params![review, reviewer, repository],
                     |r| r.get(0),
                 )
                 .map_err(Error::other)?;
-            if !valid {
-                return Err(Error::other("Review outside selected scope"));
+                if !valid {
+                    return Err(Error::other("Review outside selected scope"));
+                }
             }
         }
         list.apply(action).map_err(Error::other)?;
@@ -87,7 +109,7 @@ fn decisions_survive_reopen_and_stale_edits_do_not_overwrite_them() {
     let source = crate::Demo::pinned(&crate::Demo.changes()[0]).unwrap();
     let review = a.start(owner, &source, &Default::default()).unwrap().id;
     let suggest = || Action::Suggest {
-        review,
+        reviews: vec![review],
         repository: Some(source.project.clone()),
         wording: "Test truncated records".into(),
         reason: "Parser review".into(),
@@ -105,6 +127,16 @@ fn decisions_survive_reopen_and_stale_edits_do_not_overwrite_them() {
         b.change_recommendations(owner, v, Action::Edit(0, "Stale".into()))
             .is_err()
     );
+    b.db.execute_batch(
+        "CREATE TEMP TRIGGER interrupt_apply AFTER UPDATE ON skill_recommendations
+        BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+    )
+    .unwrap();
+    assert!(
+        b.change_recommendations(owner, expected.0, Action::Apply(0, None))
+            .is_err()
+    );
+    assert_eq!(a.recommendations(owner).unwrap(), expected);
     drop(a);
     drop(b);
     let mut db = Journal::open(dir.path()).unwrap();

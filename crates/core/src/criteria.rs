@@ -31,6 +31,9 @@ pub struct Review {
     pub skills: Option<Vec<String>>,
     pub criteria: Option<Vec<String>>,
     pub max_retries: Option<u16>,
+    /// Resolved for a confirmed review only. Never read from configuration.
+    #[serde(skip)]
+    pub personal: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

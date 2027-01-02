@@ -180,7 +180,8 @@ impl Controls {
             }
             target.previous = s.work.agent_report.map(|r| r.generation);
         }
-        let review = self.installed_settings(change)?;
+        let mut review = self.installed_settings(change)?;
+        review.personal = db.personal_guidance(&target.reviewer, &change.project, &review)?;
         let preview =
             rednib_core::context::Preview::new(workspace, change, &Default::default(), &review);
         let approval = preview.approve()?;
@@ -310,6 +311,12 @@ impl Controls {
                 job.review.criteria.iter().flatten().count(),
                 job.review.skills.iter().flatten().count()
             ));
+            lines.extend(
+                job.review
+                    .personal
+                    .iter()
+                    .map(|s| format!("Personal guidance: {s}")),
+            );
             lines.extend(job.approval.patch_paths().map(|s| format!("  {s}")));
         }
         p.launch = Some(lines);
@@ -322,9 +329,12 @@ impl Controls {
             let mut session = db
                 .start(&target.reviewer, &target.change, &Default::default())
                 .map_err(storage_error)?;
+            let mut settings = self.installed_settings_for(&target.change, &session.work.setup)?;
+            settings.personal =
+                db.personal_guidance(&target.reviewer, &target.change.project, &settings)?;
             if session.source.comparison != target.change.comparison
                 || session.source.target != target.change.target
-                || self.installed_settings_for(&target.change, &session.work.setup)? != job.review
+                || settings != job.review
             {
                 return Err("Review or settings changed".into());
             }
@@ -440,6 +450,34 @@ pub(super) fn check_failures(c: &mut Controls, app: &App) {
         .map(|_| c.inbox_job(fresh()).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(attach_context(&mut oversized), Err("Stack too large"));
+    let mut db = crate::local::journal(c.storage.as_deref().unwrap()).unwrap();
+    let mut previous = target.change.clone();
+    previous.id += 500;
+    let id = db
+        .start(&target.reviewer, &previous, &Default::default())
+        .unwrap()
+        .id;
+    use rednib_core::skills::{Action, Decision};
+    for (i, action) in [
+        Action::Suggest {
+            reviews: vec![id],
+            repository: Some(previous.project.clone()),
+            wording: "Check partial results".into(),
+            reason: "Private reason".into(),
+        },
+        Action::Decide(0, Decision::Approved),
+        Action::Apply(0, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.change_recommendations(&target.reviewer, i as i64, action)
+            .unwrap();
+    }
+    assert_eq!(
+        c.inbox_job(fresh()).unwrap().review.personal,
+        ["Check partial results"]
+    );
     target.change.comparison.as_mut().unwrap().files[0].patch = None;
     assert!(matches!(c.inbox_job(target),Err(e) if e.contains("No eligible")));
     let fail = Arc::new(AtomicBool::new(false));

@@ -141,9 +141,9 @@ Open a comparison and press `c` on a line or range. The editor opens just below 
 | --- | --- |
 | Record progress | `R` marks a file. `:review hunk`, `:review next` and `:undo mark` adjust coverage. Files shows ✓ for reviewed, ◐ for partial and a blank for unreviewed. With icons off, the markers are `[x]` and `[-]`. |
 | Write | `c` or Alt-click for a public draft, `n` for a private note, `I` for a saved instruction. `:comment change` writes a summary. Tab changes destination. |
-| Discuss | Open **GitHub discussions**, choose **Reply to thread** and enter its number. Inspect **Pending GitHub review** before choosing **Import pending draft** to keep an excluded copy. |
+| Discuss | Open discussions, choose **Reply to thread** and enter its number. Inspect **Pending review drafts** before choosing **Import pending draft** to keep an excluded copy. |
 | Preview | Press `P` inside a diff or select **Submit review**. Use **Edit summary**, **Exclude item** or **Include item**. Choose **Approve**, **Comment only** or **Request changes**. Approval requires acknowledging any concerns you marked as blocking. |
-| Publish | **F8 sends the displayed GitHub action.** Esc stops future requests. **Publication receipts** shows outcomes. Reopen the connected review to verify an interrupted submission. |
+| Publish | **F8 sends the displayed actions.** GitLab sends notes and replies individually before approval. Formal change requests are unavailable on GitLab. Esc stops future requests. **Publication receipts** shows outcomes. Reopen the connected review to verify an interrupted submission. |
 | Single action | `:post N`, `:reply-now N` and `:reply-resolve N` take a local item number. `:resolve N` and `:reopen N` take a thread number. Each opens a confirmation preview. |
 | Correct feedback | `:revise g1 TEXT` edits general comment 1. Use `r1` for a review summary or `1.2` for the second message in thread 1. `:delete g1` and `:withdraw r1 REASON` also require confirmation. |
 | After submission | `:after inbox` (default), `:after stay`, `:after next` or `:after host`. `:after waiting` flags a comment-only review for follow-up. |
@@ -177,6 +177,18 @@ The editor saves unfinished text after about half a second of inactivity. If a s
 In a connected review, `:revisions` checks GitHub. Inspect `:delta`, `:since start`, `:commit SHA` or `:compare BASE HEAD` with full commit IDs. GitHub comparisons use the merge base. Esc returns to the pinned review. Use `:impact` before `:update`. A changed target requires `:update --retarget`. Inspect unresolved items with `:items`, then use `:relocate N` on a selection, `:general N`, `:addressed N` or `:discard-item N`.
 
 `:latest` previews the full comparison fetched by `:revisions`. After an update, `:prior` shows the previous comparison with its earlier progress. `:prior 1` shows the first retained comparison.
+
+### Personal review guidance
+
+In a connected review, open **Suggest a review skill**. Space selects one saved item. `R` moves to another local review by the same reviewer in this repository. `W` switches the proposed destination between this repository and this workspace. Every item starts deselected. Include a note or feedback alongside questions. Enter previews the selected text, agent and destination. Ctrl+G sends that selection.
+
+Open **Review skill recommendations** from Commands, including at the repository picker. Use `/` to search, Tab to switch available accounts, `a` to approve, `d` to disapprove and `e` to edit. Editing removes active guidance and requires fresh approval. Approval alone leaves the suggestion inactive.
+
+`p` previews the exact local rule. `l` links the rule to an existing instruction-only OpenCode skill by name. Linked guidance applies only when that skill is configured. The skill file stays unchanged. `x` disables guidance and `u` removes it while retaining the recommendation. Ctrl+S applies the displayed change. Esc cancels. If another terminal changed the list, use `r` to reload before deciding again.
+
+The next Agent review confirmation lists active wording. RedNib stores these rules in the workspace review database. It keeps reasons, source references and supporting notes separate. Overlap detection catches direct wording conflicts such as “Always check empty inputs” and “Never check empty inputs”. Review the wording yourself for conflicts expressed in different terms.
+
+If another terminal saves while you edit, Ctrl+K keeps your text as a separate pending revision. Both versions remain available after restart. Compare them and disapprove the unwanted version before applying its replacement.
 
 ### Recover and export offline
 
