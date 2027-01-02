@@ -116,7 +116,7 @@ impl Stack {
             },
         })
     }
-    fn verify(&self, api: &Github) -> Result<(), Failure> {
+    pub fn verify(&self, api: &Github) -> Result<(), Failure> {
         let response = api.transport.get(&format!(
             "/repos/{}/stacks/{}",
             self.repo, self.expected.number

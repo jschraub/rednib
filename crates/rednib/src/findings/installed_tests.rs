@@ -48,7 +48,7 @@ fn installed_controls() {
             .unwrap();
         assert_eq!(line, "ready\n");
         let mut github=Command::new("python3").current_dir("../../checks")
-            .args(["-c","from publication import recording_host\nwith recording_host('agent-batch') as host:\n print(host.server_port,flush=True)\n import sys; sys.stdin.read()\n assert not host.writes"])
+            .args(["-c","from publication import recording_host\nwith recording_host('agent-stack') as host:\n print(host.server_port,flush=True)\n import sys; sys.stdin.read()\n assert not host.writes"])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let mut port = String::new();
         BufReader::new(github.stdout.take().unwrap())
@@ -171,6 +171,21 @@ fn check_inbox(root: &Path) {
     );
     c.gitlab = false;
     super::inbox::check_failures(&mut c, &app);
+    let stack = |c: &mut Controls, app: &mut App, live: &mut crate::live::Live| {
+        let _ = c.invoke(app, crate::controls::Command::StackAgent);
+        live.action(&c.submitted.take().unwrap(), app, c);
+        until(|| c.poll_inbox());
+    };
+    let prior = fs::read_to_string(root.join("requests")).unwrap();
+    let i = app.state.index(&app.changes).unwrap();
+    let original = app.changes[i].inbox_row.take();
+    live.action("prepare stack agent", &mut app, &mut c);
+    assert!(c.notice.contains("Refresh the stack"));
+    app.changes[i].inbox_row = original;
+    stack(&mut c, &mut app, &mut live);
+    assert!(draw(&mut c, &app).contains("Stack context: every review"));
+    c.findings_key(&app, Esc);
+    assert_eq!(fs::read_to_string(root.join("requests")).unwrap(), prior);
     let prepare = |c: &mut Controls, app: &mut App, live: &mut crate::live::Live| {
         c.prepare_agent(app);
         let action = c.submitted.take().unwrap();
@@ -221,6 +236,24 @@ fn check_inbox(root: &Path) {
         !c.findings.running()
     });
     assert_eq!(draw(&mut c, &app).matches("1 finding").count(), 2);
+    stack(&mut c, &mut app, &mut live);
+    c.findings_key(&app, Enter);
+    until(|| {
+        c.poll_findings(&app);
+        !c.findings.running()
+    });
+    let requests = fs::read_to_string(root.join("requests")).unwrap();
+    let peers: Vec<_> = requests
+        .lines()
+        .filter(|line| line.contains("Stack context only / #"))
+        .collect();
+    assert_eq!(peers.len(), 2);
+    assert!(peers.iter().any(|line| line.contains("#9 @")
+        && line.contains("SecondReview")
+        && !line.contains("TestReview")));
+    assert!(peers.iter().any(|line| line.contains("#10 @")
+        && line.contains("TestReview")
+        && !line.contains("SecondReview")));
     prepare(&mut c, &mut app, &mut live);
     assert!(draw(&mut c, &app).contains("replaces previous"));
     fs::write(c.config.as_ref().unwrap(), "[review]\nmodel='openai/other'").unwrap();
@@ -263,6 +296,10 @@ fn check_inbox(root: &Path) {
     prepare(&mut c, &mut app, &mut live);
     assert!(draw(&mut c, &app).contains("Open this local review"));
     assert_eq!(c.findings.eligible(), 0);
+    c.findings_key(&app, Esc);
+    stack(&mut c, &mut app, &mut live);
+    assert_eq!(c.findings.eligible(), 0);
+    assert!(draw(&mut c, &app).contains("Stack context unavailable"));
     c.findings_key(&app, Esc);
     drop(db);
     let i = app.state.index(&app.changes).unwrap();

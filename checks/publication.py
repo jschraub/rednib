@@ -32,6 +32,20 @@ class Host(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
+        if self.server.mode == "agent-stack":
+            stack = dict(id=130, number=42, size=2, base=dict(ref="main", sha=base))
+            repo = pull["base"]["repo"]
+            first = dict(pull, stack=dict(stack, position=1), head=dict(pull["head"], repo=repo))
+            second = dict(pull, id=92, number=10, title="SecondReview", stack=dict(stack, position=2),
+                          base=first["head"], head=dict(sha="d"*40, ref="next", repo=repo))
+            if path.endswith("/stacks/42"):
+                return self.reply(dict(id=130, number=42, open=True, base=stack["base"], pull_requests=[first,second]))
+            if path.endswith("/pulls"):
+                return self.reply([first,second])
+            if path.endswith("/pulls/9"):
+                return self.reply(first)
+            if path.endswith("/pulls/10"):
+                return self.reply(second)
         if "/compare/" in path:
             self.server.compares.append(path)
             if self.server.mode == "opening":

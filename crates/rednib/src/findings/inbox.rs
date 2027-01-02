@@ -15,12 +15,14 @@ fn storage_error(e: std::io::Error) -> String {
     e.to_string()
 }
 pub(super) struct Target {
+    stack: bool,
     change: Change,
     reviewer: String,
     previous: Option<i64>,
     verify: rednib_app::agents::Verify,
 }
 pub(super) struct Preparation {
+    stack: Option<(rednib_infra::github::stacks::Stack, Connect)>,
     stop: Arc<AtomicBool>,
     result: mpsc::Receiver<Vec<Result<Target, String>>>,
 }
@@ -74,6 +76,7 @@ fn load(
             .ok_or("PR changed / no inference requested")
     });
     Ok(Target {
+        stack: false,
         change,
         reviewer,
         verify,
@@ -81,18 +84,56 @@ fn load(
     })
 }
 
+fn attach_context(jobs: &mut [Job]) -> Result<(), &'static str> {
+    let bytes: usize = jobs
+        .iter()
+        .flat_map(|j| {
+            j.approval
+                .patch_paths()
+                .map(|p| j.approval.patch(p).unwrap().len() + p.len())
+        })
+        .sum();
+    if bytes > 512 * 1024 || jobs.len() > 16 {
+        return Err("Stack too large");
+    }
+    for index in 0..jobs.len() {
+        let (before, rest) = jobs.split_at_mut(index);
+        let (job, after) = rest.split_first_mut().unwrap();
+        for peer in before.iter().chain(after.iter()) {
+            job.approval.include_peer(
+                peer.inbox.as_ref().unwrap().change.number.unwrap(),
+                &peer.approval,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 impl Controls {
     pub(crate) fn prepare_inbox(
         &mut self,
         pulls: Vec<Pull>,
         uid: u64,
+        stack_mode: bool,
         connect: impl Fn() -> Result<Github, Failure> + Send + Sync + 'static,
     ) {
         let connect: Connect = Arc::new(connect);
+        let stack = if stack_mode {
+            let Some(stack) =
+                rednib_infra::github::stacks::Stack::capture(&pulls.iter().collect::<Vec<_>>())
+            else {
+                self.notice = "Need the complete open stack / clear filters and refresh".into();
+                return;
+            };
+            Some((stack, connect.clone()))
+        } else {
+            None
+        };
         let (tx, result) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let p = &mut self.findings;
         p.preparing = Some(Preparation {
+            stack,
             stop: stop.clone(),
             result,
         });
@@ -166,9 +207,19 @@ impl Controls {
             Err(_) => vec![Err("Comparison checks interrupted".into())],
             Ok(v) => v,
         };
-        self.findings.preparing = None;
+        let stack = self.findings.preparing.take().unwrap().stack.take();
         for result in results {
-            let job = result.and_then(|target| {
+            let job = result.and_then(|mut target| {
+                if let Some((stack, connect)) = stack.clone() {
+                    target.stack = true;
+                    let verify = target.verify;
+                    target.verify = Box::new(move || {
+                        verify()?;
+                        connect()
+                            .and_then(|api| stack.verify(&api))
+                            .map_err(|_| "Stack changed / no inference requested")
+                    });
+                }
                 let label = format!(
                     "{} #{}",
                     target.change.project,
@@ -179,6 +230,14 @@ impl Controls {
             match job {
                 Ok(job) => self.findings.proposed.push(job),
                 Err(e) => self.findings.exclusions.push(e),
+            }
+        }
+        if stack.is_some() {
+            let p = &mut self.findings;
+            if !p.exclusions.is_empty() || attach_context(&mut p.proposed).is_err() {
+                p.proposed.clear();
+                p.exclusions
+                    .push("Stack context unavailable / review individual changes instead".into());
             }
         }
         self.inbox_confirmation();
@@ -206,6 +265,21 @@ impl Controls {
             "No private notes, drafts or saved findings. Nothing is published.".into(),
             String::new(),
         ];
+        if p.proposed
+            .first()
+            .is_some_and(|j| j.inbox.as_ref().unwrap().stack)
+        {
+            lines.push("Stack context: every review receives all listed patches.".into());
+            for job in &p.proposed {
+                let pins = job.approval.pins();
+                lines.push(format!(
+                    "#{} {} → {}",
+                    job.inbox.as_ref().unwrap().change.number.unwrap(),
+                    pins.target.id(),
+                    pins.head.id()
+                ));
+            }
+        }
         for job in &p.proposed {
             let target = job.inbox.as_ref().unwrap();
             let c = &target.change;
@@ -360,6 +434,12 @@ pub(super) fn check_failures(c: &mut Controls, app: &App) {
         .unwrap()
     };
     let mut target = fresh();
+    c.prepare_inbox(vec![pull.clone()], 7, true, || Err(Failure::Denied));
+    assert!(c.notice.contains("complete open stack"));
+    let mut oversized = (0..17)
+        .map(|_| c.inbox_job(fresh()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(attach_context(&mut oversized), Err("Stack too large"));
     target.change.comparison.as_mut().unwrap().files[0].patch = None;
     assert!(matches!(c.inbox_job(target),Err(e) if e.contains("No eligible")));
     let fail = Arc::new(AtomicBool::new(false));
@@ -406,6 +486,7 @@ pub(super) fn check_failures(c: &mut Controls, app: &App) {
     assert!(report.limitations.iter().any(|s| s.contains("PR changed")));
     let (tx, rx) = mpsc::channel();
     c.findings.preparing = Some(Preparation {
+        stack: None,
         result: rx,
         stop: Default::default(),
     });
@@ -417,7 +498,7 @@ pub(super) fn check_failures(c: &mut Controls, app: &App) {
     let (done, closed) = mpsc::channel::<()>();
     let barrier = Arc::new(std::sync::Barrier::new(2));
     let gate = barrier.clone();
-    c.prepare_inbox(vec![pull.clone(), pull], 7, move || {
+    c.prepare_inbox(vec![pull.clone(), pull], 7, false, move || {
         tx.send(()).unwrap();
         gate.wait();
         let _ = &done;

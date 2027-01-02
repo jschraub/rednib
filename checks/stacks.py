@@ -10,6 +10,11 @@ from terminal import FRAME, completed, session, step
 
 
 def capture(binary):
+    if "--agent" in sys.argv:
+        from installed import batch
+        view=Screen()
+        view.update(batch(binary.resolve(),stack=binary==Path(sys.argv[2]),capture=True))
+        return {"stack-agent":view.image()}
     titles = ["Store recommendations", "Edit personal guidance", "Analyze selected feedback"]
     rows = []
     parent = pull["base"]

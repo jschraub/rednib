@@ -1160,36 +1160,49 @@ impl Live {
             }
             return;
         }
-        if action == "prepare agent inbox" {
+        if matches!(action, "prepare agent inbox" | "prepare stack agent") {
             if !c.findings.installed || app.state.review.is_some() || c.findings.running() {
                 return;
             }
-            let selected = self
-                .pulls
-                .iter()
-                .filter(|p| {
-                    app.changes.iter().any(|row| {
-                        row.id == p.id
-                            && row.project == p.repo
-                            && if c.findings.marks.is_empty() {
-                                Some(row.id) == app.state.selected
-                            } else {
-                                c.findings.marked(row)
-                            }
+            let stack_mode = action == "prepare stack agent";
+            let selected = if stack_mode {
+                let Ok(view) = self.stack_view(app, c) else {
+                    c.notice = "Refresh the stack first".into();
+                    return;
+                };
+                view.ids
+                    .iter()
+                    .filter_map(|id| self.pulls.iter().find(|p| p.id == *id).cloned())
+                    .collect()
+            } else {
+                self.pulls
+                    .iter()
+                    .filter(|p| {
+                        app.changes.iter().any(|row| {
+                            row.id == p.id
+                                && row.project == p.repo
+                                && if c.findings.marks.is_empty() {
+                                    Some(row.id) == app.state.selected
+                                } else {
+                                    c.findings.marked(row)
+                                }
+                        })
                     })
-                })
-                .cloned()
-                .collect::<Vec<_>>();
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
             if self.source.gitlab
                 || self.source.uid.is_none()
                 || selected.is_empty()
-                || (!c.findings.marks.is_empty() && selected.len() != c.findings.marks.len())
+                || (!stack_mode
+                    && !c.findings.marks.is_empty()
+                    && selected.len() != c.findings.marks.len())
             {
                 c.notice = "Refresh the GitHub inbox or clear hidden review selections".into();
                 return;
             }
             let source = self.source.clone();
-            c.prepare_inbox(selected, source.uid.unwrap(), move || {
+            c.prepare_inbox(selected, source.uid.unwrap(), stack_mode, move || {
                 let api = crate::authenticate(&source.reads, &source.login, &source.credential)?;
                 if Some(api.account.id) != source.uid {
                     return Err(Failure::Mismatch);
