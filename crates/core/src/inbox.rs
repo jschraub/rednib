@@ -381,6 +381,7 @@ impl Pull {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Row {
+    pub folded: bool,
     pub stack: Option<Membership>,
     pub draft: bool,
     pub author: String,

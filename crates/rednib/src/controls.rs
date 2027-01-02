@@ -136,7 +136,7 @@ impl Binding {
             Task(task) => task.description(),
             Startup => "Choose what opens when you launch RedNib in this workspace.",
             Skills => "Search, edit and decide which personal review guidance to keep.",
-            Stack => "Expand or collapse the stack navigator above Files.",
+            Stack => "Expand or collapse the selected inbox stack or the navigator above Files.",
             StackStep(_) => "Move one position in the stack. Leave review tabs unchanged.",
             AnalyzeSkills => {
                 "Select your feedback, notes and questions to suggest a repository rule."
@@ -295,8 +295,12 @@ impl Binding {
             return Some("Open Repositories first");
         }
         match self.command {
-            Command::Stack if pane.is_none() || membership(app).is_none() => {
-                Some("Open a stacked pull request")
+            Command::Stack if membership(app).is_none() => Some("Select a stacked pull request"),
+            Command::Stack
+                if pane.is_none()
+                    && matches!(controls.inbox_label, "Filtered" | "Linked pull request") =>
+            {
+                Some("Return to the unfiltered inbox first")
             }
             Command::StackStep(next) if neighbor(app, next).is_none() => {
                 Some("No adjacent stack member in this view")
@@ -1395,6 +1399,9 @@ impl Controls {
         self.sequence.clear();
         self.count = 0;
         match command {
+            Command::Stack if app.state.review.is_none() => {
+                self.submitted = Some("toggle stack".into())
+            }
             Command::Stack => self.stack_expanded = !self.stack_expanded,
             Command::StackStep(next) => self.stack_step = Some(next),
             Command::Skills => self.open_skills(),

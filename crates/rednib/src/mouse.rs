@@ -10,6 +10,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
+    Stack(u64),
     Preference(usize),
     ReviewTab(usize),
     Skill(usize),
@@ -169,6 +170,14 @@ impl Pointer {
             Target::Preference(index) => {
                 if wheel.is_none() {
                     c.choose_preference(index)
+                }
+            }
+            Target::Stack(id) => {
+                if let Some(direction) = wheel {
+                    invoke(app, c, direction)?
+                } else if app.changes.iter().any(|row| row.id == id) {
+                    app.state.selected = Some(id);
+                    return c.invoke(app, Command::Stack);
                 }
             }
             Target::Owner(index) => {

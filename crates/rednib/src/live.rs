@@ -348,6 +348,61 @@ impl Source {
         Ok(page)
     }
 }
+fn restore_source(
+    row: &mut Change,
+    session: &rednib_core::session::Session,
+    c: &mut Controls,
+) -> rednib_core::Review {
+    let metadata = row.inbox_row.take();
+    let view = if let Some((context, view)) = &session.work.context {
+        c.explorer
+            .origin(session.source.clone(), session.work.view.clone());
+        *row = context.clone();
+        view
+    } else {
+        *row = session.source.clone();
+        &session.work.view
+    };
+    row.inbox_row = metadata;
+    view.clone()
+}
+
+fn stack_key(row: &Change) -> Option<String> {
+    let m = row.inbox_row.as_ref()?.stack.as_ref()?;
+    Some(format!("stack:{}:{}", row.project, m.id))
+}
+
+fn fold_stacks(
+    rows: &mut Vec<Change>,
+    cache: &Cache,
+    source: &Source,
+    selected: Option<u64>,
+) -> Option<u64> {
+    if !source.views.current.query.is_empty()
+        || source.target.is_some()
+        || !rows
+            .iter()
+            .any(|row| row.inbox_row.as_ref().is_some_and(|m| m.stack.is_some()))
+    {
+        return selected;
+    }
+    let collapsed = cache.collapsed_groups().unwrap_or_default();
+    let mut first = std::collections::BTreeMap::new();
+    let mut focus = selected;
+    rows.retain_mut(|row| {
+        let Some(key) = stack_key(row).filter(|k| collapsed.contains(k)) else {
+            return true;
+        };
+        let leader = *first.entry(key).or_insert(row.id);
+        if selected == Some(row.id) {
+            focus = Some(leader);
+        }
+        row.inbox_row.as_mut().unwrap().folded = true;
+        row.id == leader
+    });
+    focus
+}
+
 pub struct Live {
     validation: Option<Validation>,
     comparison: Option<Opening>,
@@ -621,6 +676,7 @@ impl Live {
         let updated = snapshot.as_ref().map(|s| s.updated);
         let pulls = snapshot.map(|s| s.pulls).unwrap_or_default();
         app.changes = source.rows(&pulls, &decisions);
+        fold_stacks(&mut app.changes, &cache, &source, None);
         app.state = State::initial(&app.changes);
         c.picker = Default::default();
         source.navigation(c);
@@ -874,6 +930,12 @@ impl Live {
         self.source
             .marks
             .retain(|id| app.changes.iter().any(|r| r.id == *id));
+        app.state.selected = fold_stacks(
+            &mut app.changes,
+            &self.cache,
+            &self.source,
+            app.state.selected,
+        );
         if app.state.index(&app.changes).is_none() {
             app.state.selected = app
                 .changes
@@ -972,6 +1034,20 @@ impl Live {
     }
 
     pub fn action(&mut self, action: &str, app: &mut App, c: &mut Controls) {
+        if action == "toggle stack" {
+            if app.state.review.is_none()
+                && let Some(index) = app.state.index(&app.changes)
+                && let Some(key) = stack_key(&app.changes[index])
+            {
+                let folded = app.changes[index].inbox_row.as_ref().unwrap().folded;
+                if self.cache.set_group_collapsed(&key, !folded).is_ok() {
+                    self.render(app);
+                } else {
+                    c.notice = "Cannot save stack state / check local storage".into();
+                }
+            }
+            return;
+        }
         if action == "prepare agent inbox" {
             if !c.findings.installed || app.state.review.is_some() || c.findings.running() {
                 return;
@@ -1244,7 +1320,9 @@ impl Live {
                 app.state.review = Some(Default::default());
             }
             app.state.selected = Some(id);
-            app.changes = fresh;
+            if app.state.review.is_some() {
+                app.changes = fresh;
+            }
         }
         if self.source.gitlab
             && self.opened.is_none()
@@ -1459,7 +1537,7 @@ impl Live {
         if !c.overlay()
             && let Some(opening) = &self.comparison
         {
-            let Some(index) = app
+            let Some(mut index) = app
                 .state
                 .index(&app.changes)
                 .filter(|_| app.state.selected == Some(opening.pull.id))
@@ -1493,6 +1571,17 @@ impl Live {
                 c.explorer.gitlab = true;
             }
             app.state.review = Some(opening.view);
+            if app.changes[index]
+                .inbox_row
+                .as_ref()
+                .is_some_and(|r| r.folded)
+            {
+                let fresh = self.source.rows(&self.pulls, &self.decisions);
+                if let Some(new_index) = fresh.iter().position(|r| r.id == opening.pull.id) {
+                    app.changes = fresh;
+                    index = new_index;
+                }
+            }
             self.enter(opening.pull, c);
             match result {
                 Ok(Loaded {
@@ -1552,15 +1641,7 @@ impl Live {
                         if !db.writable(id) {
                             c.notice.push_str(" / Read-only / Take over local review")
                         }
-                        if let Some((context, view)) = &session.work.context {
-                            c.explorer
-                                .origin(session.source.clone(), session.work.view.clone());
-                            *row = context.clone();
-                            app.state.review = Some(view.clone())
-                        } else {
-                            *row = session.source.clone();
-                            app.state.review = Some(session.work.view.clone());
-                        }
+                        app.state.review = Some(restore_source(row, &session, c));
                         c.diff = session.work.view.options;
                         c.local = crate::local::Local {
                             db: Some(db),
@@ -2853,6 +2934,7 @@ fn check_stack_navigation(live: &mut Live) {
             .collect::<String>()
     };
     assert!(draw(&app, &mut c, 120).contains("Stack #17  1/3"));
+    check_folding(live, &mut app, &mut c);
     let _ = c.invoke(&mut app, Command::StackStep(false));
     assert!(c.stack_step.is_none());
     let _ = c.invoke(&mut app, Command::StackStep(true));
@@ -2886,6 +2968,16 @@ fn check_stack_navigation(live: &mut Live) {
         .unwrap(),
     );
     c.local.db = Some(db);
+    let mut session = c.local.active.as_ref().unwrap().clone();
+    session.source.inbox_row = None;
+    session.source.title = "Saved".into();
+    let mut row = app.changes[1].clone();
+    restore_source(&mut row, &session, &mut c);
+    assert_eq!(row.title, "Saved");
+    assert!(row.inbox_row.as_ref().unwrap().stack.is_some());
+    session.work.context = Some((session.source.clone(), Default::default()));
+    restore_source(&mut row, &session, &mut c);
+    assert!(row.inbox_row.unwrap().stack.is_some());
     c.local.failed = true;
     let _ = c.invoke(&mut app, Command::StackStep(false));
     live.after_input(&mut app, &mut c);
@@ -2898,4 +2990,98 @@ fn check_stack_navigation(live: &mut Live) {
     assert!(c.local.active.is_none());
     app.changes[0].files = files;
     assert!(draw(&app, &mut c, 120).contains("} #2"));
+}
+
+#[cfg(test)]
+fn check_folding(live: &mut Live, app: &mut App, c: &mut Controls) {
+    use crate::{
+        controls::Command,
+        mouse::{Hits, Pointer, Target},
+    };
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind::*};
+    let mut hits = Hits::default();
+    hits.add(ratatui::layout::Rect::new(0, 0, 1, 1), Target::Stack(1));
+    let mut pointer = Pointer::default();
+    let mut mouse = |kind, c: &mut Controls, app: &mut App| {
+        let _ = pointer.handle(
+            MouseEvent {
+                kind,
+                column: 0,
+                row: 0,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+            &hits,
+            c,
+            app,
+        );
+    };
+    mouse(ScrollDown, c, app);
+    assert_eq!(app.state.selected, Some(2));
+    c.inbox_label = "Filtered";
+    let _ = c.invoke(app, Command::Stack);
+    assert!(c.submitted.is_none());
+    c.inbox_label = "Inbox";
+    live.source.marks.insert(2);
+    let _ = c.invoke(app, Command::Stack);
+    let action = c.submitted.take().unwrap();
+    live.action(&action, app, c);
+    assert_eq!(app.state.selected, Some(1));
+    assert_eq!(app.changes.len(), 1);
+    assert!(live.source.marks.contains(&2));
+    live.source.views.current.query = "Part".into();
+    let mut rows: Vec<_> = live.pulls.iter().map(|p| p.row(0)).collect();
+    fold_stacks(&mut rows, &live.cache, &live.source, None);
+    assert_eq!(rows.len(), 3);
+    live.source.views.current.query.clear();
+    live.render(app);
+    assert!(app.changes[0].inbox_row.as_ref().unwrap().folded);
+    let poll_open = |live: &mut Live, app: &mut App, c: &mut Controls, pull: Pull| {
+        let (tx, result) = mpsc::channel();
+        tx.send(Err(Failure::Offline)).unwrap();
+        live.comparison = Some(Opening {
+            pull,
+            view: Default::default(),
+            request: ComparisonRequest {
+                result,
+                stop: Default::default(),
+            },
+        });
+        assert!(live.poll(app, c));
+    };
+    let first = live.pulls.pop().unwrap();
+    poll_open(live, app, c, first.clone());
+    assert_eq!(app.changes.len(), 1);
+    live.pulls.push(first.clone());
+    poll_open(live, app, c, first);
+    assert_eq!(app.changes.len(), 3);
+    live.action("toggle stack", app, c);
+    assert_eq!(app.changes.len(), 3);
+    let _ = app.dispatch(rednib_core::Action::Back);
+    live.after_input(app, c);
+    assert_eq!(app.changes.len(), 1);
+    mouse(Down(MouseButton::Left), c, app);
+    let action = c.submitted.take().unwrap();
+    live.action(&action, app, c);
+    assert_eq!(app.changes.len(), 3);
+    let rows = std::mem::take(&mut app.changes);
+    mouse(Down(MouseButton::Left), c, app);
+    assert!(c.submitted.is_none());
+    app.changes = rows;
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Cache::open(dir.path(), "sam").unwrap();
+    assert!(
+        std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import sqlite3,sys; sqlite3.connect(sys.argv[1]).execute('DROP TABLE local')"
+            ])
+            .arg(dir.path().join("inbox.sqlite"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::mem::swap(&mut db, &mut live.cache);
+    live.action(&action, app, c);
+    assert!(c.notice.contains("Cannot save stack"));
+    std::mem::swap(&mut db, &mut live.cache);
 }
