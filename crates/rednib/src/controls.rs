@@ -48,6 +48,7 @@ pub enum Command {
     Stack,
     PinStack,
     StackOverview,
+    StackSubmission,
     StackDiff,
     StackOrigin,
     Integration,
@@ -109,6 +110,7 @@ impl Binding {
             | TogglePin
             | PinStack
             | StackOverview
+            | StackSubmission
             | StackDiff
             | ContinueStack
             | Refresh
@@ -151,6 +153,9 @@ impl Binding {
             PinStack => "Keep this stack at the top of the inbox. Member pins stay independent.",
             StackStep(_) => "Move one position in the stack. Leave review tabs unchanged.",
             StackOverview => "Inspect stack order, dependencies and saved review progress.",
+            StackSubmission => {
+                "Inspect saved decisions across the stack. Only the open member can be confirmed."
+            }
             StackDiff => "Read the combined changes from the stack base to its tip.",
             Integration => {
                 "Inspect or run one OpenCode review of the combined patch across all members."
@@ -322,6 +327,7 @@ impl Binding {
             Command::Stack
             | Command::PinStack
             | Command::StackOverview
+            | Command::StackSubmission
             | Command::StackDiff
             | Command::ContinueStack
                 if membership(app).is_none() =>
@@ -341,6 +347,11 @@ impl Binding {
                 Some("No adjacent stack member in this view")
             }
             Command::StackDiff if pane.is_none() => Some("Open a stack member first"),
+            Command::StackSubmission
+                if pane.is_none() || controls.explorer.preview.is_some() || controls.sending() =>
+            {
+                Some("Open a pinned stack member first")
+            }
             Command::Integration if !controls.findings.installed || controls.findings.running() => {
                 Some("Requires idle installed OpenCode")
             }
@@ -539,6 +550,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
     let mut entries = vec![
         (Stack,"Toggle stack navigator","expand collapse files",""),
         (StackOverview,"Stack overview","dependencies progress discussions findings",""),
+        (StackSubmission,"Stack submission preview","submit verdicts blockers receipts members",""),
         (StackDiff,"Combined stack diff","base tip comparison read only",""),
         (StackOrigin,"Identify stack origin","combined file attribution member",""),
         (Integration,"Stack integration review","combined agent OpenCode findings",""),
@@ -989,6 +1001,7 @@ pub fn neighbor(app: &App, next: bool) -> Option<&rednib_core::Change> {
 
 pub enum StackRequest {
     Overview,
+    Submission,
     Combined,
 }
 pub struct Controls {
@@ -1492,6 +1505,7 @@ impl Controls {
             }
             Command::Stack => self.stack_expanded = !self.stack_expanded,
             Command::StackOverview => self.stack_request = Some(StackRequest::Overview),
+            Command::StackSubmission => self.stack_request = Some(StackRequest::Submission),
             Command::StackDiff => self.stack_request = Some(StackRequest::Combined),
             Command::Integration => self.open_integration(app),
             Command::StackOrigin => {

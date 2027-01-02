@@ -75,6 +75,8 @@ fn local_positions_never_authorize_publication() {
 }
 #[derive(Default)]
 pub struct Board {
+    stack: Option<String>,
+    peers: Option<Receiver<String>>,
     gitlab_plan: Option<rednib_infra::gitlab::submission::Plan>,
     positions: bool,
     rendered: Option<(i64, i64, Preview)>,
@@ -91,6 +93,38 @@ pub struct Board {
     pub data: Option<Discussion>,
     pub unresolved: bool,
     load: Option<Receiver<Result<Discussion, String>>>,
+}
+impl Board {
+    pub(crate) fn load_stack(
+        &mut self,
+        workspace: String,
+        reviewer: String,
+        peers: Vec<rednib_core::inbox::Pull>,
+        label: String,
+        gitlab: bool,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        self.stack = Some(format!("{label}\nReading local decisions…"));
+        self.peers = Some(rx);
+        std::thread::spawn(move || {
+            let mut text =
+                format!("{label}\nOther members / local snapshot / Esc then {{ or }} to switch");
+            let db = crate::local::journal(&workspace);
+            for p in peers {
+                let status = db
+                    .as_ref()
+                    .ok()
+                    .and_then(|db| db.submission_status(&reviewer, &p).ok())
+                    .unwrap_or_else(|| "Local status unavailable".into());
+                text.push_str(&format!(
+                    "\n{}{}  {status}",
+                    if gitlab { "!" } else { "#" },
+                    p.number
+                ));
+            }
+            let _ = tx.send(text);
+        });
+    }
 }
 impl Controls {
     pub fn board_action(
@@ -552,6 +586,8 @@ impl Controls {
         Ok(format!("Reply to thread {} / Add to review only", i + 1))
     }
     fn threads(&mut self, c: &Change, unresolved: bool) -> Result<String, String> {
+        self.board.stack = None;
+        self.board.peers = None;
         if c.comparison.is_none() {
             return Err("Open a pinned comparison first".into());
         }
@@ -590,6 +626,13 @@ impl Controls {
         Ok("Offline / cached discussions".into())
     }
     pub fn board_poll(&mut self) -> bool {
+        if let Some(rx) = &self.board.peers
+            && let Ok(snapshot) = rx.try_recv()
+        {
+            self.board.stack = Some(snapshot);
+            self.board.peers = None;
+            return true;
+        }
         if self.sending() {
             return self.poll_send();
         }
@@ -630,6 +673,16 @@ impl Controls {
         true
     }
     pub fn board_text(&mut self, divider: &str) -> String {
+        let text = self.member_text(divider);
+        if self.board.preview
+            && !self.sending()
+            && let Some(snapshot) = &self.board.stack
+        {
+            return format!("{snapshot}\n\n{text}");
+        }
+        text
+    }
+    fn member_text(&mut self, divider: &str) -> String {
         self.board.gitlab_plan = None;
         self.board.rendered = None;
         if self.board.positions
@@ -748,6 +801,10 @@ struct Sending {
 }
 impl Controls {
     fn confirm(&mut self) -> Result<String, String> {
+        if self.board.stack.is_some() && (self.explorer.stack_changed || self.board.peers.is_some())
+        {
+            return Err("Wait for current stack data or reopen after refresh".into());
+        }
         if !self.board.preview || !self.board.fresh || self.board.load.is_some() {
             return Err("Open a fresh connected preview first".into());
         }

@@ -165,6 +165,11 @@ fn check_integration(root: &Path) {
         live.poll(&mut app, &mut c);
         app.changes.len() == 2
     });
+    assert_eq!(
+        c.binding(&app, crate::controls::Command::StackSubmission)
+            .disabled(&app, &c),
+        Some("Open a pinned stack member first")
+    );
     let _ = app.dispatch(rednib_core::Action::Open);
     live.after_input(&mut app, &mut c);
     let i = app.state.index(&app.changes).unwrap();
@@ -194,6 +199,11 @@ fn check_integration(root: &Path) {
     live.after_input(&mut app, &mut c);
     until(|| c.explorer.poll(&mut app).is_some());
     assert!(c.explorer.can_identify());
+    assert!(
+        c.binding(&app, crate::controls::Command::StackSubmission)
+            .disabled(&app, &c)
+            .is_some()
+    );
     let requests = || fs::read_to_string(root.join("requests")).unwrap();
     c.explorer
         .access
@@ -281,6 +291,39 @@ fn check_integration(root: &Path) {
     let item = &c.local.editor.as_ref().unwrap().item;
     assert!(item.stack_note() && !item.text.is_empty());
     assert_eq!(requests(), after);
+    c.edit_key(crossterm::event::KeyEvent::new(
+        Char('s'),
+        crossterm::event::KeyModifiers::CONTROL,
+    ));
+    let _ = c.invoke(&mut app, crate::controls::Command::StackSubmission);
+    live.after_input(&mut app, &mut c);
+    assert!(c.board.visible && c.board.preview, "{}", c.notice);
+    c.board_key(F(8));
+    assert!(c.notice.contains("Wait for current stack"));
+    until(|| {
+        c.board_poll();
+        c.board.fresh && c.board_text("").contains("No local review")
+    });
+    let text = c.board_text("");
+    assert!(
+        text.contains("F8 only confirms #9") && text.contains("#10  No local review"),
+        "{text}"
+    );
+    assert!(!text.contains("Possible panic"));
+    c.explorer.stack_changed = true;
+    c.board_key(F(8));
+    assert!(!c.sending());
+    c.board_key(Esc);
+    assert!(!c.board.visible);
+    c.board.load_stack(
+        "\0".into(),
+        "github:7".into(),
+        vec![Default::default()],
+        "Stack".into(),
+        false,
+    );
+    until(|| c.board_poll());
+    assert!(c.board_text("").contains("Local status unavailable"));
 }
 
 fn check_inbox(root: &Path) {

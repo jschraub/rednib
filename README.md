@@ -46,6 +46,8 @@ Press Enter on a collapsed stack or choose **Continue stack review** to open the
 
 In a diff, **Toggle stack navigator** shows adjacent members above Files. Use `{` and `}` for the previous and next member. These shortcuts stop at gaps in the current inbox. `<` and `>` still switch local review tabs. Each PR keeps its own feedback and verdict.
 
+Choose **Stack submission preview** inside a pinned member to inspect the visible stack’s saved selections, verdicts, blockers and receipt counts alongside the current submission. Peer rows are local snapshots. Reopen the preview to refresh them. Only the open member loads discussions and accepts edits or F8 confirmation. Esc returns to the diff. Switch members and confirm each separately. Earlier receipts survive a later refusal or cancellation.
+
 Choose **Combined stack diff** inside a member to inspect the changes from the stack base to the tip. RedNib checks the complete GitHub stack before and after fetching the diff. All members must be visible, open and linked by matching branches and commits in one repository. If a parent changes, refresh the inbox. Press Esc to return to the member and leave feedback there. The combined comparison is read-only.
 
 In the combined diff, choose **Identify stack origin** to compare the open file against each pinned member. RedNib identifies a PR only when its patch matches exactly and no other member touched either filename. Otherwise, choose the member and line yourself. Esc cancels the lookup.

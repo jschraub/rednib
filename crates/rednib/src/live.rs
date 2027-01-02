@@ -1643,6 +1643,9 @@ impl Live {
                 StackRequest::Combined => {
                     c.notice = self.combined(app, c).unwrap_or_else(str::to_owned)
                 }
+                StackRequest::Submission => {
+                    c.notice = self.stack_submission(app, c).unwrap_or_else(|e| e);
+                }
             }
             return;
         }
@@ -1744,6 +1747,54 @@ impl Live {
         {
             self.open_repository(app.changes[i].project.clone(), app, c);
         }
+    }
+    fn stack_submission(&self, app: &mut App, c: &mut Controls) -> Result<String, String> {
+        let stack = self.stack_view(app, c)?;
+        let i = app.state.index(&app.changes).unwrap();
+        let row = &mut app.changes[i];
+        let access = c
+            .explorer
+            .access
+            .as_ref()
+            .filter(|a| {
+                a.archive.is_none()
+                    && a.uid != 0
+                    && Some(a.uid) == self.source.uid
+                    && a.pull.id == row.id
+                    && a.repo == row.project
+                    && a.store.is_gitlab() == self.source.gitlab
+            })
+            .ok_or("Reconnect to this stack member")?;
+        let reviewer = access.reviewer();
+        let peers: Vec<_> = stack
+            .ids
+            .iter()
+            .filter(|id| **id != row.id)
+            .filter_map(|id| {
+                self.pulls
+                    .iter()
+                    .find(|p| p.id == *id && p.repo == row.project)
+                    .cloned()
+            })
+            .collect();
+        let member = row.inbox_row.as_ref().unwrap().stack.as_ref().unwrap();
+        let label = format!(
+            "Stack #{} / {} of {} visible / F8 only confirms {}{}",
+            member.number,
+            stack.ids.len(),
+            member.size,
+            if c.gitlab { "!" } else { "#" },
+            access.pull.number
+        );
+        let message = c.local_action(row, app.state.review.as_mut().unwrap(), "submit")?;
+        c.board.load_stack(
+            c.storage.clone().unwrap_or_else(|| "default".into()),
+            reviewer,
+            peers,
+            label,
+            c.gitlab,
+        );
+        Ok(message)
     }
     fn enter(&mut self, p: Pull, c: &mut Controls) {
         self.opened = Some(p.id);
