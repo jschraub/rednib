@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn until(mut ready: impl FnMut() -> bool) {
+pub(super) fn until(mut ready: impl FnMut() -> bool) {
     let start = Instant::now();
     while !ready() {
         assert!(start.elapsed() < Duration::from_secs(6));
@@ -139,6 +139,148 @@ fn installed_controls() {
     check_summary(&mut c, &root);
     check_recovery(&mut c, &app, &root);
     check_inbox(&root);
+    check_integration(&root);
+}
+
+fn check_integration(root: &Path) {
+    use crate::controls::Command::{Integration, StackDiff};
+    let mut c = Controls::default();
+    let file = root.join("integration.toml");
+    fs::write(&file, CONFIG).unwrap();
+    fs::write(root.join("mode"), "valid").unwrap();
+    c.config = Some(file.clone());
+    c.reload();
+    c.storage = Some("integration".into());
+    c.connected_inbox = true;
+    c.findings.installed = true;
+    let mut app = App::load(&Demo);
+    let mut live = crate::live::Live::start(
+        &mut app,
+        &mut c,
+        ["--github", "sam", "org/ui"].map(String::from).to_vec(),
+    )
+    .unwrap()
+    .unwrap();
+    until(|| {
+        live.poll(&mut app, &mut c);
+        app.changes.len() == 2
+    });
+    let _ = app.dispatch(rednib_core::Action::Open);
+    live.after_input(&mut app, &mut c);
+    let i = app.state.index(&app.changes).unwrap();
+    until(|| {
+        live.poll(&mut app, &mut c);
+        app.changes[i].comparison.is_some()
+    });
+    assert!(
+        c.binding(&app, Integration)
+            .disabled(&app, &c)
+            .unwrap()
+            .contains("Start")
+    );
+    c.local_action(
+        &mut app.changes[i],
+        app.state.review.as_mut().unwrap(),
+        "start",
+    )
+    .unwrap();
+    assert!(
+        c.binding(&app, Integration)
+            .disabled(&app, &c)
+            .unwrap()
+            .contains("combined")
+    );
+    let _ = c.invoke(&mut app, StackDiff);
+    live.after_input(&mut app, &mut c);
+    until(|| c.explorer.poll(&mut app).is_some());
+    assert!(c.explorer.can_identify());
+    let requests = || fs::read_to_string(root.join("requests")).unwrap();
+    c.explorer
+        .access
+        .as_mut()
+        .unwrap()
+        .policy
+        .collapse
+        .push("example.rs".into());
+    let _ = c.invoke(&mut app, Integration);
+    assert!(c.integration.is_none());
+    c.explorer.access.as_mut().unwrap().policy.collapse.pop();
+    let _ = c.invoke(&mut app, Integration);
+    app.changes[i].title.push('!');
+    let _ = c.key(&mut app, Enter.into());
+    assert!(c.notice.contains("inspect again"));
+    app.changes[i].title.pop();
+    let _ = c.invoke(&mut app, Integration);
+    c.explorer.stack_changed = true;
+    assert!(c.poll_integration());
+    c.explorer.stack_changed = false;
+    let _ = c.invoke(&mut app, Integration);
+    c.local.active.as_mut().unwrap().work.paused = true;
+    let _ = c.key(&mut app, Enter.into());
+    assert!(c.notice.contains("before launch"), "{}", c.notice);
+    c.local.active.as_mut().unwrap().work.paused = false;
+    let previous = requests();
+    super::integration::check_failures(&mut c, &mut app);
+    assert_eq!(previous, requests());
+    fs::write(root.join("mode"), "backoff").unwrap();
+    let _ = c.invoke(&mut app, Integration);
+    let _ = c.key(&mut app, Char('r').into());
+    let pending = requests();
+    let _ = c.key(&mut app, Enter.into());
+    until(|| requests() != pending);
+    let _ = c.key(&mut app, Esc.into());
+    let _ = c.invoke(&mut app, Integration);
+    assert!(
+        c.integration
+            .as_ref()
+            .unwrap()
+            .text()
+            .contains("Incomplete")
+    );
+    let _ = c.key(&mut app, Char('r').into());
+    fs::write(root.join("mode"), "valid").unwrap();
+    let before = requests();
+    assert!(
+        draw(&mut c, &app).contains("Enter Start one combined"),
+        "{}",
+        c.notice
+    );
+    let text = c.integration.as_ref().unwrap().text();
+    assert!(text.contains("#9 ") && text.contains("#10 ") && text.contains("example.rs"));
+    let _ = c.key(&mut app, Esc.into());
+    assert_eq!(before, requests());
+    let _ = c.invoke(&mut app, Integration);
+    let _ = c.key(&mut app, Char('r').into());
+    fs::write(&file, "[review]\nmodel='openai/other'").unwrap();
+    let _ = c.key(&mut app, Enter.into());
+    assert!(c.integration.is_none());
+    assert_eq!(before, requests());
+    fs::write(&file, CONFIG).unwrap();
+    let _ = c.invoke(&mut app, Integration);
+    let _ = c.key(&mut app, Char('r').into());
+    let _ = c.key(&mut app, Enter.into());
+    assert!(c.integration.is_some(), "{}", c.notice);
+    until(|| {
+        c.poll_findings(&app);
+        let text = c.integration.as_ref().unwrap().text();
+        text.contains("Total: 1")
+    });
+    let after = requests();
+    assert!(after[before.len()..].contains("Review interactions across"));
+    assert!(c.local.active.as_ref().unwrap().work.agent_report.is_none());
+    let _ = c.key(&mut app, Esc.into());
+    let _ = c.invoke(&mut app, Integration);
+    assert!(draw(&mut c, &app).contains("Cross-PR findings"));
+    for key in [Left, Right, Char('r')] {
+        let _ = c.key(&mut app, key.into());
+    }
+    assert!(c.integration.as_ref().unwrap().text().contains("Replaces"));
+    let _ = c.key(&mut app, Esc.into());
+    let _ = c.invoke(&mut app, Integration);
+    let _ = c.key(&mut app, Char('n').into());
+    let item = &c.local.editor.as_ref().unwrap().item;
+    assert!(item.stack_note() && !item.text.is_empty());
+    assert_eq!(requests(), after);
 }
 
 fn check_inbox(root: &Path) {

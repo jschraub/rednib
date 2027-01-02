@@ -50,6 +50,7 @@ pub enum Command {
     StackOverview,
     StackDiff,
     StackOrigin,
+    Integration,
     ContinueStack,
     StackStep(bool),
     AnalyzeSkills,
@@ -116,7 +117,7 @@ impl Binding {
                 "Review"
             }
             Find | FindChange | FindRepo | Next | Previous => "Search",
-            Fold | Split | DiffSigns | AnnotationHints | StackOrigin => "Diff",
+            Fold | Split | DiffSigns | AnnotationHints | StackOrigin | Integration => "Diff",
             Explore("threads") => "Discussions",
             Explore("submit" | "mark all and submit") => "Submission",
             Explore(
@@ -151,6 +152,9 @@ impl Binding {
             StackStep(_) => "Move one position in the stack. Leave review tabs unchanged.",
             StackOverview => "Inspect stack order, dependencies and saved review progress.",
             StackDiff => "Read the combined changes from the stack base to its tip.",
+            Integration => {
+                "Inspect or run one OpenCode review of the combined patch across all members."
+            }
             StackOrigin => {
                 "Compare this file with each pinned stack member to identify its changed lines."
             }
@@ -337,6 +341,15 @@ impl Binding {
                 Some("No adjacent stack member in this view")
             }
             Command::StackDiff if pane.is_none() => Some("Open a stack member first"),
+            Command::Integration if !controls.findings.installed || controls.findings.running() => {
+                Some("Requires idle installed OpenCode")
+            }
+            Command::Integration if controls.local.active.is_none() => {
+                Some("Start the original member review first")
+            }
+            Command::Integration if pane.is_none() || !controls.explorer.can_identify() => {
+                Some("Open the current combined stack diff")
+            }
             Command::StackOrigin if pane.is_none() || !controls.explorer.can_identify() => {
                 Some("Open a current combined stack diff first")
             }
@@ -528,6 +541,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         (StackOverview,"Stack overview","dependencies progress discussions findings",""),
         (StackDiff,"Combined stack diff","base tip comparison read only",""),
         (StackOrigin,"Identify stack origin","combined file attribution member",""),
+        (Integration,"Stack integration review","combined agent OpenCode findings",""),
         (StackAgent,"Agent review with stack context","per member GitHub OpenCode",""),
         (ContinueStack,"Continue stack review","next unfinished resume",""),
         (PinStack,"Pin or unpin stack","group favorite priority",""),
@@ -998,6 +1012,7 @@ pub struct Controls {
     pub local: crate::local::Local,
     pub review_info: bool,
     pub stack_info: Option<String>,
+    pub integration: Option<crate::findings::integration::Panel>,
     pub stack_preview: Option<String>,
     pub explorer: crate::explore::Explorer,
     pub diff: rednib_core::presentation::Options,
@@ -1060,6 +1075,7 @@ impl Default for Controls {
             local: Default::default(),
             review_info: false,
             stack_info: None,
+            integration: None,
             stack_preview: None,
             setup: None,
             readiness: None,
@@ -1477,6 +1493,7 @@ impl Controls {
             Command::Stack => self.stack_expanded = !self.stack_expanded,
             Command::StackOverview => self.stack_request = Some(StackRequest::Overview),
             Command::StackDiff => self.stack_request = Some(StackRequest::Combined),
+            Command::Integration => self.open_integration(app),
             Command::StackOrigin => {
                 let row = &app.changes[app.state.index(&app.changes).unwrap()];
                 self.notice = self
@@ -1851,6 +1868,9 @@ impl Controls {
             return ControlFlow::Continue(());
         }
         if self.inspect {
+            if self.integration.is_some() && self.integration_key(app, key.code) {
+                return ControlFlow::Continue(());
+            }
             match key.code {
                 KeyCode::Esc => self.inspect = false,
                 _ if key_name(key).is_some_and(|name| {
@@ -1866,6 +1886,7 @@ impl Controls {
                 _ => (),
             }
             if !self.inspect {
+                self.close_integration();
                 self.stack_info = None;
                 self.readiness = None;
                 self.checking = None;

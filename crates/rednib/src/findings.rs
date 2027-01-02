@@ -2,6 +2,7 @@ use crate::{Controls, controls::Reader};
 mod inbox;
 #[cfg(all(test, target_os = "linux"))]
 mod installed_tests;
+pub(crate) mod integration;
 mod wording;
 use crossterm::event::KeyCode;
 use rednib_app::App;

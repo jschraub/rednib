@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Work {
+    pub integration_report: Option<(String, SavedReport)>,
     pub agent_report: Option<SavedReport>,
     pub wording: crate::writing::Approvals,
     pub assessments: crate::assessment::History,

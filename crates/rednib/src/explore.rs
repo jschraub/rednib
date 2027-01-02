@@ -142,7 +142,7 @@ impl Drop for Job {
 }
 #[derive(Default)]
 pub struct Explorer {
-    stack: Option<rednib_infra::github::stacks::Stack>,
+    pub(crate) stack: Option<rednib_infra::github::stacks::Stack>,
     pub stack_changed: bool,
     pub gitlab: bool,
     pub prior_progress: Option<rednib_core::session::Progress>,
