@@ -22,8 +22,10 @@ pub fn rounds(
     if !path.try_exists()? {
         return Ok(BTreeMap::new());
     }
+    // SQLite NOFOLLOW checks every path component. Resolve directory aliases
+    // such as macOS /var, while leaving the database itself unresolved.
     let db = Connection::open_with_flags(
-        path,
+        dir.canonicalize()?.join("reviews.sqlite"),
         Flags::SQLITE_OPEN_READ_ONLY | Flags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(Error::other)?;
@@ -89,6 +91,12 @@ fn read_only_progress_tracks_rounds_and_accounts() {
     assert_eq!(read("github:7", &[9])["9"].state, "completed");
     drop(db);
     let other = tempfile::tempdir().unwrap();
+    let alias = other.path().join("var");
+    std::os::unix::fs::symlink(dir, &alias).unwrap();
+    assert_eq!(
+        rounds(&alias, "github:7", "org/ui", &[9]).unwrap()["9"].state,
+        "completed"
+    );
     std::os::unix::fs::symlink(
         dir.join("reviews.sqlite"),
         other.path().join("reviews.sqlite"),
