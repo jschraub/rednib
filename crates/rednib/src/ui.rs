@@ -2282,7 +2282,12 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             hits.add(command_rect, Target::Shortcut(Palette));
         }
         clear_overlay(frame, body);
-        let block = rule(Borders::ALL, theme).title(hotkeys(if controls.gitlab {
+        let bar = if theme == Theme::Ascii { "-" } else { "─" };
+        let separator = bar.repeat(body.width.saturating_sub(2).into());
+        let text = controls.board_text(&separator);
+        let block = rule(Borders::ALL, theme).title(hotkeys(if controls.gitlab_ready() {
+            " [Esc] Back / [F8] Confirm displayed GitLab actions "
+        } else if controls.gitlab {
             " GitLab / [Esc] Back "
         } else if controls.board.preview && controls.board.fresh {
             " [Esc] Back / [F8] Confirm GitHub action "
@@ -2291,9 +2296,6 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         }));
         let inner = block.inner(body);
         frame.render_widget(block, body);
-        let bar = if theme == Theme::Ascii { "-" } else { "─" };
-        let separator = bar.repeat(inner.width.into());
-        let text = controls.board_text(&separator);
         let mut fenced = false;
         let paragraph = Paragraph::new(
             description_lines(&text)

@@ -8,6 +8,7 @@ pub use discussions::discussion;
 mod monitor;
 pub mod positions;
 mod source;
+pub mod submission;
 pub use diff::comparison;
 pub use monitor::{monitored, project_inbox};
 pub use source::source;
