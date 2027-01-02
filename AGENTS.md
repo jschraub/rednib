@@ -2,6 +2,15 @@
 
 RedNib is a local-first Rust review TUI for Linux and macOS. During [Wayfinding](https://github.com/jschraub/rednib/issues/1), keep experiments disposable and production implementation separate. Use synthetic examples in public artifacts.
 
+## Develop on main
+
+Treat `main` as the development channel. Users who build from it expect unfinished features and occasional regressions. Trust them to decide what to try.
+
+- Ship usable functionality in the standard build as soon as it passes the relevant tests. Keep PRs small and independently reviewable.
+- Prefer sensible defaults and ordinary configuration. Require a feature flag, environment variable or special build only when it addresses a specific risk.
+- Document how to try experimental features, what works and which limitations remain. Reserve full release-readiness checks for official releases.
+- Protect local work, credentials and private material at every stage. Keep publication under explicit reviewer control and prevent unexpected charges. Never silently switch billing routes.
+
 ## Before changing behavior
 
 Read [the glossary](GLOSSARY.md) for domain terms. Use the [specification index](README.md#project-status) to find the affected workflow. If a change contradicts an agreed decision, surface the conflict before proceeding.

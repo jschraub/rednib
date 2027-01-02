@@ -4,7 +4,7 @@ RedNib is a Rust terminal application for reviewing proposed changes on Linux an
 
 Start with a queue of review requests, read the diff, and submit feedback from the terminal. Reviewers can ask an agent to check a change against their usual criteria and instructions specific to that review. The reviewer controls what gets published. Manual review works independently of agent setup.
 
-The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next comes GitLab with Claude Code on macOS. Standalone Codex support follows.
+The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next comes GitLab with Claude Code on macOS. Direct standalone Codex support is deferred beyond V1.
 
 ## Project status
 
@@ -368,6 +368,7 @@ For live verification, repeat locally in Ghostty and over SSH, with and without 
 4. Click, double-click, scroll over Files and drag a divider. Toggle capture with `m` and try native text selection. Quit and check the shell cursor and input.
 
 - [Reviewer experience and command palette](docs/experience.md)
+- [V1 scope and implementation milestones](docs/roadmap.md)
 - [Visual design and terminal interaction](docs/interaction.md)
 - [Rust architecture and functional programming principles](docs/architecture.md)
 - [Performance budgets and investigation](docs/performance.md)
