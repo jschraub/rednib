@@ -47,6 +47,9 @@ impl Stack {
     pub fn capture(rows: &[&Pull]) -> Option<Self> {
         let first = rows.first()?;
         let stack = first.stack.as_ref()?;
+        if stack.origin != rednib_core::inbox::StackOrigin::Native {
+            return None;
+        }
         if !repository(&first.repo)
             || first.repo_id == 0
             || rows.len() < 2
@@ -68,6 +71,7 @@ impl Stack {
             if row.repo != first.repo
                 || row.repo_id != first.repo_id
                 || row.outcome.is_some()
+                || m.origin != stack.origin
                 || m.id != stack.id
                 || m.number != stack.number
                 || m.position as usize != index + 1
@@ -165,6 +169,7 @@ fn cumulative_diff_requires_the_same_complete_chain_on_both_sides() {
             revision: sha(head),
             target_revision: sha(base),
             stack: Some(rednib_core::inbox::Membership {
+                origin: Default::default(),
                 id: 50,
                 number: 40,
                 size: 3,
@@ -176,6 +181,9 @@ fn cumulative_diff_requires_the_same_complete_chain_on_both_sides() {
         });
     }
     let capture = |rows: &[Pull]| Stack::capture(&rows.iter().collect::<Vec<_>>());
+    let mut derived = rows.clone();
+    derived[0].stack.as_mut().unwrap().origin = rednib_core::inbox::StackOrigin::Inferred;
+    assert!(capture(&derived).is_none());
     assert!(capture(&rows[1..]).is_none());
     let stack = capture(&rows).unwrap();
     let native = json!({"id":50,"number":40,"open":true,"base":{"ref":"main"},"pull_requests":rows.iter().map(|p|json!({

@@ -20,6 +20,9 @@ def capture(binary):
         parent = dict(head, repo=parent["repo"])
     with tempfile.TemporaryDirectory() as home, recording_host("stack") as host:
         host.stack = list(reversed(rows))
+        if "--inferred" in sys.argv:
+            for row in host.stack:
+                del row["stack"]
         if "--pin" in sys.argv:
             host.stack.append(dict(pull, id=89, number=8, title="Update keyboard help"))
         args = [binary.resolve(), "--ignored", "--exact", "manual_review", "--nocapture"]
@@ -31,6 +34,11 @@ def capture(binary):
                 view.update(data)
                 return view
             inbox = screen()
+            if "--inferred" in sys.argv:
+                assert ("Inferred Stack #9" in inbox.text()) == (binary == Path(sys.argv[2])), inbox.text()
+                os.write(fd, b"q")
+                assert not host.writes
+                return {"inferred": inbox.image()}
             if "--combined" in sys.argv:
                 data += step(fd, b"\r")
                 data = completed(fd, data, lambda d: b"example.rs" in d)

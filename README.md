@@ -32,6 +32,16 @@ In the PR inbox, **✎** between the number and title marks a draft. With icons 
 
 GitHub reports native stack order. Click the stack label or choose **Toggle stack navigator** in Commands to fold the group. Filtering reveals matching members. **Pin or unpin stack** moves the group as a unit. `P` still pins just the highlighted PR.
 
+To group open changes yourself, list their numbers in review order under the host and repository. RedNib labels these stacks **Local**. Native GitHub membership takes priority. Missing members and overlapping lists leave accessible changes available individually.
+
+```toml
+[workspace.stacks]
+"github.com/studio/editor" = [[9, 10, 11], [20, 21]]
+"gitlab.com/studio/tools/editor" = [[42, 45]]
+```
+
+**Inferred** stacks require matching source and target branch names and the same parent commit in one project. RedNib drops ambiguous chains on refresh. Local and inferred groups are navigation aids. They grant no additional access and cannot authorize a combined comparison.
+
 Press Enter on a collapsed stack or choose **Continue stack review** to open the first visible member without a completed local review for the current head, target commit and parent branch. Expand the stack to open a specific PR. **Stack overview** shows the visible members, branches and saved review progress. It reads local snapshots, so refresh the inbox after a restack.
 
 In a diff, **Toggle stack navigator** shows adjacent members above Files. Use `{` and `}` for the previous and next member. These shortcuts stop at gaps in the current inbox. `<` and `>` still switch local review tabs. Each PR keeps its own feedback and verdict.

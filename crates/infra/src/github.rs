@@ -744,6 +744,7 @@ fn membership(raw: serde_json::Value) -> Option<rednib_core::inbox::Membership> 
         return None;
     }
     Some(rednib_core::inbox::Membership {
+        origin: Default::default(),
         id: s.id,
         number: s.number,
         position: s.position,
