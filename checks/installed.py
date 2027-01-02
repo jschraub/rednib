@@ -150,11 +150,11 @@ def batch(test, live=False, stack=False, capture=False):
         print("Confirmed two inbox reviews, durable findings and zero host writes")
 
 
-def skill_flow(test, capture=False):
+def skill_flow(test, capture=False, preset="standard"):
     args = [test, "--ignored", "--exact", "manual_review", "--nocapture"]
     with tempfile.TemporaryDirectory() as directory, recording_host("agent") as host, service(Path(directory), False):
         home = Path(directory)
-        config(home, '[review]\nagent="opencode"\nmodel="openai/fixture"\n')
+        config(home, f'[keyboard]\npreset="{preset}"\n[review]\nagent="opencode"\nmodel="openai/fixture"\n')
         (home / "mode").write_text("skill-flow")
         with session(args, home, port=host.server_port, opencode="fake") as (fd, _, data):
             headers[fd] = bytearray(data)
@@ -168,6 +168,11 @@ def skill_flow(test, capture=False):
             step(fd, b"\r")
             assert not (home / "requests").exists()
             completed(fd, step(fd, b"\x07"), lambda d: b"Pending" in d)
+            if not capture:
+                from terminal import multiline_editor
+                step(fd,b"e")
+                multiline_editor(fd)
+                step(fd,b"\x1b")
             step(fd, b"a")
             if capture == "revision":
                 step(fd, b"e")
@@ -238,6 +243,7 @@ def verify(live):
     if not live:
         ask_from_code(test)
         skill_flow(test)
+        skill_flow(test,preset="vim")
         batch(test)
         batch(test,stack=True)
     with tempfile.TemporaryDirectory() as directory, recording_host("agent") as host, service(Path(directory),live):

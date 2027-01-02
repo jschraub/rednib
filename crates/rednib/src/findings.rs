@@ -2082,7 +2082,7 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
         KeyCode::PageDown,
         KeyCode::PageUp,
         KeyCode::Up,
-        KeyCode::Enter,
+        KeyCode::Esc,
     ] {
         controls.findings_key(&open, key);
     }

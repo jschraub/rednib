@@ -77,6 +77,10 @@ The [keyboard walkthrough](https://github.com/jschraub/rednib/issues/12) and [as
 
 Skip empty alignment rows for keyboard, mouse and range selection. A blank source line with a line number remains selectable. On a horizontal move into a gap, land on the nearest visible source line. Returning immediately restores the original selection. After vertical movement, use the new location. If a pane has no source lines, skip it. Support [all annotation destinations on either revision](sessions.md#inspect-code-and-annotate).
 
+In comments, notes, questions, proposed wording, summaries and skill edits, Enter inserts a newline. Use arrows, Home and End on logical lines. Hold Shift to extend a selection, `Ctrl+A` to select everything, `Ctrl+Z` to undo and `Ctrl+Y` to redo. A multiline paste is one edit. `Ctrl+P` opens editing commands. Esc closes Commands without touching the selection.
+
+`Ctrl+S` saves annotations locally. In wording and summary editors, `Ctrl+S` or Esc returns the edited text to preview. **Add to review** or **Approve locally** is a separate decision. Preview edits live in memory until approved. In a skill edit, Esc cancels and `Ctrl+S` saves the recommendation. `Ctrl+K` keeps a separate revision after a conflict.
+
 ### Items on a line
 
 Enter on any line in an anchor opens the attached item inline. Clicking a summary opens that exact item. Include unfinished text under its intended destination. With multiple types, show clickable tabs for the types present. Match tab, margin and summary colors. Bracket the active tab. Keep the box fixed at the original line, including when overlapping ranges end on different lines.

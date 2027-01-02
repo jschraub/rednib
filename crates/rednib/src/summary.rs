@@ -9,14 +9,14 @@ pub struct Panel {
     text: String,
     candidate: Option<String>,
     due: Option<Instant>,
-    editing: Option<usize>,
+    pub editing: Option<crate::editor::Text>,
     status: String,
     pub scroll: Reader,
 }
 impl Panel {
     pub fn keys(&self) -> &'static str {
         if self.editing.is_some() {
-            "[Ctrl+U] Clear  [Enter] New line  [Esc] Finish editing"
+            "[Enter] New line  [Ctrl+S] Review edits  [Esc] Keep in preview"
         } else if self.candidate.is_some() {
             "[Tab] Swap  [d] Drop alternative  [e] Edit  [Ctrl+S] Approve  [Esc] Cancel"
         } else {
@@ -26,8 +26,8 @@ impl Panel {
     pub fn text(&self) -> String {
         let r = &self.draft.request;
         let mut text = self.text.clone();
-        if let Some(i) = self.editing {
-            text.insert(i, '▏')
+        if let Some(edit) = &self.editing {
+            text = edit.display(&text, false)
         }
         format!(
             "{} · Selected comments: {}\n{}\n\nSummary to approve\n{}\n\n{}Writer input · {}\n{}\n{}",
@@ -49,9 +49,8 @@ impl Panel {
         self.reply = None;
         self.due = None;
         let value = value.replace("\r\n", "\n").replace('\r', "\n");
-        if let Some(i) = &mut self.editing {
-            self.text.insert_str(*i, &value);
-            *i += value.len();
+        if let Some(edit) = &mut self.editing {
+            edit.insert(&mut self.text, &value, usize::MAX);
         } else {
             self.draft.request.extra = Some(value);
             self.status = "Extra context included · x removes it".into();
@@ -169,25 +168,15 @@ impl Controls {
         };
         let p = self.summary.as_mut().unwrap();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if let Some(i) = &mut p.editing {
+        if let Some(edit) = &mut p.editing {
             match key.code {
                 Esc => p.editing = None,
-                Char('u') if ctrl => {
-                    p.text.clear();
-                    *i = 0
-                }
-                Left | Backspace if *i > 0 => {
-                    *i = p.text[..*i].char_indices().next_back().unwrap().0;
-                    if key.code == Backspace {
-                        p.text.remove(*i);
-                    }
-                }
-                Right if *i < p.text.len() => *i += p.text[*i..].chars().next().unwrap().len_utf8(),
-                Char(c) if !ctrl => p.paste(&c.to_string()),
-                Enter => p.paste("\n"),
+                Char('s') if ctrl => p.editing = None,
                 PageDown => p.scroll.move_by(5),
                 PageUp => p.scroll.move_by(-5),
-                _ => (),
+                _ => {
+                    edit.key(&mut p.text, key, usize::MAX);
+                }
             }
             return;
         }
@@ -215,7 +204,7 @@ impl Controls {
             Char('e') => {
                 p.reply = None;
                 p.due = None;
-                p.editing = Some(p.text.len());
+                p.editing = Some(crate::editor::Text::end(&p.text));
                 p.status = "Review the edited summary before saving".into()
             }
             Tab => {
@@ -304,9 +293,21 @@ fn simulated_summary_preserves_manual_edits_and_requires_approval() {
     assert!(p.text().contains("## Requested changes\n\nI have feedback"));
     c.summary_key(Char('g').into());
     c.summary_key(Char('e').into());
-    assert!(c.summary.as_ref().unwrap().keys().contains("Finish"));
+    assert!(c.summary.as_ref().unwrap().keys().contains("Review edits"));
+    for key in ["Ctrl+U", "Ctrl+K"] {
+        let mut settings = rednib_infra::settings::Keyboard::default();
+        settings.code.insert("Commands".into(), vec![key.into()]);
+        c.map = crate::keys::Keymap::resolve(&settings).unwrap();
+        assert_eq!(c.palette_keys(&app), ["Ctrl+P"]);
+    }
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    term.draw(|f| crate::ui::draw(f, &app, &mut c, &mut Default::default()))
+        .unwrap();
+    assert!(c.modal_actions().iter().any(|a| a.label == "Review edits"));
     c.summary_key(ctrl('u'));
     c.summary_key(ctrl('s'));
+    assert!(c.summary.as_ref().unwrap().editing.is_none());
+    c.summary_key(Char('e').into());
     for key in [Char('é'), Left, Right, Backspace, Enter, PageUp, PageDown] {
         c.summary_key(key.into());
     }
