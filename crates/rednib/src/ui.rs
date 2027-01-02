@@ -657,6 +657,10 @@ fn inbox(
             lines.push(Line::from(safe(&c.title)).bold());
         }
         lines.push(Line::from(safe(&c.status)).italic());
+        if let Some(summary) = &controls.stack_preview {
+            lines.push(Line::default());
+            lines.extend(summary.lines().map(|line| Line::from(safe(line))));
+        }
         lines.push(Line::default());
         lines.extend(description_lines(&c.description));
         lines.push(Line::default());

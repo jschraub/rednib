@@ -335,6 +335,9 @@ fn display_ages_keep_filters_in_days() {
     assert_eq!(timestamp_age("", 0), None);
 }
 impl Pull {
+    pub fn since_update(&self, now: i64) -> Option<i64> {
+        elapsed(&self.updated, now)
+    }
     pub fn age(&self, now: i64) -> Option<i64> {
         elapsed(&self.created, now).map(|seconds| seconds / 86400)
     }
