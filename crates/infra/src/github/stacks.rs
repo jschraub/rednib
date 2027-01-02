@@ -127,6 +127,36 @@ impl Stack {
         }
         Ok(())
     }
+    /// A single matching patch is only proof if no other member touched
+    /// either name and all intermediate comparisons are complete.
+    pub fn origin(
+        &self,
+        api: &Github,
+        patch: &rednib_core::comparison::Patch,
+    ) -> Result<Option<u64>, Failure> {
+        self.verify(api)?;
+        let mut found = None;
+        for member in &self.expected.pull_requests {
+            let diff = api.compare(&self.repo, member.base.sha.id(), member.head.sha.id())?;
+            if diff.pins.target != diff.pins.base || diff.truncated {
+                return Ok(None);
+            }
+            for file in diff.files {
+                let touches = |path: &str| {
+                    path == patch.filename || patch.previous_filename.as_deref() == Some(path)
+                };
+                if touches(&file.filename) || file.previous_filename.as_deref().is_some_and(touches)
+                {
+                    if found.is_some() || file != *patch || file.patch.is_none() {
+                        return Ok(None);
+                    }
+                    found = Some(member.number);
+                }
+            }
+        }
+        self.verify(api)?;
+        Ok(found)
+    }
     pub fn comparison(&self, api: &Github) -> Result<Comparison, Failure> {
         self.verify(api)?;
         let members = &self.expected.pull_requests;
@@ -205,6 +235,39 @@ fn cumulative_diff_requires_the_same_complete_chain_on_both_sides() {
     let mut changed = native.clone();
     changed["pull_requests"][1]["head"]["sha"] = sha("e").into();
     let moved = changed.to_string();
+    let patch =
+        |status: &str, text: &str| json!({"filename":"main.rs","status":status,"patch":text});
+    let response = |base: &str, files: Vec<serde_json::Value>| {
+        json!({"base_commit":{"sha":sha(base)},"merge_base_commit":{"sha":sha(base)},"files":files})
+            .to_string()
+    };
+    let added = patch("added", "@@ -0,0 +1 @@\n+old");
+    let first = response("a", vec![added.clone()]);
+    let second = response("b", vec![patch("modified", "@@ -1 +1 @@\n-old\n+new")]);
+    let third = response("c", vec![patch("removed", "@@ -1 +0,0 @@\n-new")]);
+    let file = serde_json::from_value(added).unwrap();
+    let b = response("b", vec![]);
+    let c = response("c", vec![]);
+    assert_eq!(
+        stack.origin(&api(vec![who, &valid, &first, &b, &c, &valid]), &file),
+        Ok(Some(10))
+    );
+    assert_eq!(
+        stack.origin(&api(vec![who, &valid, &first, &b, &c, &moved]), &file),
+        Err(Failure::Mismatch)
+    );
+    assert_eq!(
+        stack.origin(&api(vec![who, &valid, &first, &second]), &file),
+        Ok(None)
+    );
+    assert_eq!(
+        stack.origin(&api(vec![who, &valid, &body, &b, &third]), &file),
+        Ok(None)
+    );
+    assert_eq!(
+        stack.origin(&api(vec![who, &valid, &body, &b, &c, &valid]), &file),
+        Ok(None)
+    );
     assert_eq!(
         stack.comparison(&api(vec![who, &valid, &body, &moved])),
         Err(Failure::Mismatch)
@@ -216,6 +279,10 @@ fn cumulative_diff_requires_the_same_complete_chain_on_both_sides() {
     let mut divergent = compare;
     divergent["merge_base_commit"]["sha"] = sha("f").into();
     let divergent = divergent.to_string();
+    assert_eq!(
+        stack.origin(&api(vec![who, &valid, &divergent]), &file),
+        Ok(None)
+    );
     assert_eq!(
         stack.comparison(&api(vec![who, &valid, &divergent])),
         Err(Failure::Mismatch)

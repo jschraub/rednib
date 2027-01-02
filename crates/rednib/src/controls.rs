@@ -48,6 +48,7 @@ pub enum Command {
     PinStack,
     StackOverview,
     StackDiff,
+    StackOrigin,
     ContinueStack,
     StackStep(bool),
     AnalyzeSkills,
@@ -114,7 +115,7 @@ impl Binding {
                 "Review"
             }
             Find | FindChange | FindRepo | Next | Previous => "Search",
-            Fold | Split | DiffSigns | AnnotationHints => "Diff",
+            Fold | Split | DiffSigns | AnnotationHints | StackOrigin => "Diff",
             Explore("threads") => "Discussions",
             Explore("submit" | "mark all and submit") => "Submission",
             Explore(
@@ -149,6 +150,9 @@ impl Binding {
             StackStep(_) => "Move one position in the stack. Leave review tabs unchanged.",
             StackOverview => "Inspect stack order, dependencies and saved review progress.",
             StackDiff => "Read the combined changes from the stack base to its tip.",
+            StackOrigin => {
+                "Compare this file with each pinned stack member to identify its changed lines."
+            }
             ContinueStack => {
                 "Open the first visible member without a completed review at its current revision."
             }
@@ -331,6 +335,9 @@ impl Binding {
                 Some("No adjacent stack member in this view")
             }
             Command::StackDiff if pane.is_none() => Some("Open a stack member first"),
+            Command::StackOrigin if pane.is_none() || !controls.explorer.can_identify() => {
+                Some("Open a current combined stack diff first")
+            }
             Command::StackStep(_) | Command::StackDiff
                 if controls.sending() || controls.explorer.preview.is_some() =>
             {
@@ -508,6 +515,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         (Stack,"Toggle stack navigator","expand collapse files",""),
         (StackOverview,"Stack overview","dependencies progress discussions findings",""),
         (StackDiff,"Combined stack diff","base tip comparison read only",""),
+        (StackOrigin,"Identify stack origin","combined file attribution member",""),
         (ContinueStack,"Continue stack review","next unfinished resume",""),
         (PinStack,"Pin or unpin stack","group favorite priority",""),
         (StackStep(false),"Previous stack member","parent pull request","{"),
@@ -1447,6 +1455,13 @@ impl Controls {
             Command::Stack => self.stack_expanded = !self.stack_expanded,
             Command::StackOverview => self.stack_request = Some(StackRequest::Overview),
             Command::StackDiff => self.stack_request = Some(StackRequest::Combined),
+            Command::StackOrigin => {
+                let row = &app.changes[app.state.index(&app.changes).unwrap()];
+                self.notice = self
+                    .explorer
+                    .identify(app.state.review.as_ref().unwrap(), row)
+                    .unwrap_or_else(str::to_owned);
+            }
             Command::ContinueStack => self.submitted = Some("continue stack".into()),
             Command::Review(Action::Open)
                 if app.state.review.is_none()

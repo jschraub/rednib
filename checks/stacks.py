@@ -39,13 +39,13 @@ def capture(binary):
                 os.write(fd, b"q")
                 assert not host.writes
                 return {"inferred": inbox.image()}
-            if "--combined" in sys.argv:
+            if "--combined" in sys.argv or "--origin" in sys.argv:
                 data += step(fd, b"\r")
                 data = completed(fd, data, lambda d: b"example.rs" in d)
                 for ch in b"\x10combined stack diff":
                     data += step(fd, bytes([ch]))
                 after = binary == Path(sys.argv[2])
-                if after:
+                if after or "--origin" in sys.argv:
                     data += step(fd, b"\r")
                     def combined(d):
                         current = Screen()
@@ -53,6 +53,16 @@ def capture(binary):
                         return "Combined / Read-only" in current.text() and "dddddddd" in current.text()
                     data = completed(fd, data, combined)
                     assert host.compares[-1].endswith(base + "..." + "d"*40)
+                if "--origin" in sys.argv and after:
+                    host.single_origin = True
+                    for ch in b"\x10identify stack origin\r":
+                        data += step(fd, bytes([ch]))
+                    def identified(d):
+                        current = Screen()
+                        current.update(d + FRAME)
+                        return "Changed lines from #9" in current.text()
+                    data = completed(fd, data, identified)
+                    assert len(host.compares) >= 5
                 view = screen()
                 data += step(fd, b"\x1b")
                 assert "Stack 1/3" in screen().text(), screen().text()
