@@ -50,6 +50,10 @@ Choose **Combined stack diff** inside a member to inspect the changes from the s
 
 In the combined diff, choose **Identify stack origin** to compare the open file against each pinned member. RedNib identifies a PR only when its patch matches exactly and no other member touched either filename. Otherwise, choose the member and line yourself. Esc cancels the lookup.
 
+To keep feedback while you decide where it belongs, select the combined lines and choose **Save private stack note**. RedNib returns to the original member. Ctrl+S saves the note privately with its combined location. Find the local review ID in the header and the note’s item number in the annotations list.
+
+Open the destination member, select a line or range and choose **Place stack note**. Enter the source local review ID and item number. Both reviews must belong to the same reviewer, workspace, repository and native stack. The source review must still be open or paused. Check the wording before saving the new comment with Ctrl+S. The original note stays private. Publication still needs a separate preview and confirmation.
+
 For a complete native GitHub stack, choose **Agent review with stack context** from the inbox. Inspect every revision and patch list before pressing Enter. Each OpenCode review receives the other members’ listed patches as background. Only the primary PR supplies its title, description and findings locations. RedNib checks stack membership again before each request. The limit is 16 members and 512 KiB of patch text and paths in total. Use `A` for independent reviews.
 
 Press **Ctrl+P** or click **Commands** at the top right, beside the agent status. Narrow screens show just the clickable shortcut. Type words in any order to search names, descriptions, categories and shortcuts. Use **Tab** and **Shift+Tab** to cycle through matching categories, or click the category beside the search field. **Ctrl+U** clears the search. **Esc** cancels.

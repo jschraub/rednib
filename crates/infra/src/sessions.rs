@@ -110,6 +110,32 @@ impl Journal {
     pub fn unfinished(&self, reviewer: &str, c: &Change) -> io::Result<Option<i64>> {
         self.db.query_row("SELECT id FROM reviews WHERE reviewer=? AND repo=? AND proposal=? AND state IN ('open','paused')",params![reviewer,c.project,c.id.to_string()],|r|r.get(0)).optional().map_err(Error::other)
     }
+    pub fn stack_note(
+        &self,
+        reviewer: &str,
+        repo: &str,
+        stack: u64,
+        id: i64,
+        index: usize,
+    ) -> io::Result<String> {
+        use rednib_core::{annotation::Destination, reconcile::Placement};
+        let work: Option<String> = self.db.query_row(
+            "SELECT work FROM reviews WHERE id=? AND reviewer=? AND repo=? AND state IN ('open','paused')",
+            params![id,reviewer,repo], |r| r.get(0)).optional().map_err(Error::other)?;
+        let missing =
+            || Error::other("Choose a saved stack note from an open review in this stack");
+        let work: Work = serde_json::from_str(&work.ok_or_else(missing)?).map_err(Error::other)?;
+        let item = work
+            .items
+            .get(index)
+            .filter(|item| {
+                item.destination == Destination::Note
+                    && item.placement == Some(Placement::Stack(stack))
+                    && !work.unfinished.iter().any(|(slot, _)| *slot == Some(index))
+            })
+            .ok_or_else(missing)?;
+        Ok(item.text.clone())
+    }
     pub fn gitlab_review(&self, id: i64) -> io::Result<bool> {
         self.db
             .query_row(

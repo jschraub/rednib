@@ -100,6 +100,9 @@ pub struct Item {
     pub copied_from: Option<usize>,
 }
 impl Item {
+    pub fn stack_note(&self) -> bool {
+        matches!(self.placement, Some(crate::reconcile::Placement::Stack(_)))
+    }
     pub fn covers(&self, a: &crate::source::Anchor<'_>) -> bool {
         let loc = self.location();
         matches!(

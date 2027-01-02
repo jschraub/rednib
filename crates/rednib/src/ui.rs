@@ -2197,6 +2197,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         clear_overlay(frame, area);
         let a = e.item.location();
         let label = match e.item.replacement {
+            None if e.item.stack_note() => "Private stack note",
             Some(true) => "Included replacement",
             Some(false) => "Excluded replacement",
             None => e.item.destination.label(),
@@ -2217,7 +2218,8 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let actions = controls.modal_actions();
-        let count = if e.preview || e.normal || e.item.replacement.is_some() {
+        let count = if e.preview || e.normal || e.item.replacement.is_some() || e.item.stack_note()
+        {
             2
         } else {
             3

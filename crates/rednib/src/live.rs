@@ -3357,6 +3357,110 @@ fn refresh_during_composition_keeps_the_pinned_view() {
 }
 
 #[cfg(test)]
+fn check_stack_note(app: &mut App, c: &mut Controls, pulls: &[Pull]) {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rednib_core::annotation::Destination;
+    let mut target = app.changes[0].clone();
+    target.id = pulls[1].id;
+    target.number = Some(pulls[1].number);
+    target.target = pulls[1].target.clone();
+    let diff = target.comparison.as_mut().unwrap();
+    diff.pins.target = pulls[1].target_revision.clone().try_into().unwrap();
+    diff.pins.head = pulls[1].revision.clone().try_into().unwrap();
+    diff.files[1].patch = Some("@@ -1 +1 @@\n-old\n+new".into());
+    target.files[1] = diff.files[1].diff();
+    c.explorer.access.as_mut().unwrap().pull = pulls[0].clone();
+    let view = app.state.review.as_mut().unwrap();
+    view.line = 0;
+    let row = &mut app.changes[0];
+    let run = |c: &mut Controls, row: &mut Change, view: &mut rednib_core::Review, cmd: &str| {
+        c.local_action(row, view, cmd)
+    };
+    run(c, row, view, "stack-note").unwrap();
+    c.edit_key(KeyCode::Tab.into());
+    let editor = c.local.editor.as_mut().unwrap();
+    assert_eq!(editor.item.destination, Destination::Note);
+    editor.insert("Check the final integration");
+    let save = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    c.edit_key(save);
+    let source = c.local.active.as_ref().unwrap();
+    let id = source.id;
+    let original = source.work.items.clone();
+    assert!(original[0].stack_note());
+    let notes = crate::groups::Groups::collect(&source.work, row, view, true).unwrap();
+    assert!(notes.text(&source.work).contains("Place stack note"));
+    assert!(
+        !source
+            .work
+            .selection
+            .includes(&source.work, 1, &original[0])
+    );
+    for cmd in [
+        "general 1",
+        "relocate 1",
+        "convert 1 comment",
+        "copy 1 comment",
+    ] {
+        assert!(run(c, row, view, cmd).is_err());
+    }
+    c.local = Default::default();
+    c.explorer.access.as_mut().unwrap().pull = pulls[1].clone();
+    let mut cursor = rednib_core::Review {
+        open: 1,
+        line: 1,
+        ..Default::default()
+    };
+    let place = format!("stack-place {id} 1");
+    for cmd in [
+        "stack-note",
+        "stack-place",
+        "stack-place a 1",
+        "stack-place 1 0",
+        "stack-place 999 1",
+    ] {
+        assert!(run(c, &mut target, &mut cursor, cmd).is_err(), "{cmd}");
+    }
+    c.explorer.stack_changed = true;
+    assert!(run(c, &mut target, &mut cursor, &place).is_err());
+    c.explorer.stack_changed = false;
+    target.number = None;
+    assert!(run(c, &mut target, &mut cursor, &place).is_err());
+    target.number = Some(pulls[1].number);
+    assert!(c.local.active.is_none());
+    run(c, &mut target, &mut cursor, &place).unwrap();
+    let draft = &c.local.editor.as_ref().unwrap().item;
+    assert_eq!(draft.text, original[0].text);
+    assert_eq!(draft.destination, Destination::Comment);
+    assert_eq!(draft.original.source, "new");
+    assert_eq!(
+        draft.original.revision.as_deref(),
+        Some(pulls[1].revision.as_str())
+    );
+    c.edit_key(save);
+    let db = c.local.db.as_ref().unwrap();
+    assert_eq!(db.load(id).unwrap().work.items, original);
+    for (who, repo, stack) in [
+        ("github:8", "team/api", 42),
+        ("github:7", "team/api", 43),
+        ("github:7", "other/api", 42),
+    ] {
+        assert!(db.stack_note(who, repo, stack, id, 0).is_err());
+    }
+    let dest = c.local.active.as_ref().unwrap();
+    assert_ne!(dest.id, id);
+    assert_eq!(dest.work.items.len(), 1);
+    assert!(dest.work.records.is_empty());
+    run(c, &mut target, &mut cursor, "general 1").unwrap();
+    run(c, &mut target, &mut cursor, "copy 1 note").unwrap();
+    assert_eq!(
+        c.local.editor.as_ref().unwrap().item.destination,
+        Destination::Note
+    );
+    c.local = Default::default();
+    c.explorer.access.as_mut().unwrap().pull = pulls[0].clone();
+}
+
+#[cfg(test)]
 fn check_combined(live: &mut Live, app: &mut App, c: &mut Controls) {
     use crate::controls::Command;
     live.pulls = [("main", "one", "a", "b"), ("one", "two", "b", "c")]
@@ -3383,7 +3487,10 @@ fn check_combined(live: &mut Live, app: &mut App, c: &mut Controls) {
             ..Default::default()
         })
         .collect();
+    let pinned = app.changes[0].clone();
     live.render(app);
+    app.changes[0].files = pinned.files;
+    app.changes[0].comparison = pinned.comparison;
     let original = app.changes[0].clone();
     let wait = |app: &mut App, c: &mut Controls| {
         let start = std::time::Instant::now();
@@ -3438,7 +3545,7 @@ fn check_combined(live: &mut Live, app: &mut App, c: &mut Controls) {
             .collect::<String>()
             .contains("Combined")
     );
-    assert!(c.explorer.back(app));
+    check_stack_note(app, c, &live.pulls);
     assert_eq!(app.changes[0], original);
     open(live, app, c);
     app.state.selected = Some(32);

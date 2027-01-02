@@ -1305,7 +1305,7 @@ impl Controls {
                 {
                     add(F(4), "F4", "Ask now");
                 }
-                if e.item.replacement.is_none() {
+                if e.item.replacement.is_none() && !e.item.stack_note() {
                     add(Tab, "Tab", "Destination")
                 }
             }

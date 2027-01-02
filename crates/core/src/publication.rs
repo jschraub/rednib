@@ -187,7 +187,7 @@ impl Selection {
             && item.replacement != Some(false)
             && !matches!(
                 item.placement,
-                Some(Placement::Addressed | Placement::Discarded)
+                Some(Placement::Addressed | Placement::Discarded | Placement::Stack(_))
             )
             && !matches!(item.link, Some(Link::Imported(_)))
             && !self.excluded.contains(&n)

@@ -9,6 +9,8 @@ mod feedback;
 pub use feedback::{Choice, Feedback, Followups, Impact};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Placement {
+    /// Private feedback on a cumulative diff, never a host position.
+    Stack(u64),
     At(Location),
     Uncertain,
     General,
