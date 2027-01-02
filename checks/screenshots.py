@@ -166,6 +166,10 @@ def gitlab(binary, open_diff=False, threads=False, submission=False):
                 if submission == "ready":
                     for key in (b"\x10", *map(lambda ch: bytes([ch]), b"comment only"), b"\r"):
                         data += step(fd, key)
+                if submission == "single":
+                    for key in (*map(lambda ch: bytes([ch]), b":post 1"), b"\r"):
+                        data += step(fd, key)
+                    data = completed(fd, data, lambda d: "Discussions updated" in header(d, target=2))
             screen.update(data)
             if threads or submission:
                 step(fd,b"\x1b")
@@ -203,6 +207,7 @@ if __name__ == "__main__":
     parser.add_argument("--gitlab-threads", action="store_true", help="inspect simulated GitLab replies")
     parser.add_argument("--gitlab-submission", action="store_true", help="preview a simulated GitLab review")
     parser.add_argument("--gitlab-ready", action="store_true", help="select the explicit comment verdict")
+    parser.add_argument("--gitlab-single", action="store_true", help="preview one selected GitLab note")
     args = parser.parse_args()
     scene = gitlab if args.gitlab else capture
     if args.gitlab_diff:
@@ -213,6 +218,8 @@ if __name__ == "__main__":
         scene = lambda binary: gitlab(binary, True, submission=True)
     if args.gitlab_ready:
         scene = lambda binary: gitlab(binary, True, submission="ready")
+    if args.gitlab_single:
+        scene = lambda binary: gitlab(binary, True, submission="single")
     images = screenshots(args.binary, args.verify, scene)
     if args.before:
         before = screenshots(args.before, args.verify, scene)

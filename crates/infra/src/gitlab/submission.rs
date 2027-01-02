@@ -7,6 +7,7 @@ use rednib_core::{
 };
 use serde_json::{Value, json};
 mod send;
+mod single;
 pub use send::Client;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,6 +16,7 @@ pub struct Request {
     pub endpoint: String,
     pub body: Value,
     label: String,
+    operation: Option<rednib_core::publication::Operation>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
@@ -79,6 +81,20 @@ impl Plan {
             plan.problems
                 .push("Verify previous publication receipts first".into());
         }
+        if intent != &Intent::Review {
+            plan.header = format!(
+                "GitLab · {} !{} → {} · @{}\n{}\nOnly the selected action · review stays open\n",
+                source.project,
+                access.number,
+                d.target,
+                d.login,
+                pins.label()
+            );
+            if let Err(e) = plan.single(s, d, &prefix) {
+                plan.problems.push(e.into());
+            }
+            return plan;
+        }
         let verdict = match sel.verdict {
             Some(Verdict::Approve) => "Approve",
             Some(Verdict::Comment) => "Comment only · does not block merging",
@@ -135,6 +151,7 @@ impl Plan {
                 )
             };
             plan.requests.push(Request {
+                operation: None,
                 item: Some(n),
                 endpoint: format!("{prefix}/{endpoint}"),
                 body,
@@ -145,6 +162,7 @@ impl Plan {
             matches!(&r.outcome,rednib_core::publication::Outcome::Published(_)) && r.action.items.is_empty() &&
             matches!(&r.action.op,rednib_core::publication::Operation::Review{summary,..} if summary==&sel.summary)) {
             plan.requests.push(Request {
+                operation:None,
                 item: None,
                 endpoint: format!("{prefix}/notes"),
                 body: json!({"body":sel.summary}),
@@ -160,9 +178,6 @@ impl Plan {
                 }
                 .into(),
             );
-        }
-        if *intent != Intent::Review {
-            plan.problems.push("Single action unavailable".into());
         }
         if sel.outdated() {
             plan.problems
@@ -191,6 +206,7 @@ impl Plan {
                         .push("You already approved this merge request".into()),
                     (Some(false), _) => plan.problems.push("Project rules prevent approval".into()),
                     (Some(true), Some(false)) => plan.requests.push(Request {
+                        operation: None,
                         item: None,
                         endpoint: format!("{prefix}/approve"),
                         body: json!({"sha":d.head}),
