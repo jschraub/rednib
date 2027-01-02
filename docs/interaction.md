@@ -107,6 +107,8 @@ Offer external editing for substantial text, including criteria and writing guid
 
 Enable mouse support where available with a quick capture toggle. Click to focus, drag to select whole lines in code and allow word selection in text editors. Scroll the hovered pane without stealing focus. Support context menus by right click and keyboard. Share selection across input methods. Offer keyboard equivalents for resizing and reordering tabs, questions, summary items and saved views.
 
+In submission preview, click a verdict, **Item**, **Include** or **Exclude** to change the local plan. Publication still requires `F8`. In **Review setup**, click a setting to cycle it and **Cancel** to abandon changes. Choose **Choose offline content** in Commands to browse snapshot and download options. Downloads require typing `yes`. Scrolling Code pauses while a range is selected.
+
 Document terminal-native selection overrides. Copy original source without gutters, wrapping or annotations by default. Offer explicit copying of displayed diffs, paths, references, links, feedback and Markdown. Use system clipboard support where available and optional OSC 52 for explicit copy. Never read clipboard content automatically.
 
 ## Accessibility and prototype checks

@@ -1,4 +1,5 @@
 use crate::controls::{Command, Controls};
+use crossterm::event::KeyCode;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use rednib_app::App;
@@ -10,6 +11,10 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
+    Board(KeyCode),
+    Dialog(KeyCode),
+    Setup(u16),
+    Context(u16),
     Conversation(usize),
     Stack(u64),
     Member(u16),
@@ -63,8 +68,15 @@ impl Pointer {
         app: &mut App,
     ) -> ControlFlow<()> {
         use MouseEventKind::*;
+        if c.overlay() {
+            self.drag = None;
+            self.last = None;
+        }
         if c.board.visible && c.local.editor.is_none() && c.prompt.is_none() && c.dialog.is_none() {
             match event.kind {
+                Down(MouseButton::Left) if let Some((Target::Board(key), _)) = hits.at(event) => {
+                    c.board_key(key)
+                }
                 Down(MouseButton::Left)
                     if let Some((Target::Conversation(index), _)) = hits.at(event) =>
                 {
@@ -75,8 +87,17 @@ impl Pointer {
                         c.board.scroll = 0;
                     }
                 }
-                ScrollDown => c.board_key(crossterm::event::KeyCode::Down),
-                ScrollUp => c.board_key(crossterm::event::KeyCode::Up),
+                ScrollDown | ScrollUp
+                    if matches!(hits.at(event), Some((Target::Conversation(_), _))) =>
+                {
+                    c.board_key(if event.kind == ScrollDown {
+                        KeyCode::Down
+                    } else {
+                        KeyCode::Up
+                    })
+                }
+                ScrollDown => c.board.scroll = c.board.scroll.saturating_add(1),
+                ScrollUp => c.board.scroll = c.board.scroll.saturating_sub(1),
                 Down(MouseButton::Left)
                     if matches!(
                         hits.at(event),
@@ -157,6 +178,26 @@ impl Pointer {
         };
         let invoke = |app: &mut App, c: &mut Controls, a| c.invoke(app, Command::Review(a));
         match target {
+            Target::Board(_) => return ControlFlow::Continue(()),
+            Target::Dialog(key) => {
+                if wheel.is_none() {
+                    return c.key(app, key.into());
+                }
+            }
+            Target::Setup(row) | Target::Context(row) => {
+                if let Some(direction) = wheel {
+                    c.configuration
+                        .move_by(if direction == Action::Up { -1 } else { 1 });
+                } else {
+                    c.configuration.row = row;
+                    let key = if matches!(target, Target::Setup(_)) {
+                        KeyCode::Enter
+                    } else {
+                        KeyCode::Char(' ')
+                    };
+                    return c.key(app, key.into());
+                }
+            }
             Target::Skill(i) => {
                 let Some(p) = &mut c.skills else {
                     return ControlFlow::Continue(());
@@ -242,6 +283,14 @@ impl Pointer {
             }
             Target::Source(..) => {
                 if let Some(direction) = wheel {
+                    if app
+                        .state
+                        .review
+                        .as_ref()
+                        .is_some_and(|v| v.origin.is_some())
+                    {
+                        return ControlFlow::Continue(());
+                    }
                     let old = app.state.review.as_ref().map(|v| v.focus);
                     if let Some(v) = &mut app.state.review {
                         v.focus = Pane::Code;
@@ -320,6 +369,13 @@ impl Pointer {
             Target::Result(first) => {
                 let count = c.results(app).len();
                 let index = first + offset;
+                if wheel.is_none()
+                    && c.results(app)
+                        .get(index)
+                        .is_some_and(|b| b.disabled(app, c).is_some())
+                {
+                    return ControlFlow::Continue(());
+                }
                 if let Some(dialog) = &mut c.dialog {
                     match wheel {
                         Some(Action::Up) => dialog.selected = dialog.selected.saturating_sub(1),
@@ -412,6 +468,141 @@ impl Pointer {
 mod tests {
     use super::*;
     use rednib_infra::Demo;
+    #[test]
+    fn pointer_uses_the_current_dialog_and_never_confirms_downloads() {
+        use MouseEventKind::*;
+        let mut a = App::load(&Demo);
+        let _ = a.dispatch(Action::Open);
+        let mut c = Controls::default();
+        let mut p = Pointer::default();
+        let mut hits = Hits::default();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        let mut draw = |a: &App, c: &mut Controls, hits: &mut Hits| {
+            term.draw(|f| crate::ui::draw(f, a, c, hits)).unwrap();
+        };
+        let click = Down(MouseButton::Left);
+        let send =
+            |p: &mut Pointer, hits: &Hits, c: &mut Controls, a: &mut App, target: Target, kind| {
+                let rect = hits.0.iter().find(|(_, t)| *t == target).unwrap().0;
+                let _ = p.handle(
+                    MouseEvent {
+                        column: rect.x,
+                        row: rect.y,
+                        kind,
+                        modifiers: crossterm::event::KeyModifiers::NONE,
+                    },
+                    hits,
+                    c,
+                    a,
+                );
+            };
+        c.open_setup(&a);
+        draw(&a, &mut c, &mut hits);
+        for kind in [ScrollDown, ScrollUp, click] {
+            send(&mut p, &hits, &mut c, &mut a, Target::Setup(1), kind);
+        }
+        assert!(c.setup.as_ref().unwrap().draft.review.depth.is_some());
+        send(
+            &mut p,
+            &hits,
+            &mut c,
+            &mut a,
+            Target::Dialog(KeyCode::Esc),
+            click,
+        );
+        assert!(c.setup.is_none());
+        let dir = tempfile::tempdir().unwrap();
+        c.config = Some(dir.path().join("config.toml"));
+        std::fs::write(c.config.as_ref().unwrap(), "").unwrap();
+        c.reload();
+        c.findings.demo = true;
+        c.open_context(&a);
+        draw(&a, &mut c, &mut hits);
+        send(&mut p, &hits, &mut c, &mut a, Target::Context(0), click);
+        assert!(c.local.approval.is_none());
+        let _ = c.key(&mut a, KeyCode::Esc.into());
+        let _ = c.invoke(&mut a, Command::Palette);
+        c.dialog.as_mut().unwrap().query = "Choose offline content".into();
+        let menu = c.results(&a)[0].command;
+        let _ = c.invoke(&mut a, menu);
+        assert_eq!(c.results(&a).len(), 5);
+        c.dialog.as_mut().unwrap().query = "Save offline discussions".into();
+        draw(&a, &mut c, &mut hits);
+        send(&mut p, &hits, &mut c, &mut a, Target::Result(0), click);
+        draw(&a, &mut c, &mut hits);
+        assert!(c.argument.as_ref().unwrap().confirming());
+        send(
+            &mut p,
+            &hits,
+            &mut c,
+            &mut a,
+            Target::Dialog(KeyCode::Enter),
+            ScrollDown,
+        );
+        send(
+            &mut p,
+            &hits,
+            &mut c,
+            &mut a,
+            Target::Dialog(KeyCode::Esc),
+            click,
+        );
+        assert!(c.argument.is_none() && c.submitted.is_none());
+        let _ = c.invoke(&mut a, Command::Help);
+        draw(&a, &mut c, &mut hits);
+        send(
+            &mut p,
+            &hits,
+            &mut c,
+            &mut a,
+            Target::Dialog(KeyCode::Esc),
+            click,
+        );
+        assert!(c.dialog.is_none());
+        let _ = c.invoke(&mut a, Command::Palette);
+        let index = c
+            .results(&a)
+            .iter()
+            .position(|b| b.disabled(&a, &c).is_some())
+            .unwrap();
+        hits.clear();
+        let rect = Rect::new(2, 3, 4, 1);
+        hits.add(rect, Target::Result(index));
+        send(&mut p, &hits, &mut c, &mut a, Target::Result(index), click);
+        assert!(c.dialog.take().is_some());
+        let source = Target::Source(0, rednib_core::source::Side::After);
+        hits.add(rect, source);
+        a.state.review.as_mut().unwrap().origin = Some(0);
+        send(&mut p, &hits, &mut c, &mut a, source, ScrollDown);
+        assert_eq!(a.state.review.as_ref().unwrap().origin, Some(0));
+        a.state.review.as_mut().unwrap().origin = None;
+        send(&mut p, &hits, &mut c, &mut a, source, ScrollDown);
+        c.board.visible = true;
+        for target in [Target::Conversation(0), Target::Board(KeyCode::Esc)] {
+            hits.add(rect, target);
+            for kind in [ScrollDown, ScrollUp] {
+                send(&mut p, &hits, &mut c, &mut a, target, kind);
+            }
+        }
+        send(
+            &mut p,
+            &hits,
+            &mut c,
+            &mut a,
+            Target::Board(KeyCode::Esc),
+            click,
+        );
+        assert!(!c.board.visible);
+        send(
+            &mut p,
+            &hits,
+            &mut c,
+            &mut a,
+            Target::Board(KeyCode::Esc),
+            click,
+        );
+        assert!(a.state.review.is_some());
+    }
     #[test]
     fn row_boundaries_activation_and_hover_scroll() {
         let mut a = App::load(&Demo);

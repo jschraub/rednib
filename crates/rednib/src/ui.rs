@@ -2,6 +2,7 @@ mod annotations;
 mod conversations;
 use crate::controls::{Command, Controls};
 use crate::mouse::{Hits, Target};
+use crossterm::event::KeyCode;
 use ratatui::style::{Color, Modifier};
 use ratatui::{
     Frame,
@@ -32,6 +33,19 @@ const fn rgb(Accent([r, g, b]): Accent) -> Color {
 const ACCENT: Color = rgb(Accent::ROSE);
 
 // Only apply shortcut styling to interface labels, never source or user text.
+// Pass only interface labels here. Repository and reviewer text cannot create controls.
+fn clickable(hits: &mut Hits, area: Rect, text: &str, label: &str, target: Target) {
+    if let Some((prefix, _)) = text.split_once(label) {
+        let x = Span::raw(prefix).width();
+        let width = Span::raw(label).width();
+        if area.height > 0 && x + width <= usize::from(area.width) {
+            hits.add(
+                Rect::new(area.x + x as u16, area.y, width as u16, 1),
+                target,
+            );
+        }
+    }
+}
 fn hotkeys(mut text: &str) -> Line<'_> {
     let mut spans = Vec::new();
     while let Some((prefix, rest)) = text.split_once('[')
@@ -1839,7 +1853,16 @@ fn palette(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     let accent = ACCENT;
     let block = rule(Borders::ALL, theme)
         .padding(Padding::horizontal(1))
-        .title(if dialog.help { " Help " } else { " Commands " });
+        .title(if dialog.help {
+            " Help "
+        } else if matches!(
+            dialog.actions.first().map(|b| b.command),
+            Some(Command::Task(_))
+        ) {
+            " Choose offline content "
+        } else {
+            " Commands "
+        });
     let inner = block.inner(area);
     clear_overlay(frame, area);
     frame.render_widget(block, area);
@@ -2014,12 +2037,21 @@ fn palette(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     if results
         .get(dialog.selected)
         .is_some_and(|b| !matches!(b.command, Command::Modal(_)))
+        && dialog.actions.is_empty()
         && !controls.board.visible
     {
         footer.extend([Span::raw("[F2]").fg(accent), Span::raw(" Assign key  ")]);
     }
     footer.extend([Span::raw("[Esc]").fg(accent), Span::raw(" Cancel")]);
-    frame.render_widget(Line::from(footer), hints);
+    let footer = Line::from(footer);
+    for (label, key) in [
+        ("[Enter] Run", KeyCode::Enter),
+        ("[Esc] Cancel", KeyCode::Esc),
+        ("[F2] Assign key", KeyCode::F(2)),
+    ] {
+        clickable(hits, hints, &footer.to_string(), label, Target::Dialog(key));
+    }
+    frame.render_widget(footer, hints);
 }
 
 fn modal_hints(
@@ -2668,6 +2700,13 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         let separator = bar.repeat(body.width.saturating_sub(2).into());
         let text = controls.board_text(&separator);
         let title = controls.board_title();
+        clickable(
+            hits,
+            Rect::new(body.x + 1, body.y, body.width.saturating_sub(2), 1),
+            &title,
+            "[Esc] Back",
+            Target::Board(KeyCode::Esc),
+        );
         let block = rule(Borders::ALL, theme).title(hotkeys(&title));
         let mut inner = block.inner(body);
         frame.render_widget(block, body);
@@ -2678,6 +2717,24 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             .enumerate()
         {
             let row = Rect { height: 1, ..inner };
+            let prefix = line.split(" · ").next().unwrap_or_default();
+            let actions: &[(&str, KeyCode)] = match index {
+                1 => &[("[v] Revision", KeyCode::Char('v'))],
+                2 => &[
+                    ("[c] Comment only", KeyCode::Char('c')),
+                    ("[r] Request changes", KeyCode::Char('r')),
+                    ("[a] Approve", KeyCode::Char('a')),
+                ],
+                3 => &[
+                    ("[Tab] Item", KeyCode::Tab),
+                    ("[Space] Include", KeyCode::Char(' ')),
+                    ("[Space] Exclude", KeyCode::Char(' ')),
+                ],
+                _ => &[],
+            };
+            for &(label, key) in actions {
+                clickable(hits, row, prefix, label, Target::Board(key));
+            }
             if index == 0 {
                 frame.render_widget(safe(line).bold(), row);
             } else {
@@ -2745,11 +2802,25 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         );
         input_line(frame, entry, " > ", input);
         let help = if argument.confirming() {
-            " Type yes to confirm  [Esc] Cancel"
+            " Type yes to confirm  [Enter] Continue  [Esc] Cancel"
         } else {
             " [Enter] Continue  [Esc] Cancel"
         };
         frame.render_widget(hotkeys(help), keys);
+        clickable(
+            hits,
+            keys,
+            help,
+            "[Enter] Continue",
+            Target::Dialog(KeyCode::Enter),
+        );
+        clickable(
+            hits,
+            keys,
+            help,
+            "[Esc] Cancel",
+            Target::Dialog(KeyCode::Esc),
+        );
     } else if let Some(input) = &controls.prompt {
         hits.clear();
         let area = frame.area().centered(Max(76), Max(6));
@@ -2854,7 +2925,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                 heading,
             );
             let selected = usize::from(controls.configuration.row);
-            let height = (list.height / 3).max(1);
+            let height = list.height / 3;
             let start = page(selected, height);
             for (i, (_, label)) in stack
                 .members
@@ -3271,6 +3342,12 @@ fn context_panel(frame: &mut Frame, c: &mut Controls, hits: &mut Hits) {
     let first = page(cursor.row.into(), body.height);
     hits.add(body, Target::Text(first as u16));
     for (i, label) in labels.skip(first).take(body.height.into()).enumerate() {
+        if i + first < choices.len() {
+            hits.add(
+                Rect::new(body.x, body.y + i as u16, body.width, 1),
+                Target::Context((i + first) as u16),
+            );
+        }
         row(frame, body, i, &label, i + first == usize::from(cursor.row));
     }
     let message = if panel.status.is_empty() {
@@ -3292,6 +3369,26 @@ fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) 
     } else {
         " Review setup [Left/Right] Change [Ctrl+S] Save [Esc] Cancel "
     };
+    let title_area = Rect::new(area.x + 1, area.y, area.width.saturating_sub(2), 1);
+    clickable(
+        hits,
+        title_area,
+        title,
+        "[Esc] Cancel",
+        Target::Dialog(KeyCode::Esc),
+    );
+    for label in ["[Ctrl+S] Apply", "[Ctrl+S] Save"] {
+        clickable(
+            hits,
+            title_area,
+            title,
+            label,
+            Target::Shortcut(Command::Modal(crossterm::event::KeyEvent::new(
+                KeyCode::Char('s'),
+                crossterm::event::KeyModifiers::CONTROL,
+            ))),
+        );
+    }
     let block = rule(Borders::ALL, c.prefs.theme).title(hotkeys(title));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -3463,6 +3560,10 @@ fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) 
         .enumerate()
     {
         let row = Rect::new(body.x, body.y + i as u16, body.width, 1);
+        let index = first + i as u16;
+        if usize::from(index) < 8 + Focus::ALL.len() {
+            hits.add(row, Target::Setup(index));
+        }
         if i as u16 + first == cursor.row {
             frame.buffer_mut().set_style(row, Style::new().reversed());
             draw_pointer(frame, row);

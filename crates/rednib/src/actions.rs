@@ -23,7 +23,7 @@ enum Input {
 pub struct Task {
     scope: Scope,
     pub label: &'static str,
-    action: &'static str,
+    pub(crate) action: &'static str,
     input: Input,
 }
 #[test]
@@ -613,6 +613,7 @@ pub fn register(entries: &mut Vec<Binding>) {
     );
     add(Review, "Release worktree", "worktree release", checkout);
     add(Review, "Remove clean worktree", "worktree remove", checkout);
+    add(Review, "Choose offline content", "offline choices", Run);
     add(Review, "Save offline snapshot", "offline save", Run);
     add(
         Review,
@@ -624,7 +625,7 @@ pub fn register(entries: &mut Vec<Binding>) {
         Review,
         "Save offline discussions",
         "offline save threads",
-        Run,
+        Confirm("Download discussions for this revision?"),
     );
     add(
         Review,
