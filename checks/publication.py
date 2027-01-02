@@ -304,7 +304,8 @@ def scenario(test, mode):
                 receive(fd, b"topping")
                 host.release.set()
             if mode in ("ambiguous","verify"):
-                receive(fd,b"[v]")
+                # The preview also shows [v] for revision details.
+                receive(fd,b"Uncertain")
                 os.write(fd,b"v")
                 receive(fd,b"matches:" if mode=="ambiguous" else b"Reviewed")
                 if mode=="ambiguous":
