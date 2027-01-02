@@ -86,7 +86,7 @@ pub struct Board {
     intent: Intent,
     sending: Option<Sending>,
     pub fresh: bool,
-    receipts: bool,
+    pub(crate) receipts: bool,
     pub visible: bool,
     pub preview: bool,
     pub scroll: u16,

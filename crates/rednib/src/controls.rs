@@ -934,6 +934,7 @@ pub fn key_name(key: KeyEvent) -> Option<String> {
 
 #[derive(Default)]
 pub struct Dialog {
+    pub(crate) focused: Option<(usize, Command)>,
     pub assigning: Option<&'static str>,
     pub shortcut_notice: String,
     actions: Vec<Binding>,
@@ -1429,7 +1430,7 @@ impl Controls {
         };
         let current = dialog.category.take();
         let mut categories = vec![None];
-        for binding in self.results(app) {
+        for binding in self.sorted_results(app, false) {
             let category = Some(binding.category());
             if !categories.contains(&category) {
                 categories.push(category)
@@ -1439,10 +1440,79 @@ impl Controls {
         let step = if backwards { categories.len() - 1 } else { 1 };
         let dialog = self.dialog.as_mut().unwrap();
         dialog.category = categories[(index + step) % categories.len()];
+        dialog.focused = None;
         dialog.selected = 0;
     }
 
     pub fn results(&self, app: &App) -> Vec<&Binding> {
+        self.sorted_results(app, true)
+    }
+
+    fn priorities(&self, app: &App) -> Vec<&'static str> {
+        if self.board.visible {
+            return if self.board.preview {
+                vec!["Comment only", "Approve", "Request changes", "Edit summary"]
+            } else if self.board.receipts {
+                vec![
+                    "Check publication status",
+                    "Publication receipts",
+                    "Enable retry after verification",
+                ]
+            } else {
+                vec!["Reply to thread", "Go to thread in diff"]
+            };
+        }
+        if self.inbox_label == "Repositories" {
+            return vec!["Open", "Search repositories", "Toggle pin"];
+        }
+        let mut labels = vec![];
+        if membership(app).is_some() {
+            labels.extend([
+                "Continue stack review",
+                "Stack overview",
+                "Combined stack diff",
+            ]);
+        }
+        if let Some(v) = &app.state.review {
+            if self
+                .local
+                .active
+                .as_ref()
+                .is_some_and(|s| !s.work.unfinished.is_empty())
+            {
+                labels.push("Resume unfinished text");
+            }
+            if v.focus == Pane::Code {
+                if let Some(i) = app.state.index(&app.changes)
+                    && self.line_findings(&app.changes[i], v).next().is_some()
+                {
+                    labels.push("Review findings");
+                }
+                labels.extend(["Draft comment", "Private note", "Open", "All annotations"]);
+            } else {
+                labels.extend(["Open", "Filter files"]);
+            }
+        } else {
+            labels.extend(["Open", "Start agent review", "Filter inbox", "Toggle pin"]);
+        }
+        labels
+    }
+
+    pub fn sync_palette(&mut self, app: &App) {
+        let Some(d) = &self.dialog else { return };
+        let results = self.results(app);
+        let selected = d
+            .focused
+            .filter(|(index, _)| *index == d.selected)
+            .and_then(|(_, cmd)| results.iter().position(|b| b.command == cmd))
+            .unwrap_or(d.selected.min(results.len().saturating_sub(1)));
+        let focused = results.get(selected).map(|b| (selected, b.command));
+        let d = self.dialog.as_mut().unwrap();
+        d.selected = selected;
+        d.focused = focused;
+    }
+
+    fn sorted_results(&self, app: &App, prioritize: bool) -> Vec<&Binding> {
         let Some(dialog) = &self.dialog else {
             return vec![];
         };
@@ -1517,12 +1587,26 @@ impl Controls {
         } else {
             "Inbox"
         };
+        let priorities = if prioritize
+            && query.is_empty()
+            && dialog.category.is_none()
+            && !dialog.help
+            && dialog.actions.is_empty()
+        {
+            self.priorities(app)
+        } else {
+            vec![]
+        };
         matches.sort_by_cached_key(|b| {
             let category = b.category();
             let label = b.display_label(self).to_lowercase();
             (
                 label != query,
                 b.disabled(app, self).is_some(),
+                priorities
+                    .iter()
+                    .position(|label| *label == b.label)
+                    .unwrap_or(usize::MAX),
                 !(query.len() > 1 && b.keys.iter().any(|key| key.eq_ignore_ascii_case(&query))),
                 !label.starts_with(&query),
                 !query.split_whitespace().all(|word| label.contains(word)),
@@ -2010,6 +2094,7 @@ impl Controls {
                 .map(|b| b.command);
             let dialog = self.dialog.as_mut().unwrap();
             dialog.shortcut_notice.clear();
+            dialog.focused = None;
             match key.code {
                 KeyCode::F(2) if dialog.actions.is_empty() && !self.board.visible => {
                     dialog.assigning = label
@@ -2367,6 +2452,76 @@ agent="unknown"
         assert_eq!(app.state.review.unwrap().focus, Pane::Files);
     }
 
+    #[test]
+    fn task_palette_priorities() {
+        let mut app = App::load(&Demo);
+        let mut c = Controls {
+            connected_inbox: true,
+            selected_pin: Some(false),
+            ..Default::default()
+        };
+        c.findings.demo = true;
+        let _ = c.invoke(&mut app, Command::Palette);
+        let first = |c: &Controls, app: &App, n| {
+            c.results(app)
+                .iter()
+                .take(n)
+                .map(|b| b.label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            first(&c, &app, 4),
+            ["Open", "Start agent review", "Filter inbox", "Toggle pin"]
+        );
+        press(&mut c, &mut app, KeyCode::Down);
+        c.sync_palette(&app);
+        let member = rednib_core::inbox::Membership {
+            origin: Default::default(),
+            number: 2,
+            id: 2,
+            position: 1,
+            size: 2,
+            base: "main".into(),
+            revision: "a".repeat(40).try_into().unwrap(),
+        };
+        app.changes[0].inbox_row = Some(rednib_core::inbox::Row {
+            stack: Some(member),
+            ..Default::default()
+        });
+        c.sync_palette(&app);
+        assert_eq!(
+            first(&c, &app, 2),
+            ["Continue stack review", "Stack overview"]
+        );
+        assert_eq!(
+            c.results(&app)[c.dialog.as_ref().unwrap().selected].command,
+            Command::StartAgent
+        );
+        app.changes[0].inbox_row = None;
+        c.inbox_label = "Repositories";
+        assert_eq!(first(&c, &app, 2), ["Open", "Search repositories"]);
+        c.inbox_label = "Inbox";
+        press(&mut c, &mut app, KeyCode::Esc);
+        press(&mut c, &mut app, KeyCode::Enter);
+        let _ = c.invoke(&mut app, Command::Palette);
+        assert_eq!(first(&c, &app, 2), ["Draft comment", "Private note"]);
+        app.state.review.as_mut().unwrap().focus = Pane::Files;
+        assert_eq!(first(&c, &app, 2), ["Open", "Filter files"]);
+        app.state.review.as_mut().unwrap().focus = Pane::Code;
+        c.board.visible = true;
+        c.board.preview = true;
+        assert_eq!(
+            first(&c, &app, 4),
+            ["Comment only", "Approve", "Request changes", "Edit summary"]
+        );
+        c.board.preview = false;
+        c.board.receipts = true;
+        assert!(first(&c, &app, 2).contains(&"Publication receipts"));
+        c.board.receipts = false;
+        c.board.data = Some(Default::default());
+        assert_eq!(first(&c, &app, 1), ["Reply to thread"]);
+        assert!(c.submitted.is_none() && !c.sending() && !c.findings.running());
+    }
     #[test]
     fn gitlab_palette_hides_unsupported_corrections() {
         let mut app = App::load(&Demo);

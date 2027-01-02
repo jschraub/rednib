@@ -649,6 +649,7 @@ fn run(
                             .query
                             .push_str(&text.split_whitespace().collect::<Vec<_>>().join(" "));
                         dialog.selected = 0;
+                        dialog.focused = None;
                     }
                     Event::Paste(text)
                         if controls.inbox_label == "Repositories" && !controls.overlay() =>
