@@ -26,7 +26,7 @@ def stats(samples):
 
 
 @contextmanager
-def reviews(binary, directory):
+def reviews(binary, directory, observe=None):
     with tempfile.TemporaryDirectory(dir=directory) as root:
         with session([binary, "--demo"], Path(root), crash=True) as (fd, process, _):
             for key in (b" ", DOWN, b" ", DOWN, b" ", b"A"):
@@ -35,6 +35,8 @@ def reviews(binary, directory):
             frame = step(fd, b"\r")
             assert frame.count(b"Reviewing") == 3, frame[-300:]
             yield
+            if observe:
+                observe(process)
             # Each worker waits 650 ms before its first simulated result.
             assert elapsed(started) < 650 and process.poll() is None
             process.kill()

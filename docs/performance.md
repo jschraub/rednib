@@ -29,6 +29,19 @@ Use optimized builds on Linux/Btrfs and macOS/APFS. Record build revision, hardw
 - Repeat with three simulated reviews in progress and a 100-change sync burst. Exercise maintenance separately. Record hosted responses, downloads, verification and repacks outside the local operation timings. Include any resulting input stalls. Report Git and agent memory peaks separately.
 - Collect at least 100 observations per percentile metric per condition. Record sample count, median, nearest-rank p95 and maximum. Measure local input through receipt of the first frame showing the requested result at the pseudo-terminal. Check actual display over SSH and tmux separately, recording round-trip time, link rate and client-visible delay.
 
+## Linux annotated review, 158b7db
+
+Run `python3 checks/diff_budget.py target/release/rednib` after the release build. On CachyOS 7.3.9-2, Btrfs, Ryzen 9 7950X, powersave, I resumed a disposable SQLite review with 200 files, 20,000 additions and 500 notes. Each timing is median / nearest-rank p95 / maximum in ms over 100 actions. The loaded runs use three pending simulated reviews in another process.
+
+| Layout and load | Adjacent move | Typing | Scroll | Resize | TUI peak KiB |
+| --- | --- | --- | --- | --- | --- |
+| Unified 120×36 idle | 0.85 / 0.92 / 1.47 | 0.73 / 0.78 / 1.13 | 0.85 / 1.06 / 1.40 | 0.90 / 1.11 / 1.47 | 24852 |
+| Unified 120×36 loaded | 1.14 / 1.70 / 5.78 | 0.90 / 1.26 / 6.08 | 1.16 / 1.64 / 6.40 | 1.26 / 1.78 / 6.11 | 23920 |
+| Split 180×54 idle | 1.30 / 1.42 / 1.77 | 1.18 / 1.30 / 1.40 | 1.31 / 1.49 / 2.23 | 1.39 / 1.52 / 1.86 | 25612 |
+| Split 180×54 loaded | 1.57 / 2.15 / 6.70 | 1.27 / 1.71 / 8.48 | 1.34 / 1.76 / 7.71 | 1.51 / 2.02 / 6.19 | 25620 |
+
+Adjacent output was constant at 434 bytes unified and 375 split. The simulation process peaked at 11,256 KiB in each loaded condition. No Git or external agent process ran. The fixture checks the selected and previous line styles, crosses a viewport boundary for every scroll, alternates width by two columns and verifies the complete saved note after exit. I discarded an earlier scroll series that accepted unrelated repaints (0.011 ms median under load). The replacement waits for the expected highlighted line.
+
 ## When a target is missed
 
 1. Record the target, observed value, workload, environment, revision and reproduction steps. Preserve the failing measurement. Flag the affected check as outside budget.
