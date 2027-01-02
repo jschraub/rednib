@@ -173,7 +173,7 @@ pub(super) fn summary(
     let labels = if compact {
         ["draft", "note", "ask", "finding"]
     } else {
-        ["review draft", "note", "instruction", "finding"]
+        ["review draft", "note", "question", "finding"]
     };
     for (i, (group, n)) in g
         .types()
@@ -220,7 +220,7 @@ pub(super) fn summary(
 fn tabs(frame: &mut Frame, area: Rect, hits: &mut Hits, g: &Groups) {
     let (active, _) = g.active();
     let mut x = area.x + 1;
-    let labels = ["Drafts", "Notes", "Instructions", "Findings"];
+    let labels = ["Drafts", "Notes", "Ask AI", "Findings"];
     let required = g
         .types()
         .map(|(i, n)| labels[i].len() + 3 + n.to_string().len())

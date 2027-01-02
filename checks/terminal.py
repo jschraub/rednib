@@ -932,7 +932,7 @@ def editor_navigation(binary, home):
         step(fd, b"c")
         assert "saved.get" in header(headers[fd], 40, 6)
         assert "Review draft" in header(headers[fd], 40, 8)
-        assert "Question" in header(headers[fd], 40, 12),header(headers[fd],40,12)
+        assert "Ask AI" in header(headers[fd], 40, 12),header(headers[fd],40,12)
         assert "Save draft" in header(headers[fd], 40, 13)
         paste(fd, b"content")
         assert b"Commands" in step(fd, b"\x10")
@@ -943,7 +943,7 @@ def editor_navigation(binary, home):
             line = header(headers[fd], 40, row)
             assert label in line, line
             step(fd, f"\x1b[<0;{line.index(label)+1};{row}M".encode())
-        click(12,"Question")
+        click(12,"Ask AI")
         assert "Save for later" in header(headers[fd],40,13)
         click(12,"Private note")
         assert "Save private note" in header(headers[fd],40,13)
@@ -1184,7 +1184,7 @@ def shared_review(binary, home):
         step(b,b"\x13")
         for fd in (a,b):
             while not all(any(label in header(headers[fd],target=i) for i in range(5,9))
-                          for label in ("1 note","1 instruction")):
+                          for label in ("1 note","1 question")):
                 receive(fd, FRAME)
         step(a, b"R")
         receive(b, "✓".encode())
@@ -1661,11 +1661,19 @@ def ask_saved_question(binary, home):
         step(fd,b"\x13")
         palette_action(fd,b"review questions")
         assert "Pending" in screen() and "Is the new branch tested?" in screen(), screen()
+        assert "Ask this question" in screen()
         step(fd,b"\r")
-        assert "Investigating" in screen()
+        assert "Investigating" in screen() and "Cancel" in screen()
+        step(fd,b"x")
+        assert "Pending" in screen() and "Investigating" not in screen()
+        step(fd,b"\r")
         while "Answered" not in screen():
             receive(fd,FRAME)
         assert "Inconclusive" in screen()
+        assert "Follow up" in screen() and "View source" in screen()
+        for key in (b"\r",b"f",b"?",b"\x1b"):
+            step(fd,key)
+        assert "Investigating" not in screen() and "Follow-up:" not in screen()
         step(fd,b"g")
         assert "Back to question" in header(headers[fd],target=36)
         step(fd,b"\x1b")
@@ -1851,7 +1859,7 @@ def live_findings(binary, home):
             step(fd, b"\x13")
         step(fd, b"\r")
         tabs = header(headers[fd], target=7)
-        assert "Drafts 1 ─ Notes 1 ─ Instructions 1 ─ Findings 1" in tabs, tabs
+        assert "Drafts 1 ─ Notes 1 ─ Ask AI 1 ─ Findings 1" in tabs, tabs
         step(fd, b"\x1b[D")
         assert "Missing input case is untested" in header(headers[fd], target=8)
         step(fd, b"\x1b[C")

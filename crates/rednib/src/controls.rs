@@ -82,7 +82,7 @@ pub struct Binding {
 impl Binding {
     pub fn display_label(&self, c: &Controls) -> &'static str {
         match self.command {
-            Command::Explore("instruction") => "Ask AI / Save instruction",
+            Command::Explore("instruction") => "Ask AI",
             Command::TogglePin if c.inbox_label == "Repositories" => {
                 if c.selected_pin == Some(true) {
                     "Unpin repository"
@@ -186,7 +186,9 @@ impl Binding {
             LeftPane => "Move focus to the pane on the left.",
             Details => "Inspect the change description, revisions and diff coverage.",
             Context => "Inspect and select material for one Managed investigation.",
-            Questions => "Review saved instructions and ask selected questions.",
+            Questions => {
+                "Browse saved questions and answers. Review guidance lives in Review setup."
+            }
             Summary => {
                 "Inspect selected comments and draft a local summary for the chosen verdict."
             }
@@ -264,7 +266,7 @@ impl Binding {
             Explore("forward") => "Return to the next saved source position.",
             Explore("revisions") => "Check whether the target or head changed on GitHub.",
             Explore("delta") => "Inspect changes since the pinned revision.",
-            Explore("items") => "Browse drafts, private notes and saved instructions.",
+            Explore("items") => "Browse drafts, private notes and saved questions.",
             Explore("takeover") => "Transfer editing rights from another terminal.",
             Explore("mark all and submit") => {
                 "Mark files reviewed and open the submission preview."
@@ -436,7 +438,7 @@ impl Binding {
                         .as_ref()
                         .is_some_and(crate::questions::available) =>
             {
-                Some("Save an instruction with I in an assisted review first")
+                Some("Save a question with Ask AI in an assisted review first")
             }
             Command::Details
                 if controls.inbox_label == "Repositories"
@@ -758,7 +760,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         ),
         (Explore("comment"), "Draft comment", "annotate", "c"),
         (Explore("note"), "Private note", "annotate", "n"),
-        (Explore("instruction"), "Save instruction", "ask AI question", "I"),
+        (Explore("instruction"), "Ask AI", "save instruction question", "I"),
         (
             Explore("review file"),
             "Mark file reviewed",
@@ -808,7 +810,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         (
             Setup,
             "Review setup",
-            "agent profile criteria depth focus scope reporting private brief",
+            "agent profile criteria depth focus scope reporting private brief review guidance",
             "",
         ),
         (
@@ -846,7 +848,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         (LeftPane, "Previous pane", "before files", "Left"),
         (Review(Left), "Files", "focus left", "e Tab"),
         (Review(Right), "Code", "focus right diff", "Right"),
-        (Questions,"Review questions","ask now saved instructions pending investigating answered",""),
+        (Questions,"Review questions · Ask AI","saved questions ask now saved instructions pending investigating answered",""),
         (Feedback,"Reassess earlier feedback","revision changed affected questions answers findings addressed follow-up",""),
         (Summary,"Draft summary with AI","generate review summary verdict regenerate writing demo",""),
         (

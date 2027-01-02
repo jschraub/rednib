@@ -221,9 +221,11 @@ def ask_from_code(test):
             completed(fd, step(fd, b"\x1bOS"), lambda d: b"no OS sandbox" in d)
             assert not requests.exists()
             step(fd, b"\x1b")
-            palette_action(fd, b"review questions")
+            panel=palette_action(fd, b"review questions")
+            assert b"Ask this question" in panel, panel[-400:]
             assert not requests.exists()
-            completed(fd, step(fd, b"\r"), lambda d: b"checked lookup" in d)
+            completed(fd, step(fd, b"\r"), lambda d: any(
+                "checked lookup" in header(d, target=y) for y in range(1, 37)))
             step(fd, b"\x1b")
             os.write(fd, b"q")
         prompt, = requests.read_text().splitlines()

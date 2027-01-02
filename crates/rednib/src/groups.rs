@@ -211,7 +211,7 @@ impl Groups {
     pub fn summary(&self) -> String {
         self.rows
             .iter()
-            .zip(["review draft", "note", "instruction"])
+            .zip(["review draft", "note", "question"])
             .filter(|(row, _)| !row.is_empty())
             .map(|(row, name)| {
                 let n = row.len();
@@ -418,7 +418,7 @@ fn wraps_by_group() {
     let mut g = Groups::default();
     g.rows[0].extend([(false, 0), (true, 0)]);
     g.rows[2].push((false, 1));
-    assert_eq!(g.summary(), "2 review drafts   1 instruction");
+    assert_eq!(g.summary(), "2 review drafts   1 question");
     g.positions[0] = 1;
     g.rotate(1);
     assert_eq!(g.selected(), (false, 1));
