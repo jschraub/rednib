@@ -43,6 +43,7 @@ struct Parked {
 }
 #[derive(Default)]
 pub struct Panel {
+    more: bool,
     pub installed: bool,
     follow_up: Option<String>,
     references: Vec<rednib_core::annotation::Location>,
@@ -109,6 +110,16 @@ impl Question {
 impl crate::Controls {
     pub fn question_key(&mut self, app: &mut rednib_app::App, key: KeyCode) {
         let p = &mut self.questions;
+        if p.origin.is_none() && p.follow_up.is_none() {
+            if key == KeyCode::Char('m') || (p.more && key == KeyCode::Esc) {
+                p.more = !p.more;
+                p.scroll = Reader::default();
+                return;
+            }
+            if key == KeyCode::Char('x') && p.rows[p.cursor].due.is_some() {
+                p.rows[p.cursor].interrupt("Cancelled · any late reply is ignored".into());
+            }
+        }
         if p.origin.is_none() && p.rows[p.cursor].earlier {
             use KeyCode::*;
             match key {
@@ -262,13 +273,28 @@ impl Question {
     }
 }
 impl Panel {
-    pub fn footer(&self) -> &'static str {
-        if self.rows[self.cursor].earlier {
-            "[x] Discard request  [Up/Down] Question  [Esc] Back"
-        } else if self.rows[self.cursor].interrupted.is_some() {
-            "[r] Restart  [x] Discard request  [g] Source  [Up/Down] Question  [Esc] Back"
+    fn selected(&self) -> usize {
+        self.rows.iter().filter(|q| q.marked).count()
+    }
+    pub fn footer(&self) -> String {
+        let q = &self.rows[self.cursor];
+        if self.follow_up.is_some() {
+            "[Enter] Send follow-up  [Esc] Cancel".into()
+        } else if q.earlier {
+            "[x] Discard request  [Up/Down] Question  [Esc] Back".into()
+        } else if q.interrupted.is_some() {
+            "[r] Restart  [x] Discard request  [g] View source  [Esc] Back".into()
+        } else if q.due.is_some() {
+            "[x] Cancel  [g] View source  [Esc] Back".into()
+        } else if self.selected() > 0 {
+            format!(
+                "[Enter] Ask {} selected  [Space] Select  [m] More  [Esc] Back",
+                self.selected()
+            )
+        } else if q.selected_answer.is_some() {
+            "[f] Follow up  [g] View source  [m] More  [Esc] Back".into()
         } else {
-            "[Enter] Ask now  [Space] Select  [g] Source  [Up/Down] Question  [Esc] Back"
+            "[Enter] Ask this question  [Space] Select  [m] More  [Esc] Back".into()
         }
     }
     fn checkpoint(
@@ -488,6 +514,7 @@ impl Panel {
             row.marked = false;
         }
         self.references.clear();
+        self.more = false;
         self.follow_up = None;
         self.invalid = false;
         self.cursor = 0;
@@ -676,6 +703,14 @@ impl Panel {
                 let independent = key == Char('o');
                 let marked =
                     !independent && follow_up.is_none() && self.rows.iter().any(|q| q.marked);
+                if !marked
+                    && !independent
+                    && follow_up.is_none()
+                    && !self.rows[current].answers.is_empty()
+                {
+                    return;
+                }
+                self.more = false;
                 for (i, q) in self.rows.iter_mut().enumerate() {
                     if q.interrupted.is_none()
                         && q.due.is_none()
@@ -695,8 +730,9 @@ impl Panel {
                             text: String::new(),
                         });
                         q.due = Some(Instant::now() + Duration::from_millis(500));
-                        q.marked = false;
                     }
+                    q.marked = false;
+                    q.error = None;
                 }
                 self.references.clear();
             }
@@ -707,9 +743,9 @@ impl Panel {
     pub fn text(&self) -> String {
         let q = &self.rows[self.cursor];
         let loc = q.item.location();
-        let selected = self.rows.iter().filter(|q| q.marked).count();
+        let selected = self.selected();
         let mut text = format!(
-            "Question {} of {}   {}   {} selected\n{} {:?} {}–{}\n\n{}\n\n{}\n\n",
+            "Question {} of {}   {}   {} selected   [Up/Down] Browse\n{} {:?} {}–{}\n\n{}\n\n{}\n\n",
             self.cursor + 1,
             self.rows.len(),
             q.state(),
@@ -775,7 +811,16 @@ impl Panel {
             );
         }
         for (i, other) in self.rows.iter().enumerate().filter(|(_, row)| row.marked) {
-            text.push_str(&format!("  {} · {}\n", i + 1, other.item.location().path));
+            let at = other.item.location();
+            text.push_str(&format!(
+                "  {} · {} {:?} {}–{} · {}\n",
+                i + 1,
+                at.path,
+                at.side,
+                at.first,
+                at.last,
+                other.item.text
+            ));
         }
         for (i, answer) in q.answers.iter().enumerate() {
             if answer.independent {
@@ -791,7 +836,12 @@ impl Panel {
             };
             text.push_str(&format!("{marker}Answer {} · {}\n\n", i + 1, answer.text));
         }
-        if q.selected_answer.is_some() && q.due.is_none() && !self.invalid && !q.earlier {
+        if self.more
+            && q.selected_answer.is_some()
+            && q.due.is_none()
+            && !self.invalid
+            && !q.earlier
+        {
             text.push_str(
                 "[Left/Right] Answer   [n] Private note   [c] Review draft   [v] Finding\n",
             );
@@ -803,12 +853,18 @@ impl Panel {
             ));
         }
         if let Some(input) = &self.follow_up {
-            text.insert_str(0, &format!("Follow-up: {input}▏\n\n"));
+            text.insert_str(
+                0,
+                &format!(
+                    "Follow-up: {input}▏\nOnly this question, code, references and answer {}\n",
+                    q.selected_answer.unwrap() + 1
+                ),
+            );
         }
-        if q.interrupted.is_none() {
-            text.push_str("Enter asks selected questions independently, or just this one.\n[l] Toggle reference   [f] Follow up   [o] Second opinion   [Shift+J/K] Reorder");
+        if self.more && q.interrupted.is_none() {
+            text.insert_str(0,"[Space] Select   [g] View source   [l] Toggle reference\n[o] Ask independently   [Shift+J/K] Reorder\n");
         }
-        if q.due.is_none() && q.interrupted.is_none() {
+        if self.more && q.due.is_none() && q.interrupted.is_none() {
             text.push_str(
                 "\n[e] Edit   [Shift+R] Remove from questions and keep as a private note",
             );
@@ -859,6 +915,21 @@ fn restart_and_discard_fence_late_answers_across_terminals() {
         c
     };
     let later = || Instant::now() + Duration::from_secs(5);
+    let mut batch = open();
+    for k in [Char(' '), Down, Char(' ')] {
+        batch.question_key(&mut app, k)
+    }
+    assert!(batch.questions.footer().contains("Ask 2 selected"));
+    assert!(batch.questions.text().contains("Selected for this batch"));
+    assert!(open().local.active.unwrap().work.investigations.is_empty());
+    batch.question_key(&mut app, Enter);
+    assert_eq!(open().local.active.unwrap().work.investigations.len(), 2);
+    for k in [Char('x'), Up, Char('x')] {
+        batch.question_key(&mut app, k)
+    }
+    assert!(!batch.questions.poll(later()));
+    assert!(open().local.active.unwrap().work.investigations.is_empty());
+    assert!(batch.questions.footer().contains("Ask this question"));
     let mut original = open();
     let mut stale = open();
     for k in [Char('l'), Down, Char('o')] {
@@ -884,7 +955,7 @@ fn restart_and_discard_fence_late_answers_across_terminals() {
         assert!(!c.questions.poll(later()));
     }
     peer.question_key(&mut app, Char('r'));
-    assert!(peer.questions.footer().contains("Ask now"));
+    assert!(peer.questions.footer().contains("Cancel"));
     concurrent.question_key(&mut app, Char('x'));
     assert!(concurrent.notice.contains("Request changed"));
     assert!(original.questions.poll(later()));
@@ -990,6 +1061,18 @@ fn installed_ask_previews_the_new_question_without_starting_inference() {
     );
     c.edit_key(KeyCode::F(4).into());
     assert!(c.questions.open && c.questions.text().contains("Why is this safe?"));
+    let render = |c: &mut crate::Controls, app: &rednib_app::App| {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| crate::ui::draw(f, app, c, &mut crate::mouse::Hits::default()))
+            .unwrap();
+        term.backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    assert!(render(&mut c, &app).contains("Ask AI · OpenCode"));
     assert!(c.questions.rows[0].request.is_none());
     assert!(
         c.local
@@ -1002,6 +1085,11 @@ fn installed_ask_previews_the_new_question_without_starting_inference() {
     );
     c.question_key(&mut app, KeyCode::Esc);
     assert!(!c.questions.open);
+    c.open_setup(&app);
+    assert!(render(&mut c, &app).contains("Review guidance"));
+    c.configuration.row = 5;
+    c.setup_key(&mut app, KeyCode::Enter.into());
+    assert!(render(&mut c, &app).contains("Review guidance [Ctrl+S]"));
 }
 
 #[test]
@@ -1081,6 +1169,7 @@ fn ask_now_saves_only_the_selected_instruction_and_retains_followups() {
         p.navigate(&mut app, key);
     }
     assert!(p.text().contains("Follow-up: g?"));
+    assert!(p.footer().contains("Send follow-up"));
     p.key(Enter);
     assert!(p.poll(later()));
     assert!(p.text().contains("Partial") && p.text().contains("Answer 2"));
@@ -1104,6 +1193,14 @@ fn ask_now_saves_only_the_selected_instruction_and_retains_followups() {
     p.key(Down);
     assert!(p.text().contains("Answer 2") && !p.poll(later()));
     assert!(p.text().contains("> Answer 2"));
+    assert!(p.footer().contains("View source"));
+    p.key(Enter);
+    assert!(!p.poll(later()));
+    c.question_key(&mut app, Char('m'));
+    assert!(c.questions.text().contains("Private note"));
+    c.question_key(&mut app, Esc);
+    assert!(!c.questions.text().contains("Toggle reference"));
+    let p = &mut c.questions;
     p.key(Right);
     assert!(p.text().contains("> Answer 1"));
     p.key(Left);
@@ -1198,7 +1295,7 @@ fn ask_now_saves_only_the_selected_instruction_and_retains_followups() {
     let p = &mut c.questions;
     p.show("default", c.local.active.as_ref().unwrap());
     assert!(!p.text().contains("Group by status"));
-    p.key(Enter);
+    p.key(Char('o'));
     c.question_key(&mut app, Char('e'));
     assert!(c.questions.open);
     let p = &mut c.questions;
@@ -1297,6 +1394,7 @@ fn explicit_questions_keep_their_own_answers_and_reject_edited_inputs() {
     p.key(Down);
     assert!(p.text().contains("Pending"));
     p.key(Char(' '));
+    assert!(p.footer().contains("Ask 2 selected"));
     p.key(Enter);
     s.work.items[1].text = "Edited question".into();
     p.show("default", &s);

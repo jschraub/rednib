@@ -411,7 +411,7 @@ impl Controls {
                         let message = match e.item.destination {
                             Note => "Note saved",
                             Comment => "Draft saved",
-                            Instruction => "Instruction saved",
+                            Instruction => "Question saved",
                         };
                         if code == Key::F(4) {
                             self.questions.ask_saved(

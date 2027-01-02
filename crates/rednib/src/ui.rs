@@ -2022,7 +2022,7 @@ fn destinations(
     for (dest, label) in [
         (Comment, "Draft"),
         (Note, if compact { "Note" } else { "Private note" }),
-        (Instruction, if compact { "Ask" } else { "Question" }),
+        (Instruction, if compact { "Ask" } else { "Ask AI" }),
     ] {
         let active = dest == current;
         let text = if active {
@@ -2728,6 +2728,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         frame.render_widget(hotkeys("[Esc] Back to question"), bar);
     } else if controls.questions.open || controls.feedback.is_some() || controls.summary.is_some() {
         hits.clear();
+        let question_keys;
         let (title, text, keys, scroll) = if let Some(panel) = &mut controls.summary {
             (
                 " Draft summary · Demo ",
@@ -2743,10 +2744,15 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
                 &mut panel.scroll,
             )
         } else {
+            question_keys = controls.questions.footer();
             (
-                " Review questions · Demo ",
+                if controls.questions.installed {
+                    " Ask AI · OpenCode "
+                } else {
+                    " Ask AI · Demo "
+                },
                 controls.questions.text(),
-                controls.questions.footer(),
+                question_keys.as_str(),
                 &mut controls.questions.scroll,
             )
         };
@@ -3207,7 +3213,7 @@ fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) 
     let area = frame.area().centered(Max(92), Max(32));
     clear_overlay(frame, area);
     let title = if panel.editing.is_some() {
-        " Private brief [Ctrl+S] Apply [Esc] Cancel "
+        " Review guidance [Ctrl+S] Apply [Esc] Cancel "
     } else {
         " Review setup [Left/Right] Change [Ctrl+S] Save [Esc] Cancel "
     };
@@ -3291,7 +3297,7 @@ fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) 
             }
             .into(),
         ),
-        hotkeys("Private brief     [Enter] Edit"),
+        hotkeys("Review guidance   [Enter] Edit"),
         hotkeys(if panel.draft.reset_builtin {
             "Built-in profile  [Enter] Restore configured overrides"
         } else {
