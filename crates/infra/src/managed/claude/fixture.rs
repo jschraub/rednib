@@ -1,4 +1,5 @@
 //! Synthetic protocol exercise only. No registration, installed CLI or credentials.
+mod interruption;
 mod questions;
 mod writer;
 use crate::{
