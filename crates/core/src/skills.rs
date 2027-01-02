@@ -18,6 +18,8 @@ pub struct Recommendation {
     pub decision: Decision,
     #[serde(default)]
     pub applied: Option<Applied>,
+    #[serde(default)]
+    pub revision_of: Option<usize>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -50,6 +52,7 @@ pub enum Action {
         reason: String,
     },
     Edit(usize, String),
+    KeepCopy(usize, String),
     Decide(usize, Decision),
     Apply(usize, Option<String>),
     Disable(usize),
@@ -103,7 +106,9 @@ impl List {
                     && (r.repository.is_none()
                         || rule.repository.is_none()
                         || r.repository == rule.repository)
-                    && key(&r.wording) == words
+                    && (key(&r.wording) == words
+                        || rule.revision_of == Some(*j)
+                        || r.revision_of == Some(i))
             })
             .map(|(j, _)| j)
     }
@@ -143,8 +148,26 @@ impl List {
                         reviews,
                         decision: Decision::Pending,
                         applied: None,
+                        revision_of: None,
                     });
                 }
+            }
+            Action::KeepCopy(i, text) => {
+                let mut copy = self.0.get(i).ok_or("Unknown recommendation")?.clone();
+                let wording = checked(text)?;
+                if self
+                    .0
+                    .iter()
+                    .any(|r| r.repository == copy.repository && r.wording == wording)
+                {
+                    return Err("This wording is already saved");
+                }
+                copy.original = wording.clone();
+                copy.wording = wording;
+                copy.decision = Decision::Pending;
+                copy.applied = None;
+                copy.revision_of = Some(i);
+                self.0.push(copy);
             }
             Action::Edit(i, text) => {
                 let item = self.0.get_mut(i).ok_or("Unknown recommendation")?;

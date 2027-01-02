@@ -193,10 +193,10 @@ def skill_sources(binary):
     return {"skill-sources": screen.image()}
 
 
-def skill_apply(binary):
+def skill_apply(binary, mode=True):
     from installed import skill_flow
     screen = Screen()
-    screen.update(skill_flow(binary.resolve(), capture=True))
+    screen.update(skill_flow(binary.resolve(), capture=mode))
     return {"skill-apply": screen.image()}
 
 
@@ -230,6 +230,7 @@ if __name__ == "__main__":
     parser.add_argument("--gitlab-threads", action="store_true", help="inspect simulated GitLab replies")
     parser.add_argument("--skill-sources", action="store_true", help="use --binary with the rednib test executable")
     parser.add_argument("--skill-apply", action="store_true", help="preview personal guidance with the rednib test executable")
+    parser.add_argument("--skill-revision", action="store_true", help="preserve a separate personal rule")
     args = parser.parse_args()
     scene = gitlab if args.gitlab else capture
     if args.gitlab_diff:
@@ -240,6 +241,8 @@ if __name__ == "__main__":
         scene = skill_sources
     if args.skill_apply:
         scene = skill_apply
+    if args.skill_revision:
+        scene = lambda binary: skill_apply(binary, "revision")
     images = screenshots(args.binary, args.verify, scene)
     if args.before:
         before = screenshots(args.before, args.verify, scene)

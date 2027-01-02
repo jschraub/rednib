@@ -3082,8 +3082,12 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
                 .conflict(*i)
                 .map(|text| format!("Possible conflict: {text}\n"))
                 .unwrap_or_default();
+            let change = match item.revision_of {
+                Some(id) => format!("Revise rule {}", id + 1),
+                None => format!("Rule {}", i + 1),
+            };
             format!(
-                "{warning}{} · Local reviews {:?}\n{}\n\n{}",
+                "{warning}{change} · {} · Local reviews {:?}\n{}\n\n{}",
                 item.repository.as_deref().unwrap_or("Workspace"),
                 item.reviews,
                 item.wording,
@@ -3102,7 +3106,7 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         let shortcuts = if panel.companion.is_some() {
             "[Enter] Preview changes  [Esc] Cancel"
         } else if panel.editing.is_some() {
-            "[Ctrl+S] Save  [Ctrl+U] Clear  [Esc] Cancel"
+            "[Ctrl+S] Save  [Ctrl+K] Keep separate revision  [Ctrl+U] Clear  [Esc] Cancel"
         } else if panel.searching {
             "[Enter] Apply filter  [Esc] Clear"
         } else {

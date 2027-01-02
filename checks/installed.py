@@ -149,11 +149,18 @@ def skill_flow(test, capture=False):
             assert not (home / "requests").exists()
             completed(fd, step(fd, b"\x07"), lambda d: b"Pending" in d)
             step(fd, b"a")
-            step(fd, b"p")
+            if capture == "revision":
+                step(fd, b"e")
+                step(fd, b"\x15")
+                paste(fd, b"Check bounds before indexing a partial record.")
+                step(fd, b"\x0b")
+            else:
+                step(fd, b"p")
             frame = bytes(headers.pop(fd)).split(b"\x1b[?1049h", 1)[1]
             if capture:
                 step(fd, b"\x1b")
-                if b"Preview changes" in frame:
+                if ((capture == "revision" and b"Revise rule" not in frame)
+                        or (capture != "revision" and b"Preview changes" in frame)):
                     step(fd, b"\x1b")
             else:
                 assert b"Preview changes" in frame

@@ -127,6 +127,16 @@ fn decisions_survive_reopen_and_stale_edits_do_not_overwrite_them() {
         b.change_recommendations(owner, v, Action::Edit(0, "Stale".into()))
             .is_err()
     );
+    b.db.execute_batch(
+        "CREATE TEMP TRIGGER interrupt_apply AFTER UPDATE ON skill_recommendations
+        BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+    )
+    .unwrap();
+    assert!(
+        b.change_recommendations(owner, expected.0, Action::Apply(0, None))
+            .is_err()
+    );
+    assert_eq!(a.recommendations(owner).unwrap(), expected);
     drop(a);
     drop(b);
     let mut db = Journal::open(dir.path()).unwrap();
