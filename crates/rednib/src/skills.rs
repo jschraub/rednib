@@ -20,7 +20,7 @@ pub struct Panel {
     pub selected: usize,
     pub search: Option<String>,
     pub searching: bool,
-    pub editing: Option<(String, usize)>,
+    pub editing: Option<(String, crate::editor::Text)>,
     pub scroll: u16,
     pub notice: String,
 }
@@ -137,10 +137,7 @@ impl Panel {
         }
         if let Some((body, i)) = &mut self.editing {
             let value = text.replace("\r\n", "\n").replace('\r', "\n");
-            if body.len() + value.len() <= 4096 {
-                body.insert_str(*i, &value);
-                *i += value.len();
-            } else {
+            if !i.insert(body, &value, 4096) {
                 self.notice = "Limit: 4096 bytes".into();
             }
         } else if let Some(query) = &mut self.search {
@@ -240,22 +237,11 @@ impl Panel {
                         self.notice = e.to_string()
                     }
                 }
-                Char('u') if ctrl => {
-                    text.clear();
-                    *i = 0;
-                }
-                Char(c) if !ctrl => self.paste(&c.to_string()),
-                Enter => self.paste("\n"),
-                Left | Backspace if *i > 0 => {
-                    *i = text[..*i].char_indices().next_back().unwrap().0;
-                    if key.code == Backspace {
-                        text.remove(*i);
+                _ => {
+                    if !i.key(text, key, 4096) && !ctrl && matches!(key.code, Char(_) | Enter) {
+                        self.notice = "Limit: 4096 bytes".into();
                     }
                 }
-                Right if *i < text.len() => *i += text[*i..].chars().next().unwrap().len_utf8(),
-                Home => *i = 0,
-                End => *i = text.len(),
-                _ => (),
             }
             return true;
         }
@@ -309,7 +295,7 @@ impl Panel {
             }
             Char('e') if let Some(i) = index => {
                 let text = self.list.items()[i].wording.clone();
-                let end = text.len();
+                let end = crate::editor::Text::end(&text);
                 self.editing = Some((text, end));
             }
             Char('p' | 'x' | 'u' | 'l') if let Some(i) = index => {
@@ -494,6 +480,20 @@ fn personal_rules_remain_editable_without_an_open_diff() {
         press(&mut c, k)
     }
     let ctrl = |c: &mut Controls, k| c.skill_key(KeyEvent::new(Char(k), KeyModifiers::CONTROL));
+    assert!(c.editing_panel());
+    let _ = c.invoke(&mut app, crate::controls::Command::Palette);
+    assert!(
+        c.results(&app)
+            .iter()
+            .any(|b| b.label == "Keep separate revision")
+    );
+    assert!(draw(&mut c, &app, &mut hits).contains("Undo"));
+    let _ = c.key(&mut app, Esc.into());
+    assert!(c.editing_panel());
+    ctrl(&mut c, 'u');
+    c.skills.as_mut().unwrap().paste(&"a".repeat(4096));
+    press(&mut c, Enter);
+    assert!(c.skills.as_ref().unwrap().notice.contains("4096"));
     ctrl(&mut c, 'u');
     c.skills.as_mut().unwrap().paste(&"a".repeat(4097));
     assert!(draw(&mut c, &app, &mut hits).contains("4096"));

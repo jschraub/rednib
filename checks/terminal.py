@@ -1074,6 +1074,35 @@ def inline_groups(binary, home):
         os.write(fd, b"q")
 
 
+def multiline_editor(fd):
+    step(fd,b"\x15")
+    paste(fd,"é界\n🦀è".encode())
+    for key in (b"\x1b[H",b"\x1b[C",UP,DOWN,b"\x1b[1;2D",b"\x10",b"\x1b",b"Z",b"\x1a",b"\x19",b"\x1b[F"):
+        step(fd,key)
+    assert any("Zè" in header(headers[fd],target=y) for y in range(1,37))
+
+
+def editor_parity(binary, home, preset):
+    config(home, f'[keyboard]\npreset="{preset}"\n')
+    with session([binary,"--demo"],home,80,height=24) as (fd,_,data):
+        headers[fd]=bytearray(data)
+        step(fd,b"\r")
+        for key in (b"c",b"n",b"a"):
+            step(fd,key)
+            multiline_editor(fd)
+            step(fd,b"\x13")
+        palette_action(fd,b"comment only")
+        palette_action(fd,b"draft summary with ai")
+        step(fd,b"e")
+        multiline_editor(fd)
+        step(fd,b"\x13")
+        step(fd,b"\x1b")
+        del headers[fd]
+        os.write(fd,b"q")
+    with sqlite3.connect(next(home.rglob("reviews.sqlite"))) as db:
+        work=json.loads(db.execute("select work from reviews").fetchone()[0])
+        assert [i["text"] for i in work["items"]]==["é界\nZè"]*3,work["items"]
+
 def low_color_editor(binary, home, preset, theme):
     config(home, f'theme="{theme}"\nmouse=false\n[keyboard]\npreset="{preset}"\n')
     with session([binary, "--demo"], home) as (fd, proc, data):
@@ -1580,6 +1609,9 @@ def inline_assessment(args, home, exit_test=False):
                 while "Proposed wording" not in screen():
                     receive(fd,FRAME)
                 assert "Add to review" in screen()
+                step(fd,b"e")
+                multiline_editor(fd)
+                step(fd,b"\x13")
                 step(fd,b"\r")
             assert "Draft added" in screen(),screen()
             step(fd,b"\x1b")
@@ -1594,7 +1626,8 @@ def inline_assessment(args, home, exit_test=False):
             assert len(work["items"])==1 and not work["records"]
 
 
-def retained_decision(binary, home):
+def retained_decision(binary, home, preset="standard"):
+    config(home,f'[keyboard]\npreset="{preset}"\n')
     for restart in (False, True):
         with session([binary, "--demo"], home) as (fd, _, data):
             headers[fd] = bytearray(data)
@@ -1614,8 +1647,10 @@ def retained_decision(binary, home):
                 step(fd, UP)
                 step(fd, b"u")
                 assert "Needs review" in row(10)
-                for key in (b"a",b"w",b"r",b"e",b"Z",b"\r"):
+                for key in (b"a",b"w",b"r",b"e"):
                     step(fd,key)
+                multiline_editor(fd)
+                step(fd,b"\x13")
                 def screen():
                     return "\n".join(row(y) for y in range(8,30))
                 assert "Proposed wording" in screen() and "Z" in screen(),screen()
@@ -2101,8 +2136,9 @@ if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as home:
         failed_autosave(binary, Path(home))
-    with tempfile.TemporaryDirectory() as home:
-        retained_decision(binary, Path(home))
+    for preset in ("standard","vim"):
+        with tempfile.TemporaryDirectory() as home:
+            retained_decision(binary, Path(home),preset)
     with tempfile.TemporaryDirectory() as home:
         inline_assessment([binary,"--demo"], Path(home))
     for test_case in [annotation_hints, paused_agent_review, batch_agent_review, inbox_agent_review, live_findings, finding_arrives_while_reading_note, review_setup, shared_review, range_note, split_annotations, inline_groups, editor_navigation, vim_palette, saved_edit, placement, displaced, external_edit, annotations, review_navigation, remember_split, disconnected]:
@@ -2111,6 +2147,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as home:
         first_use(binary,Path(home))
     for vim in [False, True]:
+        with tempfile.TemporaryDirectory() as home:
+            editor_parity(binary, Path(home), "vim" if vim else "standard")
         for theme in ("ascii", "mono"):
             with tempfile.TemporaryDirectory() as home:
                 low_color_editor(binary, Path(home), "vim" if vim else "standard", theme)

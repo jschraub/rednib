@@ -2,19 +2,18 @@ use crate::Controls;
 use crossterm::event::{KeyCode as Key, KeyEvent, KeyModifiers as Mod};
 use rednib_core::annotation::{Destination, Item};
 use rednib_core::session::{Edit, Edited};
+mod text;
+pub use text::Text;
 pub struct Editor {
     pub scroll: u16,
-    undo: Vec<(String, usize)>,
-    redo: Vec<(String, usize)>,
+    pub text: Text,
     pub preview: bool,
     pub expanded: bool,
     pub normal: bool,
-    selection: Option<usize>,
     pub dirty: Option<std::time::Instant>,
     pub slot: Option<usize>,
     pub item: Item,
     pub index: Option<usize>,
-    pub cursor: usize,
 }
 impl Editor {
     pub fn selectable(&self) -> bool {
@@ -26,7 +25,7 @@ impl Editor {
     }
     pub fn paste(&mut self, text: &str) {
         if !self.preview && !self.normal {
-            self.insert(text)
+            self.insert(&text.replace("\r\n", "\n").replace('\r', "\n"))
         }
     }
     fn rescue(&self) -> std::io::Result<std::path::PathBuf> {
@@ -56,80 +55,41 @@ impl Editor {
         Ok(file)
     }
     pub fn replace(&mut self, text: &str) {
-        self.selection = Some(0);
-        self.cursor = self.item.text.len();
+        self.text.selection = Some(0);
+        self.text.cursor = self.item.text.len();
         self.insert(text)
     }
     pub fn new(item: Item, index: Option<usize>) -> Self {
         Self {
             scroll: 0,
-            undo: vec![],
-            redo: vec![],
+            text: Text::end(&item.text),
             preview: false,
             expanded: false,
             normal: false,
-            selection: None,
             dirty: None,
             slot: None,
-            cursor: item.text.len(),
             item,
             index,
         }
     }
     pub fn insert(&mut self, text: &str) {
-        self.checkpoint();
-        if let Some(a) = self.selection.take() {
-            self.item.text.drain(a.min(self.cursor)..a.max(self.cursor));
-            self.cursor = a.min(self.cursor)
-        }
-        self.dirty = Some(std::time::Instant::now());
-        self.item.text.insert_str(self.cursor, text);
-        self.cursor += text.len()
+        self.text.insert(&mut self.item.text, text, usize::MAX);
+        self.changed()
     }
-    fn checkpoint(&mut self) {
+    fn changed(&mut self) {
         if self.item.replacement.is_some() {
             self.item.replacement = Some(false)
         }
-        self.redo.clear();
-        self.undo.push((self.item.text.clone(), self.cursor));
-        if self.undo.len() > 100
-            || self.undo.iter().map(|(s, _)| s.len()).sum::<usize>() > 8_000_000
-        {
-            self.undo.remove(0);
-        }
         self.dirty = Some(std::time::Instant::now());
     }
-    fn history(&mut self, redo: bool) {
-        let (from, to) = if redo {
-            (&mut self.redo, &mut self.undo)
-        } else {
-            (&mut self.undo, &mut self.redo)
-        };
-        if let Some((text, cursor)) = from.pop() {
-            if self.item.replacement.is_some() {
-                self.item.replacement = Some(false)
-            }
-            to.push((std::mem::replace(&mut self.item.text, text), self.cursor));
-            self.cursor = cursor;
-            self.selection = None;
-            self.dirty = Some(std::time::Instant::now());
-        }
-    }
     pub fn display(&self, ascii: bool) -> String {
-        let mut text = self.item.text.clone();
         if self.preview {
             if self.item.replacement.is_some() {
                 return self.item.preview();
             }
-            return text;
+            return self.item.text.clone();
         }
-        if let Some(a) = self.selection {
-            text.insert(a.max(self.cursor), if ascii { ']' } else { '⟧' });
-            text.insert(a.min(self.cursor), if ascii { '[' } else { '⟦' });
-            return text;
-        }
-        text.insert(self.cursor, if ascii { '|' } else { '▏' });
-        text
+        self.text.display(&self.item.text, ascii)
     }
 }
 impl Controls {
@@ -268,7 +228,13 @@ impl Controls {
                         return;
                     }
                     Key::Char('u') => {
-                        e.history(false);
+                        if e.text.key(
+                            &mut e.item.text,
+                            KeyEvent::new(Key::Char('z'), Mod::CONTROL),
+                            usize::MAX,
+                        ) {
+                            e.changed()
+                        }
                         return;
                     }
                     Key::Char('h') => Key::Left,
@@ -281,16 +247,6 @@ impl Controls {
             } else if code == Key::Esc {
                 e.normal = true;
                 return;
-            }
-        }
-        if matches!(
-            code,
-            Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End
-        ) {
-            if key.modifiers.contains(Mod::SHIFT) {
-                e.selection.get_or_insert(e.cursor);
-            } else {
-                e.selection = None;
             }
         }
         match code {
@@ -314,49 +270,9 @@ impl Controls {
                 self.notice.clear();
                 self.confirm_action("Edit cancelled");
             }
-            Key::Char('z') if ctrl => e.history(false),
-            Key::Char('y') if ctrl => e.history(true),
-            Key::Char('a') if ctrl => {
-                e.selection = Some(0);
-                e.cursor = e.item.text.len()
-            }
             Key::Char('t') if ctrl => e.insert("    "),
             Key::Char('g') if ctrl => e.insert(&e.item.location().source.clone()),
             Key::Char('f') if ctrl => e.insert("```\n\n```"),
-            Key::Backspace | Key::Delete if e.selection.is_some() => e.insert(""),
-            Key::Delete if e.cursor < e.item.text.len() => {
-                e.checkpoint();
-                e.item.text.remove(e.cursor);
-            }
-            Key::Home => e.cursor = e.item.text[..e.cursor].rfind('\n').map_or(0, |n| n + 1),
-            Key::End => {
-                e.cursor += e.item.text[e.cursor..]
-                    .find('\n')
-                    .unwrap_or(e.item.text.len() - e.cursor)
-            }
-            Key::Up | Key::Down => {
-                let before = &e.item.text[..e.cursor];
-                let start = before.rfind('\n').map_or(0, |i| i + 1);
-                let col = before[start..].chars().count();
-                let dest = if code == Key::Up {
-                    if start == 0 {
-                        return;
-                    }
-                    before[..start - 1].rfind('\n').map_or(0, |i| i + 1)
-                } else {
-                    let Some(n) = e.item.text[e.cursor..].find('\n') else {
-                        return;
-                    };
-                    e.cursor + n + 1
-                };
-                e.cursor = dest
-                    + e.item.text[dest..]
-                        .chars()
-                        .take_while(|&ch| ch != '\n')
-                        .take(col)
-                        .map(char::len_utf8)
-                        .sum::<usize>();
-            }
             Key::Esc => {
                 self.flush_editor(true);
                 if !self.local.failed {
@@ -434,30 +350,11 @@ impl Controls {
                     self.checkpoint_questions()
                 }
             }
-            Key::Enter => e.insert("\n"),
-            Key::Char(ch) if !ctrl => e.insert(&ch.to_string()),
-            Key::Backspace if e.cursor > 0 => {
-                e.checkpoint();
-                e.dirty = Some(std::time::Instant::now());
-                let i = e.item.text[..e.cursor]
-                    .char_indices()
-                    .next_back()
-                    .unwrap()
-                    .0;
-                e.item.text.drain(i..e.cursor);
-                e.cursor = i;
-            }
-            Key::Left => {
-                e.cursor = e.item.text[..e.cursor]
-                    .char_indices()
-                    .next_back()
-                    .map_or(0, |p| p.0)
-            }
-            Key::Right => {
-                e.cursor += e.item.text[e.cursor..]
-                    .chars()
-                    .next()
-                    .map_or(0, char::len_utf8)
+            _ if e
+                .text
+                .key(&mut e.item.text, KeyEvent { code, ..key }, usize::MAX) =>
+            {
+                e.changed()
             }
             _ => (),
         }
@@ -502,10 +399,22 @@ fn private_conversion_requires_inspection_before_replacing_a_note() {
     c.edit_key(Key::BackTab.into());
     c.edit_key(Key::F(3).into());
     let e = c.local.editor.as_ref().unwrap();
-    assert!(e.expanded && e.selection.is_some());
+    assert!(e.expanded && e.text.selection.is_some());
     assert_eq!(e.item.original, item.original);
     assert_eq!(e.item.text, item.text);
     assert_eq!(e.item.destination, Destination::Comment);
+    c.map.vim = true;
+    for code in [
+        Key::Char('x'),
+        Key::Esc,
+        Key::Char('u'),
+        Key::Char('u'),
+        Key::Char('i'),
+    ] {
+        c.edit_key(code.into());
+    }
+    assert_eq!(c.local.editor.as_ref().unwrap().item.text, item.text);
+    c.map.vim = false;
     c.local_action(&mut source, &mut Review::default(), "convert 1 comment")
         .unwrap();
     assert_eq!(c.modal_actions()[0].label, "Preview draft");

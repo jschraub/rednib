@@ -1330,9 +1330,14 @@ impl Controls {
     pub fn modal_palette(&self, app: &App, key: KeyEvent) -> bool {
         key_name(key).is_some_and(|name| self.palette_keys(app).contains(&name))
     }
+    pub fn editing_panel(&self) -> bool {
+        self.skills.as_ref().is_some_and(|p| p.editing.is_some())
+            || self.summary.as_ref().is_some_and(|p| p.editing.is_some())
+            || self.findings.wording.editing
+    }
     pub fn palette_keys(&self, app: &App) -> Vec<String> {
         let keys = &self.binding(app, Command::Palette).keys;
-        if self.local.groups.is_none() && self.local.editor.is_none() {
+        if self.local.groups.is_none() && self.local.editor.is_none() && !self.editing_panel() {
             return keys.clone();
         }
         // Text entry must never consume an ordinary character as a command.
@@ -1352,6 +1357,8 @@ impl Controls {
                         | "Ctrl+N"
                         | "Ctrl+S"
                         | "Ctrl+T"
+                        | "Ctrl+U"
+                        | "Ctrl+K"
                         | "Ctrl+X"
                         | "Ctrl+Y"
                         | "Ctrl+Z"
@@ -1378,7 +1385,33 @@ impl Controls {
                 keys: vec![caption.into()],
             });
         };
-        if let Some(e) = &self.local.editor {
+        if self.editing_panel() {
+            add(
+                Char('s'),
+                "Ctrl+S",
+                if self.skills.is_some() {
+                    "Save recommendation"
+                } else {
+                    "Review edits"
+                },
+            );
+            add(
+                Esc,
+                "Esc",
+                if self.skills.is_some() {
+                    "Cancel edit"
+                } else {
+                    "Keep in preview"
+                },
+            );
+            add(Char('z'), "Ctrl+Z", "Undo");
+            add(Char('y'), "Ctrl+Y", "Redo");
+            add(Char('a'), "Ctrl+A", "Select all");
+            add(Char('u'), "Ctrl+U", "Clear");
+            if self.skills.is_some() {
+                add(Char('k'), "Ctrl+K", "Keep separate revision")
+            }
+        } else if let Some(e) = &self.local.editor {
             if e.preview {
                 add(F(2), "F2", "Return");
                 if self.private_conversion() {
@@ -2051,7 +2084,7 @@ impl Controls {
         Ok(format!("{scope}: {label} updated"))
     }
     pub fn key(&mut self, app: &mut App, key: KeyEvent) -> ControlFlow<()> {
-        if self.summary.is_some() {
+        if self.summary.is_some() && self.dialog.is_none() {
             self.summary_key(key);
             return ControlFlow::Continue(());
         }

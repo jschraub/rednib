@@ -28,7 +28,7 @@ pub struct Writer {
     pub open: bool,
     pub more: bool,
     pub editing: bool,
-    cursor: usize,
+    edit: crate::editor::Text,
     pub message: String,
 }
 impl Writer {
@@ -107,7 +107,7 @@ impl Writer {
         };
         let mut wording = e.prose.text().to_owned();
         if self.editing {
-            wording.insert(self.cursor, '▏');
+            wording = self.edit.display(&wording, false);
         }
         let mut text = format!(
             "{} · {:?} {}–{}\n{}\nEvidence: {}\n\n{status} · {:?}\n{wording}\n",
@@ -134,39 +134,39 @@ impl Writer {
         let e = &self.entries[self.current];
         e.prose.validate().is_ok() && overlaps(&s.work, &e.finding).next().is_none()
     }
-    pub fn key(&mut self, key: KeyCode, local: &mut Local) {
-        use KeyCode::*;
+    pub fn paste(&mut self, value: &str) {
         let e = &mut self.entries[self.current];
-        if self.editing {
-            let mut text = e.prose.text().to_owned();
-            match key {
-                Char(c) => {
-                    text.insert(self.cursor, c);
-                    self.cursor += c.len_utf8();
-                }
-                Left => {
-                    self.cursor = text[..self.cursor]
-                        .char_indices()
-                        .next_back()
-                        .map_or(0, |(i, _)| i)
-                }
-                Right => {
-                    self.cursor += text[self.cursor..].chars().next().map_or(0, char::len_utf8)
-                }
-                Home => self.cursor = 0,
-                End => self.cursor = text.len(),
-                Backspace => {
-                    if let Some((i, _)) = text[..self.cursor].char_indices().next_back() {
-                        text.remove(i);
-                        self.cursor = i;
-                    }
-                }
-                Enter | Esc => self.editing = false,
-                _ => return,
-            }
-            e.prose.edit(text);
+        let mut text = e.prose.text().to_owned();
+        self.edit.insert(
+            &mut text,
+            &value.replace("\r\n", "\n").replace('\r', "\n"),
+            usize::MAX,
+        );
+        e.prose.edit(text);
+    }
+    pub fn edit_key(&mut self, key: crossterm::event::KeyEvent) {
+        if key.code == KeyCode::Esc
+            || key.code == KeyCode::Char('s')
+                && key
+                    .modifiers
+                    .contains(crossterm::event::KeyModifiers::CONTROL)
+        {
+            self.editing = false;
             return;
         }
+        let e = &mut self.entries[self.current];
+        let mut text = e.prose.text().to_owned();
+        if self.edit.key(&mut text, key, usize::MAX) {
+            e.prose.edit(text)
+        }
+    }
+    pub fn key(&mut self, key: KeyCode, local: &mut Local) {
+        use KeyCode::*;
+        if self.editing {
+            self.edit_key(key.into());
+            return;
+        }
+        let e = &mut self.entries[self.current];
         self.message.clear();
         match key {
             Esc => self.open = false,
@@ -179,7 +179,7 @@ impl Writer {
                 e.reply = None;
                 e.failure = None;
                 self.editing = true;
-                self.cursor = e.prose.text().len();
+                self.edit = crate::editor::Text::end(e.prose.text());
                 e.prose.edit(e.prose.text().to_owned());
             }
             Char('t' | 'r') if e.reply.is_none() => {
@@ -234,6 +234,20 @@ fn stale_writer_cannot_add_to_changed_comparison() {
     let report = feed.updates.recv_timeout(Duration::from_secs(5)).unwrap();
     let mut writer = Writer::default();
     writer.show(&s, &report.pins, &report.findings[0]);
+    writer.edit = crate::editor::Text::end(writer.entries[0].prose.text());
+    writer.editing = true;
+    writer.paste("é界\r\n🦀è");
+    writer.edit_key(KeyCode::Home.into());
+    writer.edit_key(crossterm::event::KeyEvent::new(
+        KeyCode::Right,
+        crossterm::event::KeyModifiers::SHIFT,
+    ));
+    assert!(writer.content(&s).contains("é界\n⟦🦀⟧è"));
+    writer.edit_key(crossterm::event::KeyEvent::new(
+        KeyCode::Char('s'),
+        crossterm::event::KeyModifiers::CONTROL,
+    ));
+    assert!(!writer.editing);
     writer.entries[0].pins.head = "f".repeat(40).try_into().unwrap();
     let mut local = Local {
         active: Some(s),

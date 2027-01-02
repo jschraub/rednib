@@ -71,6 +71,22 @@ fn authenticate(
     }
     reads.authenticate(login, source)
 }
+fn repeated_confirmation(key: event::KeyEvent) -> bool {
+    use event::KeyCode::*;
+    key.kind == KeyEventKind::Repeat
+        && (matches!(key.code, Esc | Enter)
+            || key.code == Char('s') && key.modifiers.contains(event::KeyModifiers::CONTROL))
+}
+#[test]
+fn held_save_cannot_approve_the_next_dialog() {
+    use event::KeyCode::*;
+    for code in [Esc, Enter, Char('s'), Left] {
+        let mut key = event::KeyEvent::new(code, event::KeyModifiers::CONTROL);
+        assert!(!repeated_confirmation(key));
+        key.kind = KeyEventKind::Repeat;
+        assert_eq!(repeated_confirmation(key), code != Left);
+    }
+}
 fn main() -> io::Result<()> {
     if cli::Options::read()?.offline()? {
         return Ok(());
@@ -586,6 +602,35 @@ fn run(
                         controls.exit_key(&app, key.code)
                     }
                     _ if controls.exit.is_some() => (),
+                    Event::Key(key) if repeated_confirmation(key) => continue 'frames,
+                    Event::Key(key)
+                        if controls.dialog.is_some() && key.kind != KeyEventKind::Release =>
+                    {
+                        let _ = controls.key(&mut app, key);
+                    }
+                    Event::Paste(text) if let Some(dialog) = &mut controls.dialog => {
+                        dialog
+                            .query
+                            .push_str(&text.split_whitespace().collect::<Vec<_>>().join(" "));
+                        dialog.selected = 0;
+                        dialog.focused = None;
+                    }
+                    Event::Key(key)
+                        if key.kind == KeyEventKind::Press
+                            && controls.editing_panel()
+                            && controls.modal_palette(&app, key) =>
+                    {
+                        let _ = controls.invoke(&mut app, controls::Command::Palette);
+                    }
+                    Event::Paste(text) if controls.findings.wording.editing => {
+                        controls.findings.wording.paste(&text)
+                    }
+                    Event::Key(key)
+                        if controls.findings.wording.editing
+                            && key.kind != KeyEventKind::Release =>
+                    {
+                        controls.findings.wording.edit_key(key);
+                    }
                     Event::Key(key)
                         if controls.skills.is_some() && key.kind != KeyEventKind::Release =>
                     {
@@ -631,11 +676,6 @@ fn run(
                     {
                         controls.board_key(key.code)
                     }
-                    Event::Key(key)
-                        if controls.dialog.is_some() && key.kind != KeyEventKind::Release =>
-                    {
-                        let _ = controls.key(&mut app, key);
-                    }
                     _ if controls.summary_paste(&event) => (),
                     Event::Paste(text)
                         if let Some(brief) =
@@ -654,13 +694,6 @@ fn run(
                                 Err(e) => e.into(),
                             };
                         }
-                    }
-                    Event::Paste(text) if let Some(dialog) = &mut controls.dialog => {
-                        dialog
-                            .query
-                            .push_str(&text.split_whitespace().collect::<Vec<_>>().join(" "));
-                        dialog.selected = 0;
-                        dialog.focused = None;
                     }
                     Event::Paste(text)
                         if controls.inbox_label == "Repositories" && !controls.overlay() =>

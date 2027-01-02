@@ -2598,7 +2598,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         let (primary, extra) = actions.split_at(count.min(actions.len()));
         modal_hints(frame, bottom(area), hits, primary);
         let text = e.display(theme == Theme::Ascii);
-        let prefix = format!("{}▏", &e.item.text[..e.cursor]);
+        let prefix = format!("{}▏", &e.item.text[..e.text.cursor]);
         let scroll = if e.preview {
             usize::from(e.scroll)
         } else {
@@ -2779,6 +2779,10 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     } else if controls.questions.open || controls.feedback.is_some() || controls.summary.is_some() {
         hits.clear();
         let question_keys;
+        let editing = controls
+            .summary
+            .as_ref()
+            .is_some_and(|panel| panel.editing.is_some());
         let (title, text, keys, scroll) = if let Some(panel) = &mut controls.summary {
             (
                 " Draft summary · Demo ",
@@ -2819,6 +2823,9 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             .line_count(body.width)
             .saturating_sub(body.height.into())
             .min(u16::MAX as usize) as u16;
+        if editing {
+            scroll.row = edit_scroll(&text, body);
+        }
         scroll.row = scroll.row.min(scroll.last);
         frame.render_widget(content.scroll((scroll.row, 0)), body);
         frame.render_widget(hotkeys(keys), hints);
@@ -2919,6 +2926,14 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
     }
 }
 
+fn edit_scroll(text: &str, body: Rect) -> u16 {
+    let end = text.find(['▏', '⟧']).unwrap_or(text.len());
+    Paragraph::new(format!("{}▏", &text[..end]))
+        .wrap(Wrap { trim: false })
+        .line_count(body.width)
+        .saturating_sub(body.height.into())
+        .min(u16::MAX as usize) as u16
+}
 fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) {
     hits.clear();
     let p = &mut c.findings;
@@ -2957,9 +2972,13 @@ fn findings_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hit
     let mut lines = vec![];
     let keys = if p.wording.open {
         let s = c.local.active.as_ref().unwrap();
-        lines.extend(description_lines(&p.wording.content(s)));
+        let text = p.wording.content(s);
         if p.wording.editing {
-            "[Enter] Finish editing  [Backspace] Delete  [Esc] Back"
+            p.scroll.row = edit_scroll(&text, body);
+        }
+        lines.extend(description_lines(&text));
+        if p.wording.editing {
+            "[Enter] New line  [Ctrl+S] Review edits  [Esc] Keep in preview"
         } else if hints.width < 79 {
             if p.wording.more {
                 lines.insert(0, hotkeys("[t] Style  [r] Rewrite  [x] Reject"));
@@ -3475,6 +3494,13 @@ fn setup_panel(frame: &mut Frame, app: &App, c: &mut Controls, hits: &mut Hits) 
 }
 
 pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits) {
+    panels(frame, app, controls, hits);
+    if controls.dialog.is_some() {
+        palette(frame, app, controls, hits)
+    }
+    colors(frame, controls);
+}
+fn panels(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits) {
     surface(frame, app, controls, hits);
     if let Some(panel) = &controls.skills {
         hits.clear();
@@ -3560,11 +3586,11 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         }
         let mut scroll = panel.scroll;
         let text = if let Some((body, i)) = &panel.editing {
-            let mut text = body.clone();
-            text.insert(*i, '│');
-            scroll =
-                (body[..*i].lines().count() as u16).saturating_sub(detail.height.saturating_sub(2));
-            text
+            scroll = Paragraph::new(format!("{}▏", &body[..i.cursor]))
+                .wrap(Wrap { trim: false })
+                .line_count(detail.width)
+                .saturating_sub(detail.height.into()) as u16;
+            i.display(body, controls.prefs.theme == Theme::Ascii)
         } else if let Some(name) = &panel.companion {
             format!(
                 "Personal OpenCode skill name: {name}│\nUse this rule alongside that skill when configured. Its file stays unchanged."
@@ -3761,9 +3787,8 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         );
         frame.render_widget(hotkeys("[Enter] Save   [Esc] Cancel"), keys);
     }
-    if controls.dialog.is_some() {
-        palette(frame, app, controls, hits)
-    }
+}
+fn colors(frame: &mut Frame, controls: &Controls) {
     let theme = controls.prefs.theme;
     let mono = controls.plain || matches!(theme, Theme::Mono | Theme::Ascii);
     let accent = rgb(controls
