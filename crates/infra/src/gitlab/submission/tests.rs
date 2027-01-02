@@ -8,7 +8,7 @@ use rednib_core::{
     source::Side,
 };
 
-fn example() -> (Session, Discussion) {
+pub(super) fn example() -> (Session, Discussion) {
     let mut source = Demo::pinned(&Demo.changes()[0]).unwrap();
     source.project = "studio/tools/editor".into();
     source.number = Some(42);
@@ -38,6 +38,10 @@ fn example() -> (Session, Discussion) {
         }),
         threads: vec![Thread {
             id: "abc".into(),
+            messages: vec![Message {
+                id: "123".into(),
+                ..Default::default()
+            }],
             viewer_can_reply: true,
             ..Default::default()
         }],
@@ -89,6 +93,124 @@ fn example() -> (Session, Discussion) {
     s.work.selection.excluded.insert(4);
     s.work.selection.summary = "Please add a test".into();
     (s, d)
+}
+
+#[test]
+fn resume_only_after_verifying_recorded_gitlab_operations() {
+    use crate::sessions::Journal;
+    use rednib_core::{
+        discussion::Revision,
+        publication::{Outcome, verify},
+    };
+    use std::{cell::RefCell, sync::atomic::AtomicBool};
+    let stop = AtomicBool::new(false);
+    for fault in [
+        "push",
+        "permission",
+        "lost",
+        "approval",
+        "success",
+        "cancel",
+    ] {
+        let (mut sample, d) = example();
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Journal::shared(home.path()).unwrap();
+        let mut s = db
+            .start("gitlab:7", &sample.source, &Default::default())
+            .unwrap();
+        sample.work.selection.verdict = Some(Verdict::Approve);
+        db.save_work(&mut s, sample.work).unwrap();
+        let plan = Plan::prepare(&s, &d, &Intent::Review);
+        let remote = RefCell::new(d.clone());
+        let sent = RefCell::new(Vec::new());
+        let mut competing = Journal::shared(home.path()).unwrap();
+        let mut stale = competing.claim(s.id, false).unwrap();
+        let read = |_: &Session| Ok(remote.borrow().clone());
+        let send = |request: &Request| {
+            let mut calls = sent.borrow_mut();
+            calls.push(request.endpoint.clone());
+            let id = calls.len().to_string();
+            let mut state = remote.borrow_mut();
+            let msg = Message {
+                id: id.clone(),
+                viewer_did_author: true,
+                created_at: "2026-01-01T00:00:00Z".into(),
+                body: request.body["body"].as_str().unwrap_or_default().into(),
+                ..Default::default()
+            };
+            match calls.len() {
+                1 => {
+                    state.threads.push(Thread {
+                        id: "added".into(),
+                        path: "src/editor.rs".into(),
+                        diff_side: "RIGHT".into(),
+                        line: Some(13),
+                        start_line: Some(13),
+                        messages: vec![Message {
+                            original_commit: Some(Revision {
+                                oid: d.head.clone(),
+                            }),
+                            ..msg
+                        }],
+                        ..Default::default()
+                    });
+                    match fault {
+                        "lost" => return Outcome::Uncertain,
+                        "push" => state.head = "f".repeat(40),
+                        "permission" => {
+                            state.merge_access.as_mut().unwrap().permissions.can_approve =
+                                Some(false)
+                        }
+                        _ => (),
+                    }
+                }
+                2 => state.threads[0].messages.push(msg),
+                3 => state.general.push(msg),
+                _ if fault == "approval" => return Outcome::Uncertain,
+                _ => state.merge_access.as_mut().unwrap().approved_by_viewer = Some(true),
+            }
+            if fault == "cancel" {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Outcome::Published(id)
+        };
+        let result = plan.submit(&mut db, &mut s, &stop, read, send);
+        assert_eq!(result.is_ok(), fault == "success", "{fault}: {result:?}");
+        assert_eq!(
+            sent.borrow().len(),
+            if matches!(fault, "approval" | "success") {
+                4
+            } else {
+                1
+            }
+        );
+        assert!(
+            plan.submit(&mut competing, &mut stale, &stop, read, send)
+                .is_err()
+        );
+        let mut restored = db.load(s.id).unwrap();
+        assert_eq!(s.work.records, restored.work.records);
+        restored.work.records[0].started = 1767225600;
+        let mut fresh = remote.into_inner();
+        verify(&mut restored.work.records, &fresh);
+        assert!(restored.work.published(1));
+        if fault == "approval" {
+            assert!(restored.work.records[3].needs_check());
+            fresh.merge_access.as_mut().unwrap().approved_by_viewer = Some(true);
+            verify(&mut restored.work.records, &fresh);
+            assert!(restored.work.confirmed_review().is_some());
+            fresh.merge_access.as_mut().unwrap().approved_by_viewer = Some(false);
+            restored.work.records[3].outcome = Outcome::Cancelled;
+            let remaining = Plan::prepare(&restored, &fresh, &Intent::Review);
+            assert_eq!(remaining.requests.len(), 1);
+            assert!(remaining.requests[0].endpoint.ends_with("/approve"));
+        }
+        if fault == "lost" {
+            let remaining = Plan::prepare(&restored, &fresh, &Intent::Review);
+            assert_eq!(remaining.requests.len(), 3);
+            assert!(remaining.requests.iter().all(|r| r.item != Some(1)));
+        }
+    }
 }
 #[test]
 fn record_only_exact_confirmed_actions() {

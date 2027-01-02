@@ -40,6 +40,14 @@ Show the selected revision, side, path and range in the preview. Translate sourc
 
 For GitLab include both paths and the matching diff version's base, start and head SHAs. Preserve original local anchors when mapping unchanged context. If the host cannot represent the selection, keep the draft and explain why. Offer relocation, exclusion or conversion to a general comment with a source reference. Require the reviewer to choose and preview the result. Never silently move a comment to another line.
 
+### GitLab publication
+
+`P` refreshes the comparison metadata, discussions, approval state and private draft count. Choose **Comment only** or **Approve** in Commands. A comment does not block merging. RedNib cannot issue a formal change request through this adapter. `F8` sends the displayed actions through `glab`, one note or reply at a time, then the SHA-bound approval. No operation publishes the GitLab draft queue.
+
+Esc stops subsequent actions. A change in identity, permissions, version or discussion state interrupts the sequence. Reopen **Publication receipts** and refresh discussions before retrying. A lost response can mean the server already accepted the request. Reconnecting never sends a request again. GitLab does not offer a single atomic check and write across these endpoints. A change after the final read can still race a note.
+
+Linux coverage uses a disposable `glab` and simulated responses. Live validation requires separate authorization.
+
 ## Validate and publish
 
 1. Take exclusive submission ownership across application instances. Prevent repeated activation. Persist the selected operations before sending requests. Track pending, in-flight, remotely staged, published, failed and uncertain outcomes separately.

@@ -60,11 +60,15 @@ fn local_positions_never_authorize_publication() {
     assert!(c.board_text("").contains("No cached discussions"));
     c.board.data = Some(Discussion::default());
     c.board.preview = true;
-    assert!(c.board_text("").contains("Preview only"));
+    assert!(
+        c.board_text("")
+            .contains("Refresh the connected merge request")
+    );
     assert!(c.confirm().is_err());
 }
 #[derive(Default)]
 pub struct Board {
+    gitlab_plan: Option<rednib_infra::gitlab::submission::Plan>,
     positions: bool,
     rendered: Option<(i64, i64, Preview)>,
     pub after: After,
@@ -623,6 +627,7 @@ impl Controls {
         true
     }
     pub fn board_text(&mut self, divider: &str) -> String {
+        self.board.gitlab_plan = None;
         self.board.rendered = None;
         if self.board.positions
             && let Some(s) = &self.local.active
@@ -639,7 +644,7 @@ impl Controls {
             if let Some(s) = &self.local.active {
                 for (i, r) in s.work.records.iter().enumerate() {
                     if r.needs_check() {
-                        out += "Verification required / refresh GitHub discussions before retry / duplicate risk\n";
+                        out += "Verification required / refresh discussions before retry / duplicate risk\n";
                         if let Some(d) = &self.board.data {
                             out += &format!("Candidates: {:?}\n", r.candidates(d))
                         }
@@ -661,7 +666,20 @@ impl Controls {
             if self.gitlab {
                 let plan =
                     rednib_infra::gitlab::submission::Plan::prepare(s, d, &self.board.intent);
-                return format!("Preview only · publication unavailable\n{}", plan.render());
+                let text = plan.render();
+                if self.board.fresh
+                    && self.board.load.is_none()
+                    && self.prompt.is_none()
+                    && plan.problems.is_empty()
+                {
+                    self.board.gitlab_plan = Some(plan);
+                    return text;
+                }
+                return if self.board.fresh {
+                    text
+                } else {
+                    format!("Preview only · refresh before publishing\n{text}")
+                };
             }
             let plan = Preview::prepare(s, d, &self.board.intent);
             let text = plan.render(s, d);
@@ -736,21 +754,32 @@ impl Controls {
             .clone()
             .filter(|a| a.archive.is_none())
             .ok_or("Connect first")?;
-        let data = self
-            .board
-            .data
-            .clone()
-            .ok_or("Read GitHub discussions first")?;
+        let data = self.board.data.clone().ok_or("Read discussions first")?;
         let session = self.local.active.clone().ok_or("No review")?;
-        let (id, version, plan) = self
-            .board
-            .rendered
-            .take()
-            .ok_or("Inspect the refreshed preview first")?;
-        if (id, version) != (session.id, session.version) || plan.intent != self.board.intent {
-            return Err("Review changed / inspect the refreshed preview".into());
+        let gitlab = self.gitlab;
+        let lab = self.board.gitlab_plan.take();
+        let hub = self.board.rendered.take();
+        let id = session.id;
+        let version = session.version;
+        if gitlab {
+            let plan = lab
+                .as_ref()
+                .ok_or("Inspect the refreshed GitLab preview first")?;
+            if !access.store.is_gitlab() || !plan.for_intent(&self.board.intent) {
+                return Err("GitLab action changed".into());
+            }
+            plan.confirm(&session, &data)?;
+        } else {
+            let (shown, revision, plan) =
+                hub.as_ref().ok_or("Inspect the refreshed preview first")?;
+            if access.store.is_gitlab()
+                || (*shown, *revision) != (id, version)
+                || plan.intent != self.board.intent
+            {
+                return Err("Review changed / inspect the refreshed preview".into());
+            }
+            plan.confirm(&session, &data)?;
         }
-        plan.confirm(&session, &data)?;
         if self.local.db.as_ref().and_then(|db| db.revision(id).ok()) != Some(version) {
             self.board.fresh = false;
             return Err("Review changed / preview expired / Esc then reopen Submit review".into());
@@ -763,9 +792,19 @@ impl Controls {
         self.board.sending = Some(Sending { stop, rx });
         std::thread::spawn(move || {
             let mut s = session;
-            let result = access
-                .publication_client()
-                .and_then(|api| db.submit(&mut s, &data, &plan, &api, &flag));
+            let result = if gitlab {
+                rednib_infra::gitlab::submission::Client {
+                    login: &access.login,
+                    uid: access.uid,
+                    pull: &access.pull,
+                    token: access.gitlab_token_env.as_deref(),
+                }
+                .submit(&mut db, &mut s, &lab.unwrap(), &flag)
+            } else {
+                access
+                    .publication_client()
+                    .and_then(|api| db.submit(&mut s, &data, &hub.unwrap().2, &api, &flag))
+            };
             // Submission errors include credential rejection on an independent client.
             if result.is_err() {
                 access.reads.invalidate();
@@ -776,6 +815,9 @@ impl Controls {
     }
     pub fn sending(&self) -> bool {
         self.board.sending.is_some()
+    }
+    pub fn gitlab_ready(&self) -> bool {
+        self.board.gitlab_plan.is_some()
     }
     fn poll_send(&mut self) -> bool {
         let Some(job) = &self.board.sending else {
@@ -805,4 +847,92 @@ impl Controls {
         self.board.receipts = true;
         true
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn shared_submission_keeps_github_confirmation_bound_to_the_rendered_version() {
+    use rednib_core::publication::Verdict;
+    use rednib_infra::{github::ReadSession, repository::Store};
+    let Ok(port) = std::env::var("REDNIB_BOARD_LOOPBACK") else {
+        let ok=std::process::Command::new("python3")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"),"/../../checks"))
+            .args(["-B","-c",r#"
+from publication import recording_host
+import os,subprocess,sys,tempfile
+with recording_host("success") as service,tempfile.TemporaryDirectory() as home:
+    env=dict(HOME=home,PATH=home,REDNIB_BOARD_LOOPBACK=str(service.server_port),
+             REDNIB_TEST_PORT=str(service.server_port),LLVM_PROFILE_FILE=os.getenv("LLVM_PROFILE_FILE",os.devnull))
+    subprocess.run([sys.argv[1],"--exact","board::shared_submission_keeps_github_confirmation_bound_to_the_rendered_version"],env=env,timeout=10,check=True)
+    assert len(service.writes)==1
+"#]).arg(std::env::current_exe().unwrap()).status().unwrap();
+        assert!(ok.success());
+        return;
+    };
+    assert_eq!(std::env::var("REDNIB_TEST_PORT").unwrap(), port);
+    let dir = tempfile::tempdir().unwrap();
+    let reads = ReadSession::default();
+    let api = reads.simulated(port.parse().unwrap()).unwrap();
+    let pull = api.pull("org/ui", 9).unwrap();
+    let diff = api.comparison(&pull).unwrap();
+    let change = Change {
+        id: pull.id,
+        number: Some(9),
+        project: pull.repo.clone(),
+        target: pull.target.clone(),
+        files: diff.files.iter().map(|p| p.diff()).collect(),
+        comparison: Some(diff),
+        ..Default::default()
+    };
+    let mut c = Controls::default();
+    let mut db = Journal::shared(dir.path()).unwrap();
+    let mut s = db.start("github:7", &change, &Review::default()).unwrap();
+    let mut work = s.work.clone();
+    work.selection.verdict = Some(Verdict::Comment);
+    work.selection.summary = "Reviewed".into();
+    db.save_work(&mut s, work).unwrap();
+    c.local.active = Some(s);
+    c.local.db = Some(db);
+    c.explorer.access = Some(crate::explore::Access {
+        gitlab_token_env: None,
+        reads,
+        archive: None,
+        pull,
+        store: Store::new(dir.path(), "work", "sam", "org/ui").unwrap(),
+        policy: Default::default(),
+        login: "sam".into(),
+        uid: 7,
+        credential: Default::default(),
+        repo: "org/ui".into(),
+    });
+    c.board.data = Some(api.discussion("org/ui", 9, 91).unwrap());
+    c.board.fresh = true;
+    c.board.preview = true;
+    c.board_text("");
+    c.board.intent = Intent::One {
+        item: 1,
+        resolve: false,
+    };
+    assert!(c.confirm().is_err());
+    c.board.intent = Intent::Review;
+    c.gitlab = true;
+    c.board.gitlab_plan = Some(rednib_infra::gitlab::submission::Plan::prepare(
+        c.local.active.as_ref().unwrap(),
+        c.board.data.as_ref().unwrap(),
+        &c.board.intent,
+    ));
+    assert_eq!(c.confirm(), Err("GitLab action changed".into()));
+    c.gitlab = false;
+    c.board_text("");
+    c.confirm().unwrap();
+    let start = std::time::Instant::now();
+    while c.sending() {
+        c.board_poll();
+        assert!(start.elapsed().as_secs() < 5);
+        std::thread::yield_now();
+    }
+    assert_eq!(c.board.completed, Some((Verdict::Comment, 0)));
+    c.local.active.as_mut().unwrap().work.records[0].outcome =
+        rednib_core::publication::Outcome::Uncertain;
+    assert!(c.board_text("").contains("duplicate risk"));
 }
