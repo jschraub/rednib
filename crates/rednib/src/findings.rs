@@ -1728,6 +1728,20 @@ fn single_and_batch_confirmation_replace_only_the_matching_feed() {
     check_decisions(&mut controls, &app);
     let mut open = App::load(&Demo);
     let _ = open.dispatch(rednib_core::Action::Open);
+    let mut attached = App::load(&Demo);
+    let finding = &controls
+        .findings
+        .visible("default", first)
+        .unwrap()
+        .findings[0];
+    attached.state.review = Some(
+        finding
+            .view(first, open.state.review.as_ref().unwrap())
+            .unwrap(),
+    );
+    let _ = controls.invoke(&mut attached, crate::controls::Command::Palette);
+    assert_eq!(controls.results(&attached)[0].label, "Review findings");
+    controls.dialog = None;
     controls.findings.details = false;
     controls.findings.selected = 0;
     controls.storage = Some("default".into());

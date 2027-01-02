@@ -1783,7 +1783,8 @@ fn palette_area(screen: Rect) -> Rect {
     )
 }
 
-fn palette(frame: &mut Frame, app: &App, controls: &Controls, hits: &mut Hits) {
+fn palette(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hits) {
+    controls.sync_palette(app);
     let Some(dialog) = &controls.dialog else {
         return;
     };
@@ -4606,6 +4607,9 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(text.contains("1N 2C 1A"), "{text}");
+        c.dialog = Some(Default::default());
+        assert_eq!(c.results(&app)[0].label, "Resume unfinished text");
+        c.dialog = None;
         c.findings.demo = true;
         c.local.editor = Some(crate::editor::Editor::new(item(Instruction), None));
         term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
@@ -4667,7 +4671,7 @@ mod tests {
             let x = column("Shortcut");
             assert_eq!(column("[Ctrl+F]"), x);
             assert_eq!(column("[Ctrl+Alt+F]"), x);
-            assert!(line("Description").contains("Search"));
+            assert!(line("Description").contains("Draft public"));
         }
     }
     #[test]

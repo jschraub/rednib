@@ -1306,6 +1306,11 @@ def paused_agent_review(binary, home):
 def exit_test_process(binary, home):
     args = [binary, "--exact", "quit_with_active_review", "--nocapture"]
     with session(args, home, exit_test=True) as (fd, _, _):
+        step(fd,b"\x10")
+        step(fd,DOWN)
+        result=paste(fd,b"start agent review")
+        assert b"Search" in result
+        step(fd,b"\x1b")
         palette_action(fd,b"review skill recommendations")
         paste(fd,b"ignored")
         step(fd,b"/")
