@@ -144,7 +144,16 @@ pub fn restore(path: &Path) -> io::Result<Preferences> {
         Err(e) => Err(e),
     }
 }
-pub fn save(path: &Path, prefs: &Preferences) -> io::Result<()> {
+pub type Shortcuts = BTreeMap<String, BTreeMap<String, String>>;
+
+pub fn shortcuts(path: &Path) -> Result<Shortcuts, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).map_err(|_| "Invalid shortcuts.toml".into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(format!("Cannot read shortcuts.toml: {e}")),
+    }
+}
+pub fn save(path: &Path, prefs: &impl serde::Serialize) -> io::Result<()> {
     use std::io::Write;
     let text = toml::to_string(prefs).map_err(io::Error::other)?;
     fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;

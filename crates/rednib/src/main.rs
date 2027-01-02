@@ -250,6 +250,7 @@ fn run(
         let mut path = settings::location("XDG_STATE_HOME", ".local/state")
             .map(|p| interface_path(p, &controls, &options));
         let loaded = path.as_ref().map(|p| settings::restore(p)).transpose();
+        controls.shortcuts = path.as_ref().map(|p| p.with_file_name("shortcuts.toml"));
         if let Ok(Some(prefs)) = loaded {
             controls.prefs = prefs;
         }

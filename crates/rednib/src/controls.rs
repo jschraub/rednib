@@ -82,6 +82,7 @@ pub struct Binding {
 impl Binding {
     pub fn display_label(&self, c: &Controls) -> &'static str {
         match self.command {
+            Command::Explore("instruction") => "Ask AI / Save instruction",
             Command::TogglePin if c.inbox_label == "Repositories" => {
                 if c.selected_pin == Some(true) {
                     "Unpin repository"
@@ -250,7 +251,9 @@ impl Binding {
             Explore("threads") => "Read comments, replies and review summaries from the host.",
             Explore("comment") => "Draft public feedback locally on the selected lines.",
             Explore("note") => "Keep a private note on the selected lines.",
-            Explore("instruction") => "Save a question for a future assisted review.",
+            Explore("instruction") => {
+                "Ask AI about selected code. Save locally or press F4 in an assisted review."
+            }
             Explore("suggest") => "Edit a proposed replacement for the selected code.",
             Explore("full before" | "full after") => {
                 "Read the entire file at the selected revision."
@@ -284,6 +287,7 @@ impl Binding {
             Modal(_) => match self.label {
                 "Save" | "Retry" => "Save the draft locally.",
                 "Ask now" => "Save this question and request a simulated answer.",
+                "Preview ask" => "Save the question and inspect its context before sending.",
                 "External editor" => "Continue editing in the configured editor.",
                 "Preview" => "Render Markdown without changing the draft.",
                 "Destination" => "Switch between a comment, private note and instruction.",
@@ -740,7 +744,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         ),
         (Explore("comment"), "Draft comment", "annotate", "c"),
         (Explore("note"), "Private note", "annotate", "n"),
-        (Explore("instruction"), "Save instruction", "question", "I"),
+        (Explore("instruction"), "Save instruction", "ask AI question", "I"),
         (
             Explore("review file"),
             "Mark file reviewed",
@@ -930,6 +934,8 @@ pub fn key_name(key: KeyEvent) -> Option<String> {
 
 #[derive(Default)]
 pub struct Dialog {
+    pub assigning: Option<&'static str>,
+    pub shortcut_notice: String,
     actions: Vec<Binding>,
     pub category: Option<&'static str>,
     pub help: bool,
@@ -1075,6 +1081,7 @@ pub struct Controls {
     pub rendered_files: u16,
     pub plain: bool,
     pub(crate) map: Keymap,
+    pub shortcuts: Option<std::path::PathBuf>,
     pub notice: String,
     confirmation: Option<(String, std::time::Instant)>,
     pub refresh_status: Option<String>,
@@ -1130,6 +1137,7 @@ impl Default for Controls {
             preference: None,
             monitored: false,
             map: Keymap::resolve(&settings::Keyboard::default()).unwrap(),
+            shortcuts: None,
             workspace: "Synthetic workspace".into(),
             storage: None,
             prompt: None,
@@ -1263,7 +1271,13 @@ impl Controls {
         self.notice = result.err().unwrap_or_default();
     }
     fn configure(&mut self, s: &settings::Settings) -> Result<(), String> {
-        self.map = Keymap::resolve(&s.keyboard)?;
+        let shortcuts = self
+            .shortcuts
+            .as_deref()
+            .map(settings::shortcuts)
+            .transpose()?
+            .unwrap_or_default();
+        self.map = Keymap::custom(&s.keyboard, &shortcuts)?;
         if let Some(value) = s.mouse {
             self.prefs.mouse = value;
         }
@@ -1357,11 +1371,19 @@ impl Controls {
                     if self.local.failed { "Retry" } else { "Save" },
                 );
                 add(Esc, "Esc", if self.map.vim { "Normal" } else { "Keep" });
-                if self.findings.demo
+                if self.findings.enabled()
                     && e.item.destination == rednib_core::annotation::Destination::Instruction
                     && e.item.can_replace()
                 {
-                    add(F(4), "F4", "Ask now");
+                    add(
+                        F(4),
+                        "F4",
+                        if self.findings.demo {
+                            "Ask now"
+                        } else {
+                            "Preview ask"
+                        },
+                    );
                 }
                 if e.item.replacement.is_none() && !e.item.stack_note() {
                     add(Tab, "Tab", "Destination")
@@ -1839,6 +1861,33 @@ impl Controls {
         self.exit == Some(Exit::Confirmed)
             || (self.exit == Some(Exit::Waiting) && !self.findings.running())
     }
+    pub fn shortcut_scope(&self, app: &App) -> &'static str {
+        match app.state.review.as_ref().map(|v| v.focus) {
+            Some(Pane::Files) => "Files",
+            Some(Pane::Code) => "Code",
+            None if self.inbox_label == "Repositories" => "Repositories",
+            None => "Inbox",
+        }
+    }
+    fn assign(&mut self, app: &App, label: &str, key: KeyEvent) -> Result<String, String> {
+        let path = self
+            .shortcuts
+            .as_deref()
+            .ok_or("Interface storage unavailable")?;
+        let mut shortcuts = settings::shortcuts(path)?;
+        let scope = self.shortcut_scope(app);
+        let pane = shortcuts.entry(scope.into()).or_default();
+        if key.code == KeyCode::Backspace {
+            pane.remove(label);
+        } else {
+            pane.insert(label.into(), key_name(key).ok_or("Unsupported shortcut")?);
+        }
+        let cfg = self.resolved.as_ref().ok_or("Reload configuration first")?;
+        let map = Keymap::custom(&cfg.settings.keyboard, &shortcuts)?;
+        settings::save(path, &shortcuts).map_err(|e| format!("Cannot save shortcut: {e}"))?;
+        self.map = map;
+        Ok(format!("{scope}: {label} updated"))
+    }
     pub fn key(&mut self, app: &mut App, key: KeyEvent) -> ControlFlow<()> {
         if self.summary.is_some() {
             self.summary_key(key);
@@ -1944,13 +1993,27 @@ impl Controls {
             return ControlFlow::Continue(());
         }
         if self.dialog.is_some() {
+            if let Some(label) = self.dialog.as_mut().unwrap().assigning.take() {
+                if key.code != KeyCode::Esc {
+                    let notice = self.assign(app, label, key).unwrap_or_else(|e| e);
+                    self.dialog.as_mut().unwrap().shortcut_notice = notice;
+                }
+                return ControlFlow::Continue(());
+            }
             let results = self.results(app);
             let count = results.len();
+            let label = results
+                .get(self.dialog.as_ref().unwrap().selected)
+                .map(|b| b.label);
             let choice = results
                 .get(self.dialog.as_ref().unwrap().selected)
                 .map(|b| b.command);
             let dialog = self.dialog.as_mut().unwrap();
+            dialog.shortcut_notice.clear();
             match key.code {
+                KeyCode::F(2) if dialog.actions.is_empty() && !self.board.visible => {
+                    dialog.assigning = label
+                }
                 KeyCode::Tab | KeyCode::BackTab => self.cycle_category(
                     app,
                     key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT),
@@ -2257,6 +2320,7 @@ agent="unknown"
             c.configure(&settings).unwrap();
             press(&mut c, &mut app, KeyCode::Enter);
             for (code, mods, action) in [
+                (KeyCode::Char('a'), KeyModifiers::NONE, "instruction"),
                 (KeyCode::Char('n'), KeyModifiers::NONE, "note"),
                 (KeyCode::F(3), KeyModifiers::NONE, "next"),
                 (KeyCode::F(3), KeyModifiers::SHIFT, "previous"),

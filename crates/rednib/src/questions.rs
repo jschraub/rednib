@@ -380,7 +380,9 @@ impl Panel {
             .position(|q| !q.earlier && q.index == index)
         {
             self.cursor = position;
-            self.key(KeyCode::Enter);
+            if !self.installed {
+                self.key(KeyCode::Enter);
+            }
         }
     }
     pub fn save(&mut self, workspace: &str, local: &mut crate::local::Local) -> Result<(), String> {
@@ -963,6 +965,43 @@ fn restart_and_discard_fence_late_answers_across_terminals() {
     last.question_key(&mut app, Char('x'));
     assert!(!last.questions.open);
     assert!(!available(last.local.active.as_ref().unwrap()));
+}
+
+#[test]
+fn installed_ask_previews_the_new_question_without_starting_inference() {
+    use rednib_infra::{Demo, sessions::Journal};
+    let mut app = rednib_app::App::load(&Demo);
+    let _ = app.dispatch(rednib_core::Action::Open);
+    let change = &mut app.changes[0];
+    let view = app.state.review.as_mut().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Journal::shared(dir.path()).unwrap();
+    let mut c = crate::Controls::default();
+    c.local.active = Some(db.start("demo", change, view).unwrap());
+    c.local.db = Some(db);
+    c.questions.installed = true;
+    c.findings.installed = true;
+    c.local_action(change, view, "instruction").unwrap();
+    c.local.editor.as_mut().unwrap().paste("Why is this safe?");
+    assert!(
+        c.modal_actions()
+            .iter()
+            .any(|a| a.label == "Preview ask" && a.description().contains("context"))
+    );
+    c.edit_key(KeyCode::F(4).into());
+    assert!(c.questions.open && c.questions.text().contains("Why is this safe?"));
+    assert!(c.questions.rows[0].request.is_none());
+    assert!(
+        c.local
+            .active
+            .as_ref()
+            .unwrap()
+            .work
+            .investigations
+            .is_empty()
+    );
+    c.question_key(&mut app, KeyCode::Esc);
+    assert!(!c.questions.open);
 }
 
 #[test]

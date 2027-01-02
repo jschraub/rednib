@@ -17,7 +17,7 @@ These requirements apply from the initial release. Use progressive disclosure: p
 | Explore code | Fetch context as needed. Announce new commits with Review changes while preserving focus. | Comparisons, local storage, offline preparation and reassessment. |
 | Submit feedback | Show the target, publishing identity, outgoing feedback, selected verdict and exceptions together. Require explicit confirmation. | Detailed progress, full readiness report and comment navigation. |
 
-Keep configuration available through files and share effective settings across the CLI, TUI and future GUI. In V1, reviewers [edit keybindings in files](interaction.md#keyboard-and-editing) and inspect them in the TUI. Use consistent names and behavior across entry points. Preserve focus, selections and unfinished text when background work completes. Surface blockers at the affected action. Keep sensitive access, large downloads, uncertain comment placement, stale revisions, destructive operations and publication subject to their existing safeguards.
+Keep configuration available through files and share effective settings across the CLI, TUI and future GUI. Reviewers can [assign shortcuts in Commands](interaction.md#keyboard-and-editing) and edit bindings in files. Use consistent names and behavior across entry points. Preserve focus, selections and unfinished text when background work completes. Surface blockers at the affected action. Keep sensitive access, large downloads, uncertain comment placement, stale revisions, destructive operations and publication subject to their existing safeguards.
 
 ## Searchable command palette
 

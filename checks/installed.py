@@ -206,9 +206,35 @@ def skill_flow(test, capture=False):
         print("Personal guidance survived restart, with no private evidence or host writes")
 
 
+def ask_from_code(test):
+    args = [test, "--ignored", "--exact", "manual_review", "--nocapture"]
+    with tempfile.TemporaryDirectory() as directory, recording_host("agent") as host, service(Path(directory), False):
+        home = Path(directory)
+        config(home, '[review]\nagent="opencode"\nmodel="openai/fixture"\n')
+        (home / "mode").write_text("valid")
+        requests = home / "requests"
+        with session(args, home, port=host.server_port, opencode="fake") as (fd, _, data):
+            completed(fd, data, lambda d: b"TestReview" in d)
+            completed(fd, step(fd, b"\r"), lambda d: b"example.rs" in d)
+            step(fd, b"a")
+            paste(fd, b"Can this index panic?")
+            completed(fd, step(fd, b"\x1bOS"), lambda d: b"no OS sandbox" in d)
+            assert not requests.exists()
+            step(fd, b"\x1b")
+            palette_action(fd, b"review questions")
+            assert not requests.exists()
+            completed(fd, step(fd, b"\r"), lambda d: b"checked lookup" in d)
+            step(fd, b"\x1b")
+            os.write(fd, b"q")
+        prompt, = requests.read_text().splitlines()
+        assert "Can this index panic?" in prompt and "example.rs" in prompt
+        assert not host.writes
+
+
 def verify(live):
     test = binary()
     if not live:
+        ask_from_code(test)
         skill_flow(test)
         batch(test)
         batch(test,stack=True)

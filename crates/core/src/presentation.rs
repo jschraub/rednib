@@ -1,6 +1,6 @@
 use crate::Diff;
 use serde::{Deserialize, Serialize};
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
     pub split: bool,
@@ -11,6 +11,20 @@ pub struct Options {
     pub whitespace: bool,
     pub trailing: bool,
     pub blank: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            wrap: true,
+            split: false,
+            continuous: false,
+            plain_words: false,
+            no_renames: false,
+            whitespace: false,
+            trailing: false,
+            blank: false,
+        }
+    }
 }
 impl Options {
     pub fn toggle(&mut self, name: &str) -> bool {
@@ -39,7 +53,7 @@ impl Options {
     }
     pub fn labels(self) -> String {
         [
-            (self.wrap, "wrap"),
+            (!self.wrap, "no wrap"),
             (self.continuous, "continuous"),
             (self.whitespace, "whitespace"),
             (self.trailing, "trailing"),

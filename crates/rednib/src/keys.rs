@@ -1,7 +1,7 @@
 use crate::controls::{Binding, Command, bindings};
 use rednib_app::App;
 use rednib_core::{Action, Pane};
-use rednib_infra::settings::{Keyboard, Overrides, Preset};
+use rednib_infra::settings::{Keyboard, Overrides, Preset, Shortcuts};
 
 pub struct Keymap {
     inbox: Vec<Binding>,
@@ -13,11 +13,14 @@ pub struct Keymap {
 
 impl Keymap {
     pub fn resolve(settings: &Keyboard) -> Result<Self, String> {
+        Self::custom(settings, &Shortcuts::default())
+    }
+    pub fn custom(settings: &Keyboard, shortcuts: &Shortcuts) -> Result<Self, String> {
         Ok(Self {
-            inbox: resolve(settings, &settings.inbox, true, false)?,
-            repositories: resolve(settings, &settings.inbox, true, true)?,
-            files: resolve(settings, &settings.files, false, false)?,
-            code: resolve(settings, &settings.code, false, false)?,
+            inbox: resolve(settings, &settings.inbox, shortcuts, "Inbox")?,
+            repositories: resolve(settings, &settings.inbox, shortcuts, "Repositories")?,
+            files: resolve(settings, &settings.files, shortcuts, "Files")?,
+            code: resolve(settings, &settings.code, shortcuts, "Code")?,
             vim: settings.preset == Preset::Vim,
         })
     }
@@ -35,9 +38,11 @@ impl Keymap {
 fn resolve(
     settings: &Keyboard,
     local: &Overrides,
-    inbox: bool,
-    repositories: bool,
+    shortcuts: &Shortcuts,
+    scope: &str,
 ) -> Result<Vec<Binding>, String> {
+    let repositories = scope == "Repositories";
+    let inbox = repositories || scope == "Inbox";
     let mut entries = bindings(inbox, repositories);
     if settings.preset == Preset::Vim {
         for b in &mut entries {
@@ -55,6 +60,21 @@ fn resolve(
             b.keys.insert(0, alternate.to_owned());
         }
     }
+    // Preserve pre-existing bindings that already use the new default.
+    if !inbox
+        && !settings
+            .bindings
+            .values()
+            .chain(local.values())
+            .flatten()
+            .any(|k| k.split(' ').next() == Some("a"))
+    {
+        let ask = entries
+            .iter_mut()
+            .find(|b| b.command == Command::Explore("instruction"))
+            .unwrap();
+        ask.keys.insert(0, "a".into());
+    }
     for (label, keys) in settings.bindings.iter().chain(local) {
         let Some(b) = entries
             .iter_mut()
@@ -70,6 +90,17 @@ fn resolve(
             || (!repositories && b.command == Command::ToggleOwner)
         {
             b.keys.clear();
+        }
+    }
+    if let Some(assigned) = shortcuts.get(scope) {
+        for b in &mut entries {
+            if let Some(key) = assigned.get(b.label) {
+                if matches!(key.as_str(), "Esc" | "w" | "v" | "V" | "H") || key.contains(' ') {
+                    return Err(format!("Reserved shortcut: {key}"));
+                }
+                b.keys.retain(|k| k != key);
+                b.keys.insert(0, key.clone());
+            }
         }
     }
     for b in &entries {
