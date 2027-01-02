@@ -26,6 +26,7 @@ pub struct Writer {
     entries: Vec<Entry>,
     current: usize,
     pub open: bool,
+    pub more: bool,
     pub editing: bool,
     cursor: usize,
     pub message: String,
@@ -89,6 +90,7 @@ impl Writer {
         };
         self.current = i;
         self.open = true;
+        self.more = false;
         self.message.clear();
     }
     pub fn content(&self, s: &Session) -> String {
@@ -164,6 +166,7 @@ impl Writer {
         self.message.clear();
         match key {
             Esc => self.open = false,
+            Char('m') => self.more = !self.more,
             Char('x') => {
                 self.entries.remove(self.current);
                 self.open = false;

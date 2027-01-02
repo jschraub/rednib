@@ -1573,10 +1573,10 @@ impl Live {
         let Some(session) = &c.local.active else {
             return;
         };
-        let mut note = format!(
-            "Published {} / {count} items / review {}",
-            verdict.event(),
-            session.id
+        let mut note = crate::board::completion(
+            &verdict,
+            count,
+            !session.work.selection.summary.trim().is_empty(),
         );
         let mut next = self.decisions.clone();
         if let Some(p) = self.pulls.iter().find(|p| p.id == session.source.id) {

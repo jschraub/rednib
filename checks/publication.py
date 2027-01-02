@@ -107,7 +107,7 @@ class Host(BaseHTTPRequestHandler):
             if self.server.mode == "crash":
                 self.server.process.kill()
                 return
-            if self.server.mode == "lost":
+            if self.server.mode in ("lost","ambiguous","verify"):
                 return
             if self.server.mode == "delete":
                 return
@@ -140,12 +140,14 @@ class Host(BaseHTTPRequestHandler):
                     viewerCanUpdate=not (changed and self.server.mode == "permission"), viewerCanDelete=True,
                     url="https://github.com/org/ui/pull/9", createdAt=date, updatedAt=date))
             pending = self.server.mode == "pending" and self.server.reads > 1
-            if field == "reviews" and ((self.server.mode in ("lost", "crash") and self.server.writes) or pending):
+            if field == "reviews" and ((self.server.mode in ("lost", "crash","ambiguous","verify") and self.server.writes) or pending):
                 nodes.append(dict(id="result", state="PENDING" if pending else "COMMENTED", body="Looks good",
                     author=dict(login="sam"), authorAssociation="MEMBER", viewerDidAuthor=True,
                     viewerCanUpdate=True, viewerCanDelete=False, url="https://github.com/org/ui/pull/9",
                     createdAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), updatedAt=date,
                     commit=dict(oid=head)))
+                if self.server.mode=="ambiguous":
+                    nodes.append(dict(nodes[0],id="second"))
             more = field == "reviewThreads" and payload["variables"]["cursor"] is None
             if field == "reviewThreads" and not more:
                 self.server.pages += 1
@@ -170,7 +172,7 @@ class Host(BaseHTTPRequestHandler):
 
 
 def workflow(test):
-    for mode in ("opening", "cached", "retarget", "stale", "switched", "parallel", "success", "lost", "crash", "pending", "push", *replies, *corrections):
+    for mode in ("opening", "cached", "retarget", "stale", "switched", "parallel", "success", "lost", "crash", "verify", "ambiguous", "pending", "push", *replies, *corrections):
         scenario(test, mode)
     scenario(test,"conversations")
 
@@ -323,9 +325,22 @@ def scenario(test, mode):
                 os.write(fd, b"\x1b")
                 receive(fd, b"topping")
                 host.release.set()
-            if mode != "crash":
+            if mode in ("ambiguous","verify"):
+                # The preview also shows [v] for revision details.
+                receive(fd,b"Uncertain")
+                os.write(fd,b"v")
+                receive(fd,b"matches:" if mode=="ambiguous" else b"Reviewed")
+                if mode=="ambiguous":
+                    command(fd,b"retry 1 --risk-duplicate")
+                    step(fd,b"\x1b")
+                    command(fd,b"receipts")
+                    assert len(host.writes)==1
+                    process.terminate()
+                    return
+                process.terminate()
+            elif mode != "crash":
                 receive(fd, {"success": b"Reviewed", "lost": b"Uncertain", "delete": b"Uncertain",
-                             "cancel": b"Cancelled"}.get(mode, b"Failed"))
+                             "cancel": b"Unsent"}.get(mode, b"Failed"))
                 process.terminate()
         if mode in ("lost", "crash"):
             with sqlite3.connect(next(Path(home).rglob("reviews.sqlite"))) as db:

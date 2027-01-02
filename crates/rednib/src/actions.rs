@@ -166,7 +166,10 @@ impl Task {
             "reply" => "Write a local reply to the selected conversation.",
             "thread" => "Jump to the selected discussion in the pinned diff.",
             "conversation-details" => "Inspect exact dates, links and message identifiers.",
-            "receipts" => "Inspect confirmed and interrupted GitHub actions.",
+            "receipts" => "Inspect confirmed and interrupted actions.",
+            "check-publication" => {
+                "Read current host discussions and verify receipts without sending feedback."
+            }
             "pending" => "Check for private drafts already staged on the host.",
             "retry" => "Review duplicate risk before allowing another attempt.",
             "edit" => "Open a saved annotation in the editor.",
@@ -637,6 +640,12 @@ pub fn register(entries: &mut Vec<Binding>) {
     add(Feedback, "Unresolved discussions", "unresolved", Run);
     add(Feedback, "Pending review drafts", "pending", Run);
     add(Feedback, "Publication receipts", "receipts", Run);
+    add(
+        Feedback,
+        "Check publication status",
+        "check-publication",
+        Run,
+    );
     add(Feedback, "Enable retry after verification", "retry", Retry);
     add(
         Discussion,
