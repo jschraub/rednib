@@ -2411,7 +2411,10 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             .as_ref()
             .map_or("Configuration unavailable", |s| &s.explanation)
             .to_string();
-        let title = if let Some(report) = &controls.readiness {
+        let title = if let Some(stack) = &controls.stack_info {
+            text = stack.clone();
+            " Stack overview [Esc] Back [Up/Down] Move "
+        } else if let Some(report) = &controls.readiness {
             text = report.clone();
             " Agent readiness [Esc] Back "
         } else if controls.review_info

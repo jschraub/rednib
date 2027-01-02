@@ -4,6 +4,7 @@ use rednib_core::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 mod skills;
+pub mod stacks;
 use std::{
     io::{self, Error},
     os::unix::fs::DirBuilderExt,
@@ -438,7 +439,7 @@ impl Drop for Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture() -> Change {
+    pub(super) fn fixture() -> Change {
         Change {
             id: 9,
             number: Some(42),

@@ -46,6 +46,7 @@ pub enum Command {
     Skills,
     Stack,
     PinStack,
+    StackOverview,
     StackStep(bool),
     AnalyzeSkills,
     AnnotationHints,
@@ -102,6 +103,7 @@ impl Binding {
             | ClearReviews
             | TogglePin
             | PinStack
+            | StackOverview
             | Refresh
             | Review(Action::TogglePreview) => "Inbox",
             Questions | Feedback | Summary | Skills | AnalyzeSkills | Stack | StackStep(_) => {
@@ -141,6 +143,7 @@ impl Binding {
             Stack => "Expand or collapse the selected inbox stack or the navigator above Files.",
             PinStack => "Keep this stack at the top of the inbox. Member pins stay independent.",
             StackStep(_) => "Move one position in the stack. Leave review tabs unchanged.",
+            StackOverview => "Inspect stack order, dependencies and saved review progress.",
             AnalyzeSkills => {
                 "Select your feedback, notes and questions to suggest a repository rule."
             }
@@ -298,7 +301,9 @@ impl Binding {
             return Some("Open Repositories first");
         }
         match self.command {
-            Command::Stack | Command::PinStack if membership(app).is_none() => {
+            Command::Stack | Command::PinStack | Command::StackOverview
+                if membership(app).is_none() =>
+            {
                 Some("Select a stacked pull request")
             }
             Command::PinStack if pane.is_some() => Some("Return to the inbox first"),
@@ -484,6 +489,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
     use Command::*;
     let mut entries = vec![
         (Stack,"Toggle stack navigator","expand collapse files",""),
+        (StackOverview,"Stack overview","dependencies progress discussions findings",""),
         (PinStack,"Pin or unpin stack","group favorite priority",""),
         (StackStep(false),"Previous stack member","parent pull request","{"),
         (StackStep(true),"Next stack member","child pull request","}"),
@@ -944,6 +950,7 @@ pub struct Controls {
     pub board: crate::board::Board,
     pub local: crate::local::Local,
     pub review_info: bool,
+    pub stack_info: Option<String>,
     pub explorer: crate::explore::Explorer,
     pub diff: rednib_core::presentation::Options,
     pub preview_id: Option<u64>,
@@ -1003,6 +1010,7 @@ impl Default for Controls {
             explorer: Default::default(),
             local: Default::default(),
             review_info: false,
+            stack_info: None,
             setup: None,
             readiness: None,
             findings: Default::default(),
@@ -1410,6 +1418,7 @@ impl Controls {
                 self.submitted = Some("toggle stack".into())
             }
             Command::Stack => self.stack_expanded = !self.stack_expanded,
+            Command::StackOverview => self.submitted = Some("stack overview".into()),
             Command::PinStack => self.submitted = Some("pin stack".into()),
             Command::StackStep(next) => self.stack_step = Some(next),
             Command::Skills => self.open_skills(),
@@ -1782,6 +1791,7 @@ impl Controls {
                 _ => (),
             }
             if !self.inspect {
+                self.stack_info = None;
                 self.readiness = None;
                 self.checking = None;
             }
