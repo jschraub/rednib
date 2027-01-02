@@ -26,6 +26,34 @@ if data.get("mode") == "read":
     assert read("publish") == read("shell") == read("file", path=data["path"]) == denied
     assert read("diff", path=".env") == denied
     result = read("diff", path=data["path"])["text"]
+elif data.get("mode") == "question":
+    assert data["question"] == "What did this line replace?"
+    assert data["side"] == "Before"
+    assert read("publish") == read("shell") == denied
+    for tool in ("file", "history", "diff"):
+        assert read(tool, path=".env") == denied
+    assert read("file", path="file", revision="main") == denied
+    patch = read("diff", path="file")["text"]
+    assert "NEVER_RELEASE" not in patch
+    old = patch.splitlines()[1].removeprefix("-")
+    source = read("file", path="file")
+    history = read("history", path="file")
+    matches = read("search", query="original")
+    if source == denied:
+        assert matches == history == denied
+        result = f"Before: {old}. Incomplete: source and history unavailable."
+    else:
+        assert source["text"] == "original\n"
+        assert matches["text"] == "file:1:original\n"
+        assert history["text"] == data["head"]
+        assert read("search", query="NEVER_RELEASE")["text"] == ""
+        result = f"Before: {old}. Pinned source: {source['text'].strip()}."
+    if data["follow_up"]:
+        assert data["follow_up"] == "Can you verify the reference?"
+        assert data["previous"] == result
+        result = "Unverified reference: excluded file."
+    else:
+        assert data["previous"] is None
 elif data.get("mode") == "write":
     assert set(data) == {"mode", "input"}
     assert set(data["input"]) == {"evidence", "style"}
