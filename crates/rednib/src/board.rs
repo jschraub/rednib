@@ -3,6 +3,7 @@ use crossterm::event::KeyCode;
 use rednib_core::publication::Intent;
 use rednib_core::{Change, Review, discussion::Discussion};
 use std::sync::mpsc::{self, Receiver};
+mod preview;
 #[derive(Default, PartialEq, Debug)]
 pub enum After {
     #[default]
@@ -75,6 +76,9 @@ fn local_positions_never_authorize_publication() {
 }
 #[derive(Default)]
 pub struct Board {
+    focus: usize,
+    revisions: bool,
+    acknowledged: Option<(i64, i64)>,
     stack: Option<String>,
     peers: Option<Receiver<String>>,
     gitlab_plan: Option<rednib_infra::gitlab::submission::Plan>,
@@ -385,6 +389,9 @@ impl Controls {
             .unwrap()
             .save_work(s, w)
             .map_err(|e| e.to_string())?;
+        self.board.acknowledged =
+            (name == "acknowledge" && self.board.preview && self.board.visible)
+                .then_some((s.id, s.version));
         Ok(if outdated {
             "Verdict changed / edit or regenerate the summary"
         } else {
@@ -454,6 +461,9 @@ impl Controls {
         }
         let result = self.threads(c, false);
         self.board.intent = Intent::Review;
+        self.board.focus = 0;
+        self.board.revisions = false;
+        self.board.acknowledged = None;
         self.board.preview = true;
         result
     }
@@ -719,27 +729,34 @@ impl Controls {
         if self.board.preview
             && let (Some(s), Some(d)) = (&self.local.active, &self.board.data)
         {
+            let ready = self.board.fresh
+                && self.board.load.is_none()
+                && self.prompt.is_none()
+                && self.board.peers.is_none()
+                && !(self.board.stack.is_some() && self.explorer.stack_changed)
+                && self
+                    .explorer
+                    .access
+                    .as_ref()
+                    .is_some_and(|a| a.archive.is_none() && a.store.is_gitlab() == self.gitlab)
+                && self.local.db.as_ref().is_some_and(|db| db.writable(s.id));
+            let acknowledged = self.board.acknowledged == Some((s.id, s.version));
+            let needs_ack = self.board.intent == Intent::Review
+                && s.work.selection.verdict == Some(rednib_core::publication::Verdict::Approve)
+                && !s.work.selection.blocking.is_empty()
+                && !acknowledged;
             if self.gitlab {
                 let plan =
                     rednib_infra::gitlab::submission::Plan::prepare(s, d, &self.board.intent);
-                let text = plan.render();
-                if self.board.fresh
-                    && self.board.load.is_none()
-                    && self.prompt.is_none()
-                    && plan.problems.is_empty()
-                {
+                let text = self.preview_body(s, d, &plan.problems, plan.outgoing(), needs_ack);
+                if ready && !needs_ack && !plan.requests.is_empty() && plan.problems.is_empty() {
                     self.board.gitlab_plan = Some(plan);
-                    return text;
                 }
-                return if self.board.fresh {
-                    text
-                } else {
-                    format!("Preview only · refresh before publishing\n{text}")
-                };
+                return text;
             }
             let plan = Preview::prepare(s, d, &self.board.intent);
-            let text = plan.render(s, d);
-            if self.board.fresh && self.prompt.is_none() {
+            let text = self.preview_body(s, d, &plan.problems, plan.outgoing(), needs_ack);
+            if ready && !needs_ack && !plan.actions.is_empty() && plan.problems.is_empty() {
                 self.board.rendered = Some((s.id, s.version, plan));
             }
             return text;
@@ -762,6 +779,9 @@ impl Controls {
                 job.stop.store(true, Ordering::Relaxed);
                 self.notice = "Stopping after the current request".into()
             }
+            return;
+        }
+        if self.preview_key(key) {
             return;
         }
         match key {
@@ -968,6 +988,8 @@ with recording_host("success") as service,tempfile.TemporaryDirectory() as home:
     c.board.data = Some(api.discussion("org/ui", 9, 91).unwrap());
     c.board.fresh = true;
     c.board.preview = true;
+    c.board.visible = true;
+    preview::exercise_selection(&mut c);
     c.board_text("");
     c.board.intent = Intent::One {
         item: 1,

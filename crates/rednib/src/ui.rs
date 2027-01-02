@@ -2422,23 +2422,45 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         let bar = if theme == Theme::Ascii { "-" } else { "─" };
         let separator = bar.repeat(body.width.saturating_sub(2).into());
         let text = controls.board_text(&separator);
-        let block = rule(Borders::ALL, theme).title(hotkeys(if controls.gitlab_ready() {
-            " [Esc] Back / [F8] Confirm displayed GitLab actions "
-        } else if controls.gitlab {
-            " GitLab / [Esc] Back "
-        } else if controls.board.preview && controls.board.fresh {
-            " [Esc] Back / [F8] Confirm GitHub action "
-        } else {
-            " GitHub / [Esc] Back "
-        }));
-        let inner = block.inner(body);
+        let title = controls.board_title();
+        let block = rule(Borders::ALL, theme).title(hotkeys(&title));
+        let mut inner = block.inner(body);
         frame.render_widget(block, body);
+        let pinned = controls.preview_header();
+        for (index, line) in pinned
+            .iter()
+            .take(inner.height.saturating_sub(1) as usize)
+            .enumerate()
+        {
+            let row = Rect { height: 1, ..inner };
+            if index == 0 {
+                frame.render_widget(safe(line).bold(), row);
+            } else {
+                frame.render_widget(hotkeys(&safe(line)), row);
+            }
+            inner.y += 1;
+            inner.height -= 1;
+        }
+        if !pinned.is_empty() && inner.height > 2 {
+            frame.render_widget(
+                pane_divider(Borders::TOP, theme),
+                Rect { height: 1, ..inner },
+            );
+            inner.y += 1;
+            inner.height -= 1;
+        }
         let mut fenced = false;
         let paragraph = Paragraph::new(
             description_lines(&text)
                 .map(|line| {
                     let raw = line.to_string();
-                    if raw == separator && !fenced {
+                    if !pinned.is_empty() {
+                        match raw.as_str() {
+                            "Needs attention" => line.yellow().bold(),
+                            "Sending" | "Stays local" => line.bold(),
+                            _ => line,
+                        }
+                    } else if raw == separator && !fenced {
                         line.style(divider_style(theme))
                     } else if raw.starts_with("```") {
                         fenced = !fenced;
@@ -3595,13 +3617,14 @@ mod tests {
         term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
             .unwrap();
         assert!(
-            term.backend()
+            !term
+                .backend()
                 .buffer()
                 .content
                 .iter()
                 .map(|cell| cell.symbol())
                 .collect::<String>()
-                .contains("Confirm GitHub action")
+                .contains("F8")
         );
     }
 

@@ -155,7 +155,17 @@ fn renamed_context_maps_to_right_and_deletions_stay_left() {
     item.original.last = 2;
     item.original.source = "gone".into();
     assert!(Inline::map(&d, &item, false).is_err());
-    assert!(Inline::map(&d, &item, true).unwrap().left);
+    let deleted = Inline::map(&d, &item, true).unwrap();
+    let action = Action {
+        items: vec![1, 2],
+        op: Operation::Review {
+            verdict: Some(Verdict::Comment),
+            summary: String::new(),
+            comments: vec![row, deleted],
+        },
+    };
+    let rendered = action.describe();
+    assert!(rendered.contains("After 9-10") && rendered.contains("Before 2-2"));
     item.original.source = "stale".into();
     assert!(Inline::map(&d, &item, true).is_err());
 }
@@ -178,10 +188,7 @@ pub struct Selection {
     pub fallback: BTreeSet<usize>,
 }
 impl Selection {
-    pub fn outdated(&self) -> bool {
-        self.generated_for.is_some() && self.generated_for != self.verdict
-    }
-    pub fn includes(&self, work: &crate::session::Work, n: usize, item: &Item) -> bool {
+    pub fn selectable(work: &crate::session::Work, n: usize, item: &Item) -> bool {
         !work.published(n)
             && item.destination == Destination::Comment
             && item.replacement != Some(false)
@@ -190,7 +197,12 @@ impl Selection {
                 Some(Placement::Addressed | Placement::Discarded | Placement::Stack(_))
             )
             && !matches!(item.link, Some(Link::Imported(_)))
-            && !self.excluded.contains(&n)
+    }
+    pub fn outdated(&self) -> bool {
+        self.generated_for.is_some() && self.generated_for != self.verdict
+    }
+    pub fn includes(&self, work: &crate::session::Work, n: usize, item: &Item) -> bool {
+        Self::selectable(work, n, item) && !self.excluded.contains(&n)
     }
 }
 pub mod summary;
@@ -233,25 +245,21 @@ pub struct Action {
 }
 impl Action {
     pub fn describe(&self) -> String {
-        let mut out = format!("Items {:?}\n", self.items);
+        let mut out = String::new();
         match &self.op {
             Operation::Review {
-                summary,
-                comments,
-                verdict,
+                summary, comments, ..
             } => {
-                out += &format!(
-                    "Verdict: {}\nSummary\n{summary}\n",
-                    verdict.as_ref().map_or("None", Verdict::event)
-                );
+                if !summary.is_empty() {
+                    out += &format!("Review body\n{summary}\n");
+                }
                 for row in comments {
                     out += &format!(
-                        "\n{} {} {}-{}\nOriginal:\n{}\nOutgoing:\n{}\n",
+                        "\n{} · {} {}-{}\n{}\n",
                         row.path,
-                        if row.left { "LEFT" } else { "RIGHT" },
+                        if row.left { "Before" } else { "After" },
                         row.first,
                         row.last,
-                        row.source,
                         row.body
                     )
                 }
@@ -448,9 +456,7 @@ impl Preview {
             }
         } else {
             match selection.verdict {
-                None => plan
-                    .problems
-                    .push("Choose Approve, Comment only or Request changes in Commands".into()),
+                None => plan.problems.push("Choose a verdict above".into()),
                 Some(Verdict::Approve | Verdict::Changes)
                     if d.author.eq_ignore_ascii_case(&d.login) =>
                 {
@@ -509,46 +515,12 @@ impl Preview {
         }
         plan
     }
-    pub fn render(&self, s: &Session, d: &Discussion) -> String {
-        let mut out = format!(
-            "Submission preview / github.com/{} #{} / @{}\nTarget {} / {}\nExcluded item numbers: {:?}\n",
-            s.source.project,
-            s.source.number.unwrap_or_default(),
-            d.login,
-            s.source.target,
-            s.source
-                .comparison
-                .as_ref()
-                .map_or(String::new(), |c| c.pins.label()),
-            self.excluded
-        );
-        if self.intent == Intent::Review {
-            out += &format!(
-                "Verdict {} / blocking {:?} / {} unfinished / {} unreviewed files / merge requirements unknown\n",
-                s.work
-                    .selection
-                    .verdict
-                    .as_ref()
-                    .map_or("None", Verdict::event),
-                s.work.selection.blocking,
-                s.work.unfinished.len(),
-                s.source
-                    .files
-                    .iter()
-                    .filter(|f| s.work.progress.status(f) != crate::session::FileProgress::Reviewed)
-                    .count()
-            );
-        } else {
-            out += "Single action / review stays open\n";
-        }
-        for e in &self.problems {
-            out += &format!("Blocked: {e}\n")
-        }
-        for a in &self.actions {
-            out += "\n";
-            out += &a.describe()
-        }
-        out
+    pub fn outgoing(&self) -> String {
+        self.actions
+            .iter()
+            .map(Action::describe)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -968,7 +940,7 @@ mod tests {
         assert!(blocked(&s, &d));
         s.work.selection.verdict = Some(Verdict::Approve);
         assert!(!blocked(&s, &d));
-        assert!(!Preview::build(&s, &d).render(&s, &d).contains("secret"));
+        assert!(!Preview::build(&s, &d).outgoing().contains("secret"));
         s.work.selection.blocking.insert(1);
         assert!(blocked(&s, &d));
         s.work.selection.acknowledged = true;
