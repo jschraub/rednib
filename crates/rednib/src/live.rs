@@ -367,6 +367,29 @@ fn restore_source(
     view.clone()
 }
 
+fn round_label(p: &Pull, round: Option<&rednib_infra::sessions::stacks::Round>) -> String {
+    let Some(r) = round else {
+        return "Not started".into();
+    };
+    if r.head.as_deref() != Some(&p.revision)
+        || r.target.as_deref() != Some(&p.target_revision)
+        || r.branch != p.target
+    {
+        return "Comparison changed / review again".into();
+    }
+    let status = match r.state.as_str() {
+        "completed" => "Completed",
+        "paused" => "Paused",
+        _ => "In review",
+    };
+    let count = |n: Option<u32>| n.map_or_else(|| "unknown".into(), |v| v.to_string());
+    format!(
+        "{status}  /  Saved threads: {}  /  Findings: {}",
+        count(r.threads),
+        count(r.findings)
+    )
+}
+
 fn stack_key(row: &Change) -> Option<String> {
     let m = row.inbox_row.as_ref()?.stack.as_ref()?;
     Some(format!("stack:{}:{}", row.project, m.id))
@@ -1044,6 +1067,12 @@ impl Live {
     }
 
     pub fn action(&mut self, action: &str, app: &mut App, c: &mut Controls) {
+        if action == "stack overview" {
+            c.configuration = Default::default();
+            c.stack_info = Some(self.stack_overview(app, c));
+            c.inspect = true;
+            return;
+        }
         if matches!(action, "toggle stack" | "pin stack") {
             if app.state.review.is_none()
                 && let Some(index) = app.state.index(&app.changes)
@@ -1241,6 +1270,73 @@ impl Live {
             c.notice = "No pull request selected".into();
         }
         self.render(app);
+    }
+    fn stack_overview(&self, app: &App, c: &Controls) -> String {
+        let Some(member) = crate::controls::membership(app) else {
+            return "Select a stacked pull request".into();
+        };
+        let current = &app.changes[app.state.index(&app.changes).unwrap()];
+        let visible = self.source.rows(&self.pulls, &self.decisions);
+        let ids: Vec<_> = visible
+            .iter()
+            .filter(|row| {
+                row.project == current.project
+                    && row
+                        .inbox_row
+                        .as_ref()
+                        .unwrap()
+                        .stack
+                        .as_ref()
+                        .is_some_and(|m| m.id == member.id)
+            })
+            .map(|row| row.id)
+            .collect();
+        if !visible.iter().any(|r| {
+            r.id == current.id && r.inbox_row.as_ref().unwrap().stack.as_ref() == Some(member)
+        }) {
+            return "Stack changed / return to the inbox and refresh".into();
+        }
+        let saved = self
+            .source
+            .uid
+            .zip(settings::location("XDG_STATE_HOME", ".local/state"))
+            .and_then(|(uid, root)| {
+                rednib_infra::sessions::stacks::rounds(
+                    &root.join(c.storage.as_deref().unwrap_or("default")),
+                    &format!("github:{uid}"),
+                    &current.project,
+                    &ids,
+                )
+                .ok()
+            });
+        let mut text = format!(
+            "{}  /  Stack #{}  /  Base {} @ {}\n{} of {} visible",
+            current.project,
+            member.number,
+            member.base,
+            member.revision.short(),
+            ids.len(),
+            member.size
+        );
+        if saved.is_none() {
+            text.push_str("  /  Local progress unavailable");
+        }
+        for id in ids {
+            let p = self.pulls.iter().find(|p| p.id == id).unwrap();
+            let position = p.stack.as_ref().unwrap().position;
+            let marker = if id == current.id { ">" } else { " " };
+            text += &format!(
+                "\n\n{marker} {position:>2}  #{}  {}\n      {} → {}",
+                p.number,
+                p.title.replace(char::is_control, " "),
+                p.source,
+                p.target
+            );
+            if let Some(rounds) = &saved {
+                text += &format!("\n      {}", round_label(p, rounds.get(&id.to_string())));
+            }
+        }
+        text
     }
     fn published(&mut self, app: &mut App, c: &mut Controls) {
         let Some((verdict, count)) = c.board.completed.take() else {
@@ -2949,6 +3045,22 @@ fn check_stack_navigation(live: &mut Live) {
             .collect::<String>()
     };
     assert!(draw(&app, &mut c, 120).contains("Stack #17  1/3"));
+    let _ = c.invoke(&mut app, Command::StackOverview);
+    let overview = c.submitted.take().unwrap();
+    live.action(&overview, &mut app, &mut c);
+    let screen = draw(&app, &mut c, 120);
+    assert!(
+        screen.contains("Stack overview") && screen.contains("Local progress unavailable"),
+        "{screen}"
+    );
+    let _ = c.key(&mut app, crossterm::event::KeyCode::Esc.into());
+    assert!(c.stack_info.is_none());
+    live.source.uid = Some(7);
+    let workspace = tempfile::tempdir().unwrap();
+    c.storage = Some(workspace.path().to_string_lossy().into_owned());
+    assert!(live.stack_overview(&app, &c).contains("Not started"));
+    c.storage = None;
+    live.source.uid = None;
     live.pulls.push(Pull {
         id: 4,
         repo: "org/ui".into(),
@@ -2958,6 +3070,8 @@ fn check_stack_navigation(live: &mut Live) {
     live.decisions.entry(4).or_default().pinned = true;
     live.render(&mut app);
     assert_eq!(app.changes[0].id, 4);
+    app.state.selected = Some(4);
+    assert!(live.stack_overview(&app, &c).contains("Select a stacked"));
     app.state.selected = Some(2);
     let _ = c.invoke(&mut app, Command::PinStack);
     let pin = c.submitted.take().unwrap();
@@ -2991,6 +3105,9 @@ fn check_stack_navigation(live: &mut Live) {
     assert!(text.contains("{ #1") && text.contains("} #3"), "{text}");
     assert!(draw(&app, &mut c, 70).contains("Stack 2/3"));
     live.pulls[0].stack = None;
+    live.pulls[1].stack.as_mut().unwrap().size = 4;
+    assert!(live.stack_overview(&app, &c).contains("Stack changed"));
+    live.pulls[1].stack.as_mut().unwrap().size = 3;
     let _ = c.key(&mut app, crossterm::event::KeyCode::Char('}').into());
     live.after_input(&mut app, &mut c);
     assert!(c.notice.contains("Stack changed"));
@@ -3077,6 +3194,7 @@ fn check_folding(live: &mut Live, app: &mut App, c: &mut Controls) {
     live.source.views.current.query.clear();
     live.render(app);
     assert!(app.changes[0].inbox_row.as_ref().unwrap().folded);
+    assert!(live.stack_overview(app, c).contains("3 of 3 visible"));
     let poll_open = |live: &mut Live, app: &mut App, c: &mut Controls, pull: Pull| {
         let (tx, result) = mpsc::channel();
         tx.send(Err(Failure::Offline)).unwrap();
@@ -3126,4 +3244,46 @@ fn check_folding(live: &mut Live, app: &mut App, c: &mut Controls) {
     live.action(&action, app, c);
     assert!(c.notice.contains("Cannot save stack"));
     std::mem::swap(&mut db, &mut live.cache);
+}
+
+#[test]
+fn progress_is_bound_to_the_actual_parent_and_head() {
+    let p = Pull {
+        revision: "a".repeat(40),
+        target_revision: "b".repeat(40),
+        target: "parent".into(),
+        ..Default::default()
+    };
+    let mut r = rednib_infra::sessions::stacks::Round {
+        head: Some(p.revision.clone()),
+        target: Some(p.target_revision.clone()),
+        branch: p.target.clone(),
+        state: "open".into(),
+        threads: None,
+        findings: Some(0),
+    };
+    assert_eq!(
+        round_label(&p, Some(&r)),
+        "In review  /  Saved threads: unknown  /  Findings: 0"
+    );
+    r.state = "paused".into();
+    assert!(round_label(&p, Some(&r)).starts_with("Paused"));
+    r.state = "completed".into();
+    assert!(round_label(&p, Some(&r)).starts_with("Completed"));
+    for changed in [
+        Pull {
+            target: "other".into(),
+            ..p.clone()
+        },
+        Pull {
+            revision: "c".repeat(40),
+            ..p.clone()
+        },
+        Pull {
+            target_revision: "d".repeat(40),
+            ..p.clone()
+        },
+    ] {
+        assert!(round_label(&changed, Some(&r)).contains("review again"));
+    }
 }

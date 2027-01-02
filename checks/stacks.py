@@ -1,4 +1,4 @@
-"""python3 checks/stacks.py BASE_TEST_BINARY HEAD_TEST_BINARY OUT [--fold|--pin]"""
+"""python3 checks/stacks.py BASE_TEST_BINARY HEAD_TEST_BINARY OUT [--fold|--pin|--overview]"""
 import os
 from pathlib import Path
 import sys
@@ -31,6 +31,19 @@ def capture(binary):
                 view.update(data)
                 return view
             inbox = screen()
+            if "--overview" in sys.argv:
+                after = binary == Path(sys.argv[2])
+                for ch in b"\x10stack overview":
+                    data += step(fd, bytes([ch]))
+                if after:
+                    data += step(fd, b"\r")
+                view = screen()
+                if after:
+                    assert "3 of 3 visible" in view.text() and view.text().count("Not started") == 3, view.text()
+                step(fd, b"\x1b")
+                os.write(fd, b"q")
+                assert not host.writes
+                return {"overview": view.image()}
             if "--pin" in sys.argv:
                 data += step(fd, b"\x1b[B")
                 after = binary == Path(sys.argv[2])
