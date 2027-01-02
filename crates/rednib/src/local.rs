@@ -18,6 +18,8 @@ impl Tabs {
 }
 #[derive(Default)]
 pub struct Local {
+    pub comparing: bool,
+    pub closed: Option<&'static str>,
     pub tabs: Option<Tabs>,
     pub approval: Option<rednib_core::context::Approval>,
     pub seen_version: Option<i64>,
@@ -31,6 +33,66 @@ pub struct Local {
     pub editor: Option<crate::editor::Editor>,
     pub active: Option<Session>,
     pub db: Option<Journal>,
+}
+impl Local {
+    pub fn status(&self, s: &Session) -> &'static str {
+        if self.failed {
+            return "Save failed";
+        }
+        if let Some(label) = self.closed {
+            return label;
+        }
+        if !s.work.conflicts.is_empty() {
+            return "Conflict / Compare edits";
+        }
+        if self.editor.as_ref().is_some_and(|e| e.dirty.is_some()) {
+            return "Unsaved";
+        }
+        if !s.work.unfinished.is_empty() {
+            return "Unfinished";
+        }
+        if s.work
+            .items
+            .iter()
+            .enumerate()
+            .any(|(i, _)| !s.work.published(i + 1))
+            || !s.work.selection.summary.is_empty()
+        {
+            return "Unpublished";
+        }
+        ""
+    }
+    pub fn comparison(&self) -> String {
+        let mut text = String::new();
+        if let Some(s) = &self.active {
+            for (slot, (_, draft)) in s.work.unfinished.iter().enumerate() {
+                let Some((&i, saved)) = s
+                    .work
+                    .conflicts
+                    .get(&s.work.draft_id(slot))
+                    .and_then(|i| s.work.items.get(*i).map(|item| (i, item)))
+                else {
+                    continue;
+                };
+                for (label, n, item) in [
+                    ("Saved item", i + 1, saved),
+                    ("Unfinished draft", slot + 1, draft),
+                ] {
+                    let a = item.location();
+                    text += &format!(
+                        "{label} {n} / {} / {} {:?} {}-{}\n{}\n\n",
+                        item.destination.label(),
+                        a.path,
+                        a.side,
+                        a.first,
+                        a.last,
+                        item.text
+                    );
+                }
+            }
+        }
+        text + "Resume unfinished text in Commands. Save separately with Ctrl+S or discard the unfinished version with Ctrl+D."
+    }
 }
 pub fn journal(id: &str) -> io::Result<Journal> {
     let root = settings::location("XDG_STATE_HOME", ".local/state")
@@ -78,6 +140,7 @@ impl Controls {
             };
             let changed = before != db.writable(s.id);
             if changed {
+                self.local.closed = db.closed_label(s.id).ok().flatten();
                 self.notice = status.unwrap_or("Local editing available").into();
             }
             if s.source.id != row.id
@@ -340,10 +403,12 @@ impl Controls {
             self.notice =
                 "Verification required / reopen from connected inbox / Publication receipts".into()
         }
-        if !db.writable(id) {
+        let closed = db.closed_label(id)?;
+        if !db.writable(id) && closed.is_none() {
             self.notice = "Read-only / Take over local review to edit".into()
         }
         self.local = Local {
+            closed,
             active: Some(s),
             db: Some(db),
             ..Default::default()
@@ -358,6 +423,20 @@ impl Controls {
     ) -> Result<String, String> {
         use rednib_core::annotation::{Destination, Item, Location};
         let (name, scope) = action.split_once(' ').unwrap_or((action, ""));
+        if action == "compare edits" {
+            if !self
+                .local
+                .active
+                .as_ref()
+                .is_some_and(|s| !s.work.conflicts.is_empty())
+            {
+                return Err("No conflicting edits".into());
+            }
+            self.local.comparing = true;
+            self.configuration = Default::default();
+            self.inspect = true;
+            return Ok(String::new());
+        }
         if matches!(name, "finding-note" | "finding-comment") {
             let f = self
                 .findings
@@ -404,6 +483,14 @@ impl Controls {
                 .unwrap()
                 .finish(s, name == "discard")
                 .map_err(|e| e.to_string())?;
+            self.local.closed = self
+                .local
+                .db
+                .as_ref()
+                .unwrap()
+                .closed_label(s.id)
+                .ok()
+                .flatten();
             return Ok(format!(
                 "Review {} {} locally / host unchanged",
                 s.id,

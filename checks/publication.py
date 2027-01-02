@@ -7,7 +7,7 @@ import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from terminal import session, command, receive, step, paste, header, DOWN, FRAME, palette_action
+from terminal import session, command, receive, step, paste, header, DOWN, FRAME, palette_action, completed
 
 base, head = "a" * 40, "b" * 40
 date = "2026-01-01T00:00:00Z"
@@ -283,9 +283,12 @@ def scenario(test, mode):
                         receive(other,b"TestReview")
                     if b"example.rs" not in step(other,b"\r"):
                         receive(other,b"example.rs")
-                    output=step(other,b"n")+paste(other,b"local change since preview")+step(other,b"\x13")
-                    if b"saved" not in output:
-                        receive(other,b"saved")
+                    step(other,b"n")
+                    paste(other,b"local change since preview")
+                    with sqlite3.connect(next(Path(home).rglob("reviews.sqlite"))) as db:
+                        completed(other,step(other,b"\x13"),lambda _: any(
+                            item["text"]=="local change since preview"
+                            for item in json.loads(db.execute("SELECT work FROM reviews").fetchone()[0])["items"]))
                     os.write(fd,b"\x1b[19~")
                     receive(fd,b"expired")
                     assert not host.writes and host.identities==2

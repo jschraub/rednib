@@ -690,7 +690,7 @@ def remember_split(binary, home):
     other = [binary, "resume", "2"]
     with session(other, home) as (fd, _, data):
         headers[fd]=bytearray(data)
-        assert "[<] Local 2* / #407 [>]" in header(data),header(data)
+        assert "[<] Local 2 / Unpublished / #407 [>]" in header(data),header(data)
         def rows():
             return [header(headers[fd], target=y) for y in range(1,37)]
         palette_action(fd,b"list review tabs")
@@ -1107,14 +1107,29 @@ def shared_review(binary, home):
         step(a,b"\x13")
         step(b,b"\x13")
         assert "Conflict" in header(headers[b], target=2), header(headers[b],target=2)
+        assert "Compare edits" in header(headers[b],target=2)
+        palette_action(b,b"compare edits")
+        conflict="\n".join(header(headers[b],target=y) for y in range(1,37))
+        assert "first revision" in conflict and "parallel revision" in conflict,conflict
+        step(b,b"\x1b")
         with sqlite3.connect(next(home.rglob("reviews.sqlite"))) as db:
             work=json.loads(db.execute("select work from reviews").fetchone()[0])
             assert work["items"][0]["text"]=="first revision"
             assert work["unfinished"][0][1]["text"]=="parallel revision"
+            assert work["unfinished"][0][1]["original"] == work["items"][0]["original"]
         del headers[a]
         del headers[b]
         os.write(b, b"q")
         os.write(a, b"q")
+    with session([binary,"resume","1"],home) as (fd,_,data):
+        assert "Conflict / Compare edits" in header(data),header(data)
+        command(fd,b"draft 1")
+        step(fd,b"\x13")
+        command(fd,b"complete --confirm")
+        os.write(fd,b"q")
+    with session([binary,"resume","1"],home) as (fd,_,data):
+        assert "Read-only 1 / Completed" in header(data),header(data)
+        os.write(fd,b"q")
 
 
 def failed_autosave(binary, home):

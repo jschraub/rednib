@@ -195,7 +195,7 @@ impl Controls {
             }
             Ok(Edited::Conflict(i)) => {
                 self.notice = format!(
-                    "Conflict / your text kept as unfinished draft {} / Ctrl+S saves separately",
+                    "Conflict / draft {} kept / Esc then Commands > Compare edits",
                     i + 1
                 );
                 e.index = None;
@@ -423,10 +423,9 @@ impl Controls {
                         self.confirm_action(message);
                         String::new()
                     }
-                    Ok(Edited::Conflict(i)) => format!(
-                        "Conflict / other edit saved / your text kept as unfinished draft {}",
-                        i + 1
-                    ),
+                    Ok(Edited::Conflict(i)) => {
+                        format!("Conflict / draft {} kept / Commands > Compare edits", i + 1)
+                    }
                     _ => unreachable!(),
                 };
                 self.local.editor = None;
@@ -575,4 +574,103 @@ fn editing_invalidates_replacement_approval() {
     assert!(!e.item.can_replace());
     e.item.placement = Some(rednib_core::reconcile::Placement::General);
     assert!(!e.item.can_replace());
+}
+
+#[test]
+fn compare_shared_edits_after_reopening() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use ratatui::{Terminal, backend::TestBackend};
+    use rednib_infra::{Demo, sessions::Journal};
+    let home = tempfile::tempdir().unwrap();
+    let mut app = rednib_app::App::load(&Demo);
+    let _ = app.dispatch(rednib_core::Action::Open);
+    let mut view = app.state.review.clone().unwrap();
+    let mut row = app.changes[0].clone();
+    let open = || {
+        let mut c = crate::Controls::default();
+        let mut db = Journal::shared(home.path()).unwrap();
+        c.local.active = Some(
+            db.start("sam", &app.changes[0], app.state.review.as_ref().unwrap())
+                .unwrap(),
+        );
+        c.local.db = Some(db);
+        c
+    };
+    let status = |c: &crate::Controls| c.local.status(c.local.active.as_ref().unwrap());
+    let save = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    let mut a = open();
+    assert!(
+        !crate::Controls::default()
+            .local
+            .comparison()
+            .contains("Saved item")
+    );
+    assert_eq!(status(&a), "");
+    assert!(
+        a.local_action(&mut row, &mut view, "compare edits")
+            .is_err()
+    );
+    a.local_action(&mut row, &mut view, "comment").unwrap();
+    a.local.editor.as_mut().unwrap().insert("original");
+    assert_eq!(status(&a), "Unsaved");
+    a.flush_editor(true);
+    assert_eq!(status(&a), "Unfinished");
+    a.edit_key(save);
+    assert_eq!(status(&a), "Unpublished");
+    let mut b = open();
+    let mut peer = open();
+    for (c, text) in [(&mut a, "first"), (&mut b, "second"), (&mut peer, "third")] {
+        c.local_action(&mut row, &mut view, "edit 1").unwrap();
+        c.local.editor.as_mut().unwrap().replace(text);
+    }
+    a.edit_key(save);
+    peer.edit_key(save);
+    assert!(peer.notice.contains("Compare edits"));
+    peer.local_action(&mut row, &mut view, "draft 1").unwrap();
+    peer.edit_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    b.flush_editor(true);
+    assert!(b.notice.contains("Compare edits"));
+    drop(b);
+    let mut b = open();
+    assert!(status(&b).contains("Conflict"));
+    let mut tiny = Terminal::new(TestBackend::new(20, 20)).unwrap();
+    tiny.draw(|f| crate::ui::draw(f, &app, &mut b, &mut crate::mouse::Hits::default()))
+        .unwrap();
+    let w = &mut b.local.active.as_mut().unwrap().work;
+    w.unfinished.push((None, w.items[0].clone()));
+    assert_eq!(b.local.comparison().matches("Saved item").count(), 1);
+    b.local.active.as_mut().unwrap().work.unfinished.pop();
+    b.local_action(&mut row, &mut view, "compare edits")
+        .unwrap();
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    term.draw(|f| crate::ui::draw(f, &app, &mut b, &mut crate::mouse::Hits::default()))
+        .unwrap();
+    let text = term
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|v| v.symbol())
+        .collect::<String>();
+    assert!(
+        text.contains("first") && text.contains("second") && text.contains("Compare edits"),
+        "{text}"
+    );
+    let _ = b.key(&mut app, KeyCode::Esc.into());
+    assert!(!b.local.comparing);
+    b.local.failed = true;
+    assert_eq!(status(&b), "Save failed");
+    assert!(b.tab(&app, "tab next").is_err());
+    b.local.failed = false;
+    b.local_action(&mut row, &mut view, "draft 1").unwrap();
+    b.edit_key(save);
+    assert_eq!(status(&b), "Unpublished");
+    let work = &b.local.active.as_ref().unwrap().work;
+    assert_eq!(work.items[0].original, work.items[1].original);
+    b.local_action(&mut row, &mut view, "complete --confirm")
+        .unwrap();
+    assert_eq!(status(&b), "Completed");
+    assert!(a.observe_review(&app));
+    assert_eq!(status(&a), "Completed");
+    assert!(!b.local.db.as_ref().unwrap().writable(1));
 }
