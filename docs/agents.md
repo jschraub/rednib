@@ -52,6 +52,13 @@ mandatory policy for the same account. A change of account or policy invalidates
 the check. Bare mode and custom endpoints are excluded. Only synthetic tests
 supply this evidence. The local CLI discovery check cannot establish any of it.
 
+`cargo test --locked -p rednib-infra managed::claude::fixture` runs a
+disposable Python process on Linux. It checks the supplied patch, asks
+RedNib's broker for an approved diff, then exercises a separate writer
+with just the selected finding and style. The process also attempts denied
+reads and publication. These pipe messages simulate permissions. They do
+not establish that an installed Claude Code process enforces them.
+
 Set `agent = "claude"` and `model = "sonnet"` under `[review]` or
 `[workspace.overrides."studio/tools/editor".review]`. The writer inherits
 the review model unless `[writing]` selects a model. Select **Check agent
