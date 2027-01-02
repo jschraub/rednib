@@ -127,8 +127,8 @@ impl Source {
                         Some(false) => "no",
                         None => "unknown",
                     };
-                    row.description = format!(
-                        "Comment: {} / Approve: {}\nConflicts: {} / Discussions: {}{}\n{}",
+                    row.inbox_row.as_mut()?.details = format!(
+                        "Comment: {} / Approve: {}\nConflicts: {} / Discussions: {}{}",
                         label(access.create_note),
                         label(access.can_approve),
                         label(p.conflicts),
@@ -138,10 +138,12 @@ impl Source {
                         } else {
                             ""
                         },
-                        row.description
                     );
                 }
                 let meta = row.inbox_row.as_mut()?;
+                if p.outcome.is_none() && p.attention.as_deref() == Some("mention") {
+                    meta.reason = "Mentioned".into();
+                }
                 meta.compact = view.compact;
                 meta.show_repo = self.repo.as_deref() == Some("monitored");
                 if self.section != Section::Inbox || self.target.is_some() {
@@ -155,7 +157,9 @@ impl Source {
                     return None;
                 }
                 if let Some(trigger) = &local.hidden {
-                    row.description = format!("Hidden until {trigger:?} / {}", row.description);
+                    meta.reason = "Hidden".into();
+                    meta.details
+                        .push_str(&format!("\nHidden until {trigger:?}"));
                 }
                 if let Some(label) = &local.reviewed {
                     let state = if local.seen.as_ref() != Some(&p.revision) {
@@ -179,7 +183,9 @@ impl Source {
                     if reasons.is_empty() && !local.followed {
                         return None;
                     }
-                    row.description = format!("{} / {}", reasons.join(", "), row.description);
+                    if !reasons.is_empty() {
+                        meta.details.push_str(&format!("\n{}", reasons.join(", ")));
+                    }
                 }
                 let (rank, reason) = local.priority(p, &self.config.priority)?;
                 let seen = if local.seen.as_ref() == Some(&p.revision) && local.updated == p.updated
@@ -188,11 +194,17 @@ impl Source {
                 } else {
                     "New"
                 };
-                row.description = format!(
-                    "{seen} / {reason} / {} / {}",
-                    self.config.priority.size(p),
-                    row.description
-                );
+                if local.hidden.is_none() && p.attention.as_deref() != Some("mention") {
+                    meta.reason = match reason {
+                        "Direct" => "Review requested",
+                        "Team" => "Team review requested",
+                        "Monitored" if local.followed => "Following",
+                        _ => reason,
+                    }
+                    .into();
+                }
+                meta.details
+                    .push_str(&format!("\n{seen} / {}", self.config.priority.size(p)));
                 Some((
                     (rank, p.requested_at.as_ref().unwrap_or(&p.created), p.id),
                     row,
@@ -2374,12 +2386,18 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
     mentioned.conflicts = Some(false);
     assert!(
         live.source.rows(&[mentioned], &live.decisions)[0]
-            .description
+            .inbox_row
+            .as_ref()
+            .unwrap()
+            .details
             .contains("Conflicts: no / Discussions: 0 / Mentioned")
     );
     assert!(
         live.source.rows(&[missing], &live.decisions)[0]
-            .description
+            .inbox_row
+            .as_ref()
+            .unwrap()
+            .details
             .contains("Approve: unknown\nConflicts: unknown / Discussions: unknown")
     );
     for (uid, expected) in [
@@ -2395,7 +2413,10 @@ echo '{"data":{"currentUser":{"id":"gid://gitlab/User/7","username":"sam"},"proj
     }
     assert!(
         app.changes[0]
-            .description
+            .inbox_row
+            .as_ref()
+            .unwrap()
+            .details
             .contains("Comment: yes / Approve: no")
     );
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
@@ -2613,6 +2634,32 @@ esac"#);
     assert_eq!(queries.lines().count(), 2);
     assert!(queries.contains("includeSubgroups: true") && !queries.contains("team/skip"));
     let mut source = monitor.source.clone();
+    {
+        use rednib_core::{
+            inbox::{Mode, Stage},
+            queue::Until,
+        };
+        let mut monitored = source.clone();
+        monitored
+            .config
+            .discovery
+            .modes
+            .insert(Mode::Team, Stage::Both);
+        let mut p = monitor.pulls[0].clone();
+        p.team = true;
+        p.direct = false;
+        p.active = false;
+        p.attention = None;
+        let mut decisions = Decisions::new();
+        let rows = monitored.rows(std::slice::from_ref(&p), &decisions);
+        let meta = rows[0].inbox_row.as_ref().unwrap();
+        assert!(meta.show_repo && meta.details.contains("Team request"));
+        assert_eq!(meta.reason, "Team review requested");
+        monitored.hidden = true;
+        decisions.entry(p.id).or_default().hidden = Some(Until::Commit("b".repeat(40)));
+        let rows = monitored.rows(&[p], &decisions);
+        assert_eq!(rows[0].inbox_row.as_ref().unwrap().reason, "Hidden");
+    }
     source.config.gitlab_dependencies = true;
     assert!(source.read(vec![]).is_ok());
     let mut two = vec![monitor.pulls[0].clone(); 2];

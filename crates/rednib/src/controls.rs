@@ -438,9 +438,13 @@ impl Binding {
             {
                 Some("Save an instruction with I in an assisted review first")
             }
-            Command::Details | Command::Setup | Command::Context | Command::Readiness
-                if pane.is_none() =>
+            Command::Details
+                if controls.inbox_label == "Repositories"
+                    || app.state.index(&app.changes).is_none() =>
             {
+                Some("Select a change first")
+            }
+            Command::Setup | Command::Context | Command::Readiness if pane.is_none() => {
                 Some("Open a change first")
             }
             Command::StartAgent | Command::Findings | Command::Overview
