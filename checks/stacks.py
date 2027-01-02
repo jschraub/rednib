@@ -10,6 +10,50 @@ from terminal import FRAME, completed, session, step
 
 
 def capture(binary):
+    if "--integration" in sys.argv:
+        from installed import service, config
+        args = [binary.resolve(), "--ignored", "--exact", "manual_review", "--nocapture"]
+        with tempfile.TemporaryDirectory() as directory, recording_host("agent-stack") as host, service(Path(directory), False):
+            home = Path(directory)
+            config(home, '[review]\nmodel="openai/fixture"\n')
+            (home/"mode").write_text("valid")
+            with session(args, home, port=host.server_port, opencode="fake") as (fd, _, data):
+                data = data[data.index(b"\x1b[?1049h"):]
+                def wait(marker):
+                    nonlocal data
+                    def visible(frame):
+                        view = Screen()
+                        view.update(frame + FRAME)
+                        return marker in view.text()
+                    data = completed(fd, data, visible)
+                    view = Screen()
+                    view.update(data)
+                    return view.image()
+                def action(name):
+                    nonlocal data
+                    for ch in b"\x10" + name + b"\r":
+                        data += step(fd, bytes([ch]))
+                wait("SecondReview")
+                data += step(fd, b"\r")
+                wait("example.rs")
+                action(b"start local review")
+                action(b"combined stack diff")
+                images = {"entry": wait("Combined / Read-only")}
+                if binary == Path(sys.argv[2]):
+                    action(b"stack integration review")
+                    images["approval"] = wait("Enter Start one combined")
+                    assert not (home/"requests").exists()
+                    data += step(fd, b"\r")
+                    images["report"] = wait("Possible panic")
+                    data += step(fd, b"n")
+                    wait("Private stack note")
+                    data += step(fd, b"\x13")
+                    assert len((home/"requests").read_text().splitlines()) == 1
+                else:
+                    step(fd, b"\x1b")
+                os.write(fd,b"q")
+            assert not host.writes
+            return images
     if "--agent" in sys.argv:
         from installed import batch
         view=Screen()

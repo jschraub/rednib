@@ -56,6 +56,10 @@ Open the destination member, select a line or range and choose **Place stack not
 
 For a complete native GitHub stack, choose **Agent review with stack context** from the inbox. Inspect every revision and patch list before pressing Enter. Each OpenCode review receives the other members’ listed patches as background. Only the primary PR supplies its title, description and findings locations. RedNib checks stack membership again before each request. The limit is 16 members and 512 KiB of patch text and paths in total. Use `A` for independent reviews.
 
+For one review of the cumulative changes, choose **Start local review** on a member, then **Combined stack diff** and **Stack integration review**. Inspect the model, member revisions, guidance and eligible patches before pressing Enter. This review sees the final combined patch. It cannot see intermediate code removed before the tip. The patch and path limit is 512 KiB. Esc cancels local work. The provider may still finish.
+
+Reopen **Stack integration review** from the same member to inspect the saved report. Left and Right select findings. `N` copies the message to a private stack note for placement. `R` previews a replacement run. The report stays separate from individual member findings. RedNib never restarts an interrupted request automatically.
+
 Press **Ctrl+P** or click **Commands** at the top right, beside the agent status. Narrow screens show just the clickable shortcut. Type words in any order to search names, descriptions, categories and shortcuts. Use **Tab** and **Shift+Tab** to cycle through matching categories, or click the category beside the search field. **Ctrl+U** clears the search. **Esc** cancels.
 
 Choose **Filter inbox** and enter the search text, or choose **Snooze** and enter the number of minutes. The palette also works inside GitHub discussions and the submission preview. The `:` forms below remain available as shortcuts.

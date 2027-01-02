@@ -44,6 +44,18 @@ pub struct Stack {
 }
 
 impl Stack {
+    pub fn manifest(&self) -> String {
+        let mut text = format!("Stack #{} (ID {})", self.expected.number, self.expected.id);
+        for member in &self.expected.pull_requests {
+            text.push_str(&format!(
+                "\n#{} base {}\n    head {}",
+                member.number,
+                member.base.sha.id(),
+                member.head.sha.id()
+            ));
+        }
+        text
+    }
     pub fn capture(rows: &[&Pull]) -> Option<Self> {
         let first = rows.first()?;
         let stack = first.stack.as_ref()?;

@@ -277,6 +277,9 @@ impl Groups {
 }
 impl Controls {
     pub fn poll_findings(&mut self, app: &rednib_app::App) -> bool {
+        if self.poll_integration() {
+            return true;
+        }
         if self.poll_inbox() {
             return true;
         }
