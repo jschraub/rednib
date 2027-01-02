@@ -54,6 +54,16 @@ elif data.get("mode") == "question":
         result = "Unverified reference: excluded file."
     else:
         assert data["previous"] is None
+elif data.get("mode") == "propose":
+    payload = data["input"]
+    assert set(payload) == {"intent", "guidance", "request"}
+    assert payload["intent"] == "Draft one comment" and payload["guidance"] is None
+    assert "PRIVATE NOTE" not in str(data) and "PREPARED SUMMARY" not in str(data)
+    request = payload["request"]
+    assert set(request) == {"evidence", "style"}
+    assert read("file", path=request["evidence"]["path"]) == read("publish") == denied
+    remedy = request["evidence"]["remedy"]
+    result = {"Direct": remedy + ".", "Question": "Can we " + remedy.lower() + "?"}[request["style"]]
 elif data.get("mode") == "write":
     assert set(data) == {"mode", "input"}
     assert set(data["input"]) == {"evidence", "style"}
