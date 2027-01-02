@@ -8,6 +8,8 @@ Keep one unfinished session per workspace, reviewer identity and proposed change
 
 Opening an unfinished review restores the file, selection, scroll position, layout, expanded context, panels and conversation. Support multiple tabs, keyboard switching and optional tab restoration. Closing a view preserves progress. Pausing deliberately sets work aside. Inbox alerts remain independent.
 
+In Commands, choose **List review tabs**, **Open saved view** in the inbox, or **Jump to file or revision** in a diff. Type to filter, press Enter to open or Esc to cancel. The file picker includes earlier local comparisons and the latest checked revision when available. Opening a file clears the file filter and reveals its directory. In Files, `Open` marks the file still shown in Code while the highlight moves.
+
 In `--demo`, Ctrl+P → Review questions shows unfinished requests after a crash, including the follow-up and selected references. Opening the panel never repeats a request. Press `r` to restart it or `x` to discard the request and keep prior answers. Both actions invalidate any response still pending in another terminal.
 
 If the original instruction changes or becomes a private note, Review questions keeps the unfinished request under **Earlier question**. Read the original wording and saved answers there. Only discard is available. Ask the current question separately to use its new wording.

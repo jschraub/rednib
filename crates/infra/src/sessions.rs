@@ -166,14 +166,34 @@ impl Journal {
                     WHEN json_array_length(work,'$.unfinished')>0 THEN '  (unfinished)'
                     WHEN json_array_length(work,'$.items')>0 THEN '  (saved)' ELSE '' END
             || CASE WHEN state='paused' THEN '  (paused)' ELSE '' END
-            || '  ' || coalesce(json_extract(source,'$.title'),'')
+            ,coalesce(json_extract(source,'$.title'),''),
+            CASE WHEN json_type(work,'$.agent_report')='object' THEN
+              json_object('agent_report',json_extract(work,'$.agent_report'),
+                          'assessments',json_extract(work,'$.assessments')) END
             FROM reviews WHERE state IN ('open','paused')
             AND reviewer=CASE WHEN ?1 IS NULL THEN ?2 ELSE (SELECT reviewer FROM reviews WHERE id=?1) END
             ORDER BY coalesce(json_extract(work,'$.tab'),0),id").map_err(Error::other)?;
-        q.query_map(params![active, reviewer], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(Error::other)?
-            .collect::<Result<_, _>>()
-            .map_err(Error::other)
+        let mut rows = q.query(params![active, reviewer]).map_err(Error::other)?;
+        let mut tabs = vec![];
+        while let Some(r) = rows.next().map_err(Error::other)? {
+            let mut label: String = r.get(1).map_err(Error::other)?;
+            if let Some(json) = r.get::<_, Option<String>>(3).map_err(Error::other)? {
+                let work: Work = serde_json::from_str(&json)?;
+                let report = work.agent_report.unwrap();
+                let decisions = work.assessments.at(&report.pins);
+                let count = report
+                    .findings
+                    .iter()
+                    .filter(|f| decisions.is_none_or(|d| d.get(f).outstanding()))
+                    .count();
+                if count > 0 {
+                    label.push_str(&format!("  {count} to assess"));
+                }
+            }
+            let title: String = r.get(2).map_err(Error::other)?;
+            tabs.push((r.get(0).map_err(Error::other)?, format!("{label}  {title}")));
+        }
+        Ok(tabs)
     }
     pub fn open(dir: &Path) -> io::Result<Self> {
         std::fs::DirBuilder::new()
@@ -534,6 +554,14 @@ mod tests {
         assert_eq!(ids(Some(a.id), None), vec![a.id]);
         assert_eq!(ids(None, Some("github:8")), vec![b.id]);
         assert!(ids(None, None).is_empty());
+        let mut other = fixture();
+        other.project = "org/api".into();
+        other.id += 1;
+        other.title = "Validate inputs".into();
+        db.start("github:7", &other, &Review::default()).unwrap();
+        let tabs = db.tabs(Some(a.id), None).unwrap();
+        assert!(tabs[0].1.contains("org/ui #42"));
+        assert!(tabs[1].1.contains("org/api #42  Validate inputs"));
     }
     #[test]
     fn startup_prefers_open_order_within_the_current_account() {

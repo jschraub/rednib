@@ -1071,6 +1071,9 @@ fn file_label(
 ) -> String {
     let path = &change.files[i].path;
     let mut prefix = String::new();
+    if view.focus == Pane::Files && i == view.open {
+        prefix.push_str("Open ");
+    }
     let mut previous = None;
     let mut name = safe(path);
     if !view.options.no_renames && change.tree_revision.is_none() {
@@ -3622,7 +3625,7 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         let area = frame.area().centered(Max(78), Max(16));
         clear_overlay(frame, area);
         let block = rule(Borders::ALL, controls.prefs.theme)
-            .title(" Review tabs ")
+            .title(format!(" {} ", t.title))
             .padding(Padding::horizontal(1));
         let [search, rows, keys] =
             Layout::vertical([Length(1), Fill(1), Length(1)]).areas(block.inner(area));
@@ -3638,7 +3641,9 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         let first = page(t.selected, rows.height);
         if t.matches().next().is_none() {
             frame.render_widget(
-                if t.query.is_empty() {
+                if t.title != "Review tabs" {
+                    "No matching destinations"
+                } else if t.query.is_empty() {
                     "No unfinished reviews"
                 } else {
                     "No matching reviews"
@@ -3646,13 +3651,27 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
                 rows,
             );
         }
-        for (y, (id, label)) in t.matches().skip(first).take(rows.height.into()).enumerate() {
-            let current = controls.local.active.as_ref().is_some_and(|s| s.id == *id);
+        for (y, (action, label)) in t.matches().skip(first).take(rows.height.into()).enumerate() {
+            let current = controls
+                .local
+                .active
+                .as_ref()
+                .is_some_and(|s| *action == format!("tab {}", s.id));
+            let label = safe(label);
+            let label = if action.starts_with("jump-file ") {
+                path_suffix(
+                    &label,
+                    usize::from(rows.width.saturating_sub(3)),
+                    controls.prefs.theme == Theme::Ascii,
+                )
+            } else {
+                label
+            };
             marked_row(
                 frame,
                 rows,
                 y,
-                &format!("{id:>3}  {}", safe(label)),
+                &label,
                 first + y == t.selected,
                 if current { "current" } else { "" },
             );
@@ -3797,6 +3816,47 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn destination_picker_keeps_long_filenames_visible() {
+        let mut app = App::load(&Demo);
+        let _ = app.dispatch(Action::Open);
+        let mut c = Controls::default();
+        let mut terminal = Terminal::new(TestBackend::new(48, 16)).unwrap();
+        let draw = |term: &mut Terminal<TestBackend>, c: &mut Controls, app: &App| {
+            term.draw(|f| draw(f, app, c, &mut Hits::default()))
+                .unwrap();
+            term.backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        app.changes[0].files[0].path = format!("{}editor.rs", "nested/".repeat(20));
+        c.local_action(
+            &mut app.changes[0],
+            app.state.review.as_mut().unwrap(),
+            "destinations",
+        )
+        .unwrap();
+        assert!(draw(&mut terminal, &mut c, &app).contains("editor.rs"));
+        c.tabs_key(crossterm::event::KeyCode::Char('z').into());
+        assert!(draw(&mut terminal, &mut c, &app).contains("No matching destinations"));
+        c.tabs_key(crossterm::event::KeyCode::Backspace.into());
+        c.tabs_key(crossterm::event::KeyCode::Down.into());
+        c.tabs_key(crossterm::event::KeyCode::Up.into());
+        c.tabs_key(crossterm::event::KeyCode::Esc.into());
+        assert_eq!(app.state.review.as_ref().unwrap().open, 0);
+        c.local.tabs = Some(crate::local::Tabs::new(
+            "Review tabs",
+            vec![("tab 1".into(), "org/ui #42  Update labels".into())],
+        ));
+        assert!(draw(&mut terminal, &mut c, &app).contains("org/ui #42  Update labels"));
+        c.local.tabs = Some(crate::local::Tabs::new("Review tabs", vec![]));
+        assert!(draw(&mut terminal, &mut c, &app).contains("No unfinished reviews"));
+        c.tabs_key(crossterm::event::KeyCode::Char('x').into());
+        assert!(draw(&mut terminal, &mut c, &app).contains("No matching reviews"));
+    }
     #[test]
     fn local_gitlab_preview_has_no_publish_shortcut() {
         let mut app = App::load(&Demo);

@@ -470,7 +470,7 @@ pub fn register(entries: &mut Vec<Binding>) {
     );
     add(Inbox, "Clear inbox filter", "filter", Run);
     add(Inbox, "Save current view", "save", Value("View name"));
-    add(Inbox, "Open saved view", "view", Value("View name"));
+    add(Inbox, "Open saved view", "browse-views", Run);
     add(Inbox, "Group by repository", "group", Run);
     add(Inbox, "Toggle compact columns", "columns", Run);
     add(Inbox, "Sort by priority", "sort priority", Run);
@@ -480,6 +480,7 @@ pub fn register(entries: &mut Vec<Binding>) {
     add(Inbox, "Sort by size", "sort size", Run);
     add(Inbox, "Sort by recent activity", "sort recent", Run);
 
+    add(Review, "Jump to file or revision", "destinations", Run);
     add(Review, "Filter files", "files", Value("Part of the path"));
     add(Review, "Clear file filter", "files", Run);
     add(Review, "Toggle directory", "directory", Run);

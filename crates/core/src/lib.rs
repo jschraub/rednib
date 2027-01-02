@@ -64,6 +64,21 @@ pub struct Review {
 }
 
 impl Review {
+    pub fn open_file(&mut self, change: &Change, path: &str) -> Result<(), &'static str> {
+        let index = change
+            .files
+            .iter()
+            .position(|f| f.path == path)
+            .ok_or("File changed / reopen destinations")?;
+        self.tree.query.clear();
+        if let Some(parent) = self.tree.collapsed_parent(path) {
+            self.tree.collapsed.remove(parent);
+        }
+        self.highlighted = index;
+        self.focus = Pane::Files;
+        self.navigate(change, Action::Open);
+        Ok(())
+    }
     fn navigate(&mut self, change: &Change, action: Action) {
         let files = &change.files;
         if files.is_empty() {

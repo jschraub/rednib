@@ -1260,6 +1260,23 @@ impl Live {
     }
 
     pub fn action(&mut self, action: &str, app: &mut App, c: &mut Controls) {
+        if action == "browse-views" {
+            let names = self
+                .source
+                .views
+                .saved
+                .keys()
+                .chain(self.source.config.views.keys())
+                .collect::<std::collections::BTreeSet<_>>();
+            c.local.tabs = Some(crate::local::Tabs::new(
+                "Saved views",
+                names
+                    .into_iter()
+                    .map(|name| (format!("view {name}"), name.clone()))
+                    .collect(),
+            ));
+            return;
+        }
         if action == "continue stack" && app.state.review.is_none() {
             if let Err(reason) = self.continue_stack(app, c) {
                 c.notice = reason.into();
@@ -4451,6 +4468,13 @@ fn check_folding(
     assert_eq!(app.state.selected, Some(1));
     assert_eq!(app.changes.len(), 1);
     assert!(live.source.marks.contains(&2));
+    live.source
+        .config
+        .views
+        .insert("Parts".into(), "Part".into());
+    live.action("browse-views", app, c);
+    c.choose_tab(0);
+    assert_eq!(c.submitted.take().as_deref(), Some("view Parts"));
     live.source.views.current.query = "Part".into();
     let mut rows: Vec<_> = live.pulls.iter().map(|p| p.row(0)).collect();
     fold_stacks(&mut rows, &live.cache, &live.source, None);
