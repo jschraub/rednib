@@ -848,7 +848,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
         (LeftPane, "Previous pane", "before files", "Left"),
         (Review(Left), "Files", "focus left", "e Tab"),
         (Review(Right), "Code", "focus right diff", "Right"),
-        (Questions,"Ask AI · Saved questions","review questions ask now saved instructions pending investigating answered",""),
+        (Questions,"Review questions · Ask AI","saved questions ask now saved instructions pending investigating answered",""),
         (Feedback,"Reassess earlier feedback","revision changed affected questions answers findings addressed follow-up",""),
         (Summary,"Draft summary with AI","generate review summary verdict regenerate writing demo",""),
         (
