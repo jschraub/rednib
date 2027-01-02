@@ -200,7 +200,7 @@ impl<'a> Broker<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::repository::{Stop, tests::fixture};
     use rednib_core::{
@@ -208,7 +208,7 @@ mod tests {
         context::Preview,
     };
 
-    fn setup() -> (tempfile::TempDir, Change, Preview) {
+    pub(crate) fn setup() -> (tempfile::TempDir, Change, Preview) {
         let (root, dev, store, pins) = fixture();
         assert!(
             git(&dev)
@@ -261,7 +261,7 @@ mod tests {
         let preview = Preview::new("work", &change, &Default::default(), &Default::default());
         (root, change, preview)
     }
-    fn grant(preview: &mut Preview, label: &str) {
+    pub(crate) fn grant(preview: &mut Preview, label: &str) {
         preview
             .choices
             .iter_mut()
