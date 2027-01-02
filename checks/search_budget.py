@@ -10,9 +10,10 @@ import statistics
 import subprocess
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
-from terminal import DOWN, session, step
+from terminal import DOWN, completed, header, paste, session, step
 
 
 def fixture(home, env):
@@ -56,7 +57,9 @@ def fixture(home, env):
     return generation
 
 
-def measure(test, env):
+def measure(test, env, repo, tui):
+    if tui:
+        return terminal_search(test, env, repo)
     raw = subprocess.check_output([test, "--ignored", "--nocapture"], env=env, text=True)
     results = {}
     for case in ("unique", "absent", "many"):
@@ -65,6 +68,78 @@ def measure(test, env):
         assert n == int(env["REDNIB_BENCH_COUNT"])
         results[case] = dict(n=n, median=statistics.median(values),
                              p95=values[math.ceil(.95*n)-1], maximum=values[-1])
+    return results
+
+
+def grep_child(process):
+    for children in Path(f"/proc/{process.pid}/task").glob("*/children"):
+        try:
+            for pid in children.read_text().split():
+                child = Path("/proc") / pid
+                if b"\0grep\0" in (child / "cmdline").read_bytes():
+                    return child
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def terminal_search(test, env, repo):
+    import publication
+    from unittest.mock import patch
+    count = int(env["REDNIB_BENCH_COUNT"])
+    results = {}
+    for width, height in ((120, 36), (180, 54)):
+        samples = {k: [] for k in ("unique", "absent", "many", "cancel", "cleanup")}
+        with tempfile.TemporaryDirectory(dir=env["REDNIB_BENCH_ROOT"]) as tmp:
+            home = Path(tmp)
+            (home / "git").symlink_to(shutil.which("git"))
+            cache = home / ".local/state/rednib/default/git/sam/org/ui"
+            cache.parent.mkdir(parents=True)
+            cache.symlink_to(repo.parent, target_is_directory=True)
+            sha = env["REDNIB_BENCH_HEAD"]
+            args = [Path(test).resolve(), "--ignored", "--exact", "manual_review", "--nocapture"]
+            with patch.object(publication, "head", sha), patch.dict(publication.pull["head"], sha=sha), \
+                    publication.recording_host("success") as host, \
+                    session(args, home, width, port=host.server_port, height=height) as (fd, proc, data):
+                completed(fd, data, lambda f: b"TestReview" in f)
+                prior = completed(fd, step(fd, b"\r"), lambda f: b"example.rs" in f)
+                if width == 180:
+                    assert b"Before" in step(fd, b"D")
+                for _ in range(count):
+                    for case, query, answer in [
+                        ("unique", env["REDNIB_BENCH_NEEDLE"], "1 paths /"),
+                        ("absent", "NO_SUCH_CONSTANT", "No cached results"),
+                        ("many", "pub const VALUE_0:", "10000 paths /"),
+                        ("cancel", "NO_SUCH_CONSTANT", "Returned to pinned view"),
+                    ]:
+                        step(fd, b"F")
+                        paste(fd, query.encode())
+                        start = time.perf_counter_ns()
+                        pending = step(fd, b"\r")
+                        if case == "cancel":
+                            deadline = time.monotonic() + 2
+                            while not (child := grep_child(proc)):
+                                assert time.monotonic() < deadline, "grep never observed"
+                                time.sleep(.001)
+                            start = time.perf_counter_ns()
+                            pending += step(fd, b"\x1b")
+                        end = completed(fd, pending, lambda f: header(prior + f, width, 2).startswith(answer))
+                        samples[case].append((time.perf_counter_ns()-start)/1e6)
+                        if case == "cancel":
+                            while child.exists():
+                                assert time.monotonic() < deadline, "grep still running"
+                                time.sleep(.001)
+                            samples["cleanup"].append((time.perf_counter_ns()-start)/1e6)
+                        prior = end
+                        if case in ("unique", "many"):
+                            assert "partial" in header(end, width, 2)
+                            prior = step(fd, b"\x1b")
+                os.write(fd, b"q")
+                assert not host.writes
+        for case, values in samples.items():
+            values.sort()
+            results[f"{width}-{case}"] = dict(n=count, median=statistics.median(values),
+                p95=values[math.ceil(.95*count)-1], maximum=values[-1])
     return results
 
 
@@ -85,14 +160,14 @@ def simulate(binary, home, stop, ready):
     return batches
 
 
-def run(test, binary, home, count):
+def run(test, binary, home, count, tui):
     env = dict(PATH=os.environ["PATH"], HOME=str(home), LC_ALL="C",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="file",
                GIT_AUTHOR_NAME="Reviewer", GIT_COMMITTER_NAME="Reviewer",
                GIT_AUTHOR_EMAIL="test@example.invalid", GIT_COMMITTER_EMAIL="test@example.invalid",
                REDNIB_BENCH_ROOT=str(home), REDNIB_BENCH_COUNT=str(count))
     repo = fixture(home, env)
-    idle = measure(test, env)
+    idle = measure(test, env, repo, tui)
     print("idle", json.dumps(idle), flush=True)
     stop = threading.Event()
     workers = []
@@ -115,7 +190,7 @@ def run(test, binary, home, count):
         batches = pool.submit(simulate, binary, home, stop, ready)
         try:
             assert ready.wait(10)
-            loaded = measure(test, env)
+            loaded = measure(test, env, repo, tui)
             print("loaded", json.dumps(loaded), flush=True)
         finally:
             stop.set()
@@ -124,19 +199,25 @@ def run(test, binary, home, count):
             print("simulated batches", batches.result())
     for _, runs in workers:
         assert runs and not any(runs), runs
-    assert all(case["p95"] <= 2000 for result in (idle, loaded) for case in result.values())
+    for result in (idle, loaded):
+        for key, case in result.items():
+            assert case["p95"] <= 2000
+            if key.endswith("cancel"):
+                assert case["maximum"] <= 100
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--samples", type=int, default=100)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--tui", action="store_true")
     args = parser.parse_args()
     assert args.samples > 0 and shutil.disk_usage(Path.home()).free > 24 * 1024**3
     artifacts = subprocess.check_output([
-        "cargo", "test", "--release", "--locked", "-p", "rednib-infra",
-        "--test", "search_budget", "--no-run", "--message-format=json"
+        "cargo", "test", "--release", "--locked",
+        *(["--bin", "rednib"] if args.tui else ["-p", "rednib-infra", "--test", "search_budget"]),
+        "--no-run", "--message-format=json"
     ])
     binary, = [a["executable"] for a in map(json.loads, artifacts.splitlines()) if a.get("executable")]
     with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
-        run(binary, args.binary.resolve(), Path(tmp), args.samples)
+        run(binary, args.binary.resolve(), Path(tmp), args.samples, args.tui)
