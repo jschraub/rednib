@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Pull {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub stack: Option<Membership>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gitlab: Option<MergePermissions>,
     pub outcome: Option<String>,
     pub discussions: Option<u64>,
@@ -44,6 +46,114 @@ pub struct Pull {
     pub direct: bool,
     pub assigned: bool,
     pub bot: bool,
+}
+/// Native membership from one host response. A position is never inferred
+/// from a branch name. The stack base is distinct from this PR's parent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Membership {
+    pub id: u64,
+    pub number: u64,
+    pub position: u32,
+    pub size: u32,
+    pub base: String,
+    pub revision: crate::comparison::Commit,
+}
+
+/// Keep the inbox's existing priority for each group. Only reorder visible
+/// members. Never synthesize a PR for a gap or use the host's size to allocate.
+pub fn group_stacks(rows: &mut [Change]) {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut groups = BTreeMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        if let Some(member) = row.inbox_row.as_ref().and_then(|r| r.stack.as_ref()) {
+            groups
+                .entry((row.project.as_str(), member.id))
+                .or_insert_with(Vec::new)
+                .push((i, member));
+        }
+    }
+    if groups.is_empty() {
+        return;
+    }
+    let mut order: Vec<_> = (0..rows.len()).map(|i| (i, 0)).collect();
+    let mut invalid = vec![];
+    for group in groups.values() {
+        let (first, base) = group[0];
+        let mut positions = BTreeSet::new();
+        if group.iter().any(|(_, m)| {
+            m.number != base.number
+                || m.size != base.size
+                || m.base != base.base
+                || m.revision != base.revision
+                || m.position == 0
+                || m.position > m.size
+                || !positions.insert(m.position)
+        }) {
+            invalid.extend(group.iter().map(|(i, _)| *i));
+            continue;
+        }
+        for &(i, m) in group {
+            order[i] = (first, m.position);
+        }
+    }
+    for i in invalid {
+        rows[i].inbox_row.as_mut().unwrap().stack = None;
+    }
+    let mut sorted: Vec<_> = rows
+        .iter_mut()
+        .zip(order)
+        .map(|(r, key)| (key, std::mem::take(r)))
+        .collect();
+    sorted.sort_unstable_by_key(|(key, _)| *key);
+    for (row, (_, value)) in rows.iter_mut().zip(sorted) {
+        *row = value;
+    }
+}
+
+#[test]
+fn group_visible_members_only_and_reject_mixed_snapshots() {
+    group_stacks(&mut []);
+    let row = |id, position, project: &str| {
+        Pull {
+            id,
+            repo: project.into(),
+            stack: Some(Membership {
+                id: 88,
+                number: 42,
+                position,
+                size: 3,
+                base: "main".into(),
+                revision: "a".repeat(40).try_into().unwrap(),
+            }),
+            ..Default::default()
+        }
+        .row(0)
+    };
+    let mut rows = vec![
+        row(3, 3, "org/ui"),
+        row(7, 1, "org/other"),
+        Pull {
+            id: 8,
+            ..Default::default()
+        }
+        .row(0),
+        row(1, 1, "org/ui"),
+    ];
+    group_stacks(&mut rows);
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 3, 7, 8]);
+    for (position, size) in [(1, 3), (2, 4), (0, 3), (4, 3)] {
+        let mut mixed = rows.clone();
+        let member = mixed[1].inbox_row.as_mut().unwrap().stack.as_mut().unwrap();
+        member.position = position;
+        member.size = size;
+        group_stacks(&mut mixed);
+        assert!(
+            mixed[..2]
+                .iter()
+                .all(|r| r.inbox_row.as_ref().unwrap().stack.is_none())
+        );
+        assert!(mixed[2].inbox_row.as_ref().unwrap().stack.is_some());
+    }
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -239,6 +349,7 @@ impl Pull {
             project: self.repo.clone(),
             title: self.title.clone(),
             inbox_row: Some(Row {
+                stack: self.stack.clone(),
                 author: format!("@{}", self.author),
                 age,
                 draft: self.draft,
@@ -270,6 +381,7 @@ impl Pull {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Row {
+    pub stack: Option<Membership>,
     pub draft: bool,
     pub author: String,
     pub age: String,
