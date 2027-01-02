@@ -86,6 +86,14 @@ fn assemble(
     drafts: Option<Vec<Draft>>,
 ) -> Result<Discussion, Failure> {
     let mut d = Discussion {
+        merge_access: Some(rednib_core::discussion::MergeAccess {
+            project: p.repo_id,
+            path: p.repo.clone(),
+            number: p.number,
+            merge_base: p.base_revision.clone(),
+            permissions: p.gitlab.unwrap_or_default(),
+            ..Default::default()
+        }),
         reviewer: uid,
         login: login.into(),
         proposal: p.id,
@@ -111,6 +119,14 @@ fn assemble(
         let first = group.notes.first().ok_or(Failure::Denied)?;
         let mut t = Thread {
             id: group.id,
+            viewer_can_resolve: first.resolvable
+                && first.resolved == Some(false)
+                && !first.system
+                && p.author.eq_ignore_ascii_case(login),
+            viewer_can_unresolve: first.resolvable
+                && first.resolved == Some(true)
+                && !first.system
+                && p.author.eq_ignore_ascii_case(login),
             is_resolved: first.resolvable && first.resolved == Some(true),
             viewer_can_reply: !first.system
                 && !group.individual_note
@@ -131,6 +147,12 @@ fn assemble(
                 created_at: n.created_at,
                 updated_at: n.updated_at,
                 viewer_did_author: n.author.id == uid,
+                viewer_can_update: !n.system
+                    && n.author.id == uid
+                    && p.gitlab.is_some_and(|a| a.create_note == Some(true)),
+                viewer_can_delete: !n.system
+                    && n.author.id == uid
+                    && p.gitlab.is_some_and(|a| a.create_note == Some(true)),
                 author: Some(Person {
                     login: n.author.username,
                 }),
@@ -216,9 +238,99 @@ pub fn discussion(
         &format!("{path}/draft_notes?per_page=100"),
     )
     .ok();
-    assemble(login, uid, &verify()?, groups, drafts)
+    let approvals = approval_state(authenticated(Command::new("glab"), token)?, &path);
+    Ok(with_approvals(
+        assemble(login, uid, &verify()?, groups, drafts)?,
+        approvals,
+    ))
+}
+fn with_approvals(mut d: Discussion, approvals: Option<ApprovalState>) -> Discussion {
+    if let Some(access) = &mut d.merge_access
+        && let Some(a) = approvals.filter(|a| {
+            a.id == d.proposal && a.iid == access.number && a.project_id == access.project
+        })
+    {
+        access.approved_by_viewer = Some(
+            a.approved_by
+                .iter()
+                .any(|entry| entry.user.id == d.reviewer),
+        );
+        access.approvals_left = Some(a.approvals_left);
+        if access.approved_by_viewer == Some(true) {
+            d.reviews.push(Message {
+                id: format!("approval:{}", d.reviewer),
+                state: Some("APPROVED".into()),
+                viewer_did_author: true,
+                author: Some(Person {
+                    login: d.login.clone(),
+                }),
+                body: "Your approval".into(),
+                updated_at: d.head.clone(),
+                ..Default::default()
+            });
+        }
+    }
+    d
 }
 
+#[derive(Deserialize)]
+struct ApprovalState {
+    id: u64,
+    iid: u64,
+    project_id: u64,
+    approvals_left: u64,
+    approved_by: Vec<Approver>,
+}
+#[derive(Deserialize)]
+struct Approver {
+    user: Author,
+}
+fn approval_state(mut cli: Command, path: &str) -> Option<ApprovalState> {
+    let output = cli
+        .current_dir("/")
+        .args([
+            "api",
+            "--hostname",
+            "gitlab.com",
+            &format!("{path}/approvals"),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+#[test]
+fn approvals_must_match_the_verified_merge_request() {
+    let p = Pull {
+        id: 42,
+        number: 2,
+        repo_id: 9,
+        ..Default::default()
+    };
+    let d = assemble("sam", 7, &p, vec![], Some(vec![])).unwrap();
+    let read = || {
+        let mut cli = Command::new("/bin/sh");
+        cli.args(["-c",r#"echo '{"id":42,"iid":2,"project_id":9,"approvals_left":1,"approved_by":[{"user":{"id":7,"username":"sam"}}]}'"#]);
+        approval_state(cli, "test")
+    };
+    let mut wrong = d.clone();
+    wrong.proposal = 41;
+    assert!(
+        with_approvals(wrong, read())
+            .merge_access
+            .unwrap()
+            .approved_by_viewer
+            .is_none()
+    );
+    let access = with_approvals(d, read()).merge_access.unwrap();
+    assert_eq!(access.approved_by_viewer, Some(true));
+    assert_eq!(access.approvals_left, Some(1));
+    assert!(approval_state(Command::new("/bin/false"), "test").is_none());
+}
 #[test]
 fn overlapping_positions_and_private_drafts() {
     assert!(matches!(
@@ -263,6 +375,21 @@ fn overlapping_positions_and_private_drafts() {
         )
     };
     let d = read(groups.clone(), None).unwrap();
+    let mut resolved = groups.clone();
+    resolved[0]["notes"][0]["resolved"] = json!(true);
+    let own = assemble(
+        "sam",
+        7,
+        &Pull {
+            author: "sam".into(),
+            ..p.clone()
+        },
+        serde_json::from_value(resolved).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert!(own.threads[0].viewer_can_unresolve && !own.threads[0].viewer_can_resolve);
+    assert!(!d.threads[0].viewer_can_resolve);
     assert!(
         d.text(false).contains("System activity") && d.text(false).contains("drafts unavailable")
     );

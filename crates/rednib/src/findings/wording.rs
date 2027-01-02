@@ -68,7 +68,7 @@ impl Writer {
                     let Some(result) = reply.poll() else { continue };
                     e.reply = None;
                     match result {
-                        Ok(text) => e.prose.edit(text),
+                        Ok(text) => e.prose.finish(text),
                         Err(reason) => {
                             e.failure = Some(reason);
                             e.prose.edit(String::new())
