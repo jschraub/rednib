@@ -20,6 +20,7 @@ mod setup;
 mod skills;
 mod summary;
 mod ui;
+mod welcome;
 use ratatui::{Terminal, backend::CrosstermBackend};
 use rednib_app::App;
 mod context;
@@ -260,16 +261,19 @@ fn run(
     }
     let mut options = cli::Options::read()?;
     #[cfg(test)]
-    if std::env::var_os("REDNIB_TEST_PORT").is_some() {
+    if std::env::var("REDNIB_EXIT_TEST").as_deref() == Ok("welcome") {
+        options.args.clear();
+    } else if std::env::var_os("REDNIB_TEST_PORT").is_some() {
         options.args = vec!["--github".into(), "sam".into(), "org/ui".into()]
-    } else if std::env::var_os("REDNIB_EXIT_TEST").is_some() {
+    } else {
         options.args = vec!["--demo".into()];
     }
     let mut back_to_picker = false;
     'workspace: loop {
         let mut app = App::load(&Demo);
         let mut controls = Controls::default();
-        controls.findings.demo = options.args == ["--demo"];
+        controls.demo = options.args == ["--demo"];
+        controls.findings.demo = controls.demo;
         controls.config = Some(options.file.clone());
         controls.selected = options.workspace.clone();
         controls.repository = repository_arg(&options.args);
@@ -362,10 +366,7 @@ fn run(
         } else {
             live::Live::start(&mut app, &mut controls, options.args.clone())?
         };
-        if live.is_none() && options.args.is_empty() && controls.notice.is_empty() {
-            controls.notice =
-                "Try the demo or choose Connect GitHub account in Commands to connect".into();
-        }
+        let first_use = live.is_none() && !offline && options.args.is_empty();
         if loaded.is_err() {
             controls.notice = "Cannot load interface preferences. Saving disabled.".into();
             path = None;
@@ -385,6 +386,16 @@ fn run(
             event::EnableBracketedPaste
         )?;
         let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+        if first_use {
+            if controls.prefs.mouse {
+                execute!(io::stdout(), event::EnableMouseCapture)?;
+            }
+            let Some(args) = welcome::choose(&mut term, &controls, &stop)? else {
+                return Ok(());
+            };
+            options.args = args;
+            continue 'workspace;
+        }
         let mut pointer = mouse::Pointer::default();
         let mut captured = false;
         let mut visited = None;
@@ -827,7 +838,7 @@ fn quit_with_active_review() {
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../checks"))
         .args([
             "-c",
-            "import sys, terminal; terminal.exit_test_process(*sys.argv[1:])",
+            "import sys, terminal; terminal.exit_test_process(*sys.argv[1:]); terminal.first_use(*sys.argv[1:],harness=True)",
         ])
         .arg(std::env::current_exe().unwrap())
         .arg(home.path())

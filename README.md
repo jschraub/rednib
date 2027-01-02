@@ -8,7 +8,9 @@ The first workflow targets GitHub with OpenCode using OpenAI on CachyOS. Next co
 
 ## Project status
 
-Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` to return from pull request details to the inbox, then again to choose another repository. The Vim preset also accepts `b` for Back. On an unconfigured launch, open **Commands** with Ctrl+P and choose **Connect GitHub account**. No Git checkout of the reviewed repository is needed.
+Run `cargo run --locked` to choose **Connect GitHub**, **Connect GitLab** or **Explore demo** in an unconfigured workspace. Enter your login and, for GitLab, a project path. Check the verified account and press Enter to open it. Esc backs out. The chooser uses your existing sign-in and leaves configuration unchanged.
+
+Run `cargo run --locked -- --demo` to explore with synthetic data. For the GitHub inbox, start `cargo run --locked -- --github LOGIN` and choose a repository. Press `Esc` to return from pull request details to the inbox, then again to choose another repository. The Vim preset also accepts `b` for Back. No Git checkout of the reviewed repository is needed.
 
 **Ctrl+P → Startup preferences** selects the starting screen for this workspace. Use Up/Down and Enter to save, or Esc to cancel.
 
