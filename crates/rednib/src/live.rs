@@ -3678,6 +3678,64 @@ fn check_combined(live: &mut Live, app: &mut App, c: &mut Controls) {
     assert!(note.contains("Read-only comparison"), "{note}");
     assert!(!c.explorer.can_identify());
     assert!(c.explorer.back(app));
+    let storage = c.storage.replace("previous-round".into());
+    app.changes[0].files = original.files;
+    let mut entries = Vec::new();
+    crate::actions::register(&mut entries);
+    let binding = entries
+        .iter()
+        .find(|b| b.label == "Changes since last completed review")
+        .unwrap();
+    assert_eq!(binding.disabled(app, c), None);
+    let _ = c.invoke(app, binding.command);
+    assert_eq!(c.submitted.take().as_deref(), Some("since completed"));
+    let since = |app: &mut App, c: &mut Controls| {
+        c.local_action(
+            &mut app.changes[0],
+            app.state.review.as_mut().unwrap(),
+            "since completed",
+        )
+        .unwrap();
+        wait(app, c)
+    };
+    app.changes[0].project.push('x');
+    assert!(
+        c.local_action(
+            &mut app.changes[0],
+            app.state.review.as_mut().unwrap(),
+            "since completed"
+        )
+        .is_err()
+    );
+    app.changes[0].project.pop();
+    c.storage = Some("\0".into());
+    assert!(since(app, c).contains("Cannot read completed"));
+    c.storage = Some("previous-round".into());
+    assert!(since(app, c).contains("No completed review"));
+    let mut db = crate::local::journal("previous-round").unwrap();
+    let reviewer = c.explorer.access.as_ref().unwrap().reviewer();
+    let mut prior = app.changes[0].clone();
+    let mut finish = |row: &Change| {
+        let mut s = db.start(&reviewer, row, &Default::default()).unwrap();
+        db.finish(&mut s, false).unwrap();
+    };
+    finish(&prior);
+    assert!(since(app, c).contains("No changes"));
+    app.changes[0].comparison.as_mut().unwrap().pins.head = "d".repeat(40).try_into().unwrap();
+    let pinned = app.changes[0].clone();
+    let note = since(app, c);
+    assert!(note.contains("Since last completed review"), "{note}");
+    assert_eq!(
+        app.changes[0].comparison.as_ref().unwrap().pins.head.id(),
+        "d".repeat(40)
+    );
+    assert!(c.explorer.back(app));
+    assert_eq!(app.changes[0], pinned);
+    prior.comparison.as_mut().unwrap().pins.head = "b".repeat(40).try_into().unwrap();
+    finish(&prior);
+    assert!(since(app, c).contains("diverged"));
+    assert_eq!(app.changes[0], pinned);
+    c.storage = storage;
 }
 
 #[cfg(test)]
