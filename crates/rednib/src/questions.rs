@@ -283,18 +283,18 @@ impl Panel {
         } else if q.earlier {
             "[x] Discard request  [Up/Down] Question  [Esc] Back".into()
         } else if q.interrupted.is_some() {
-            "[r] Restart  [x] Discard request  [g] View source  [Esc] Back".into()
+            "[r] Restart  [x] Discard request  [Esc] Back".into()
         } else if q.due.is_some() {
             "[x] Cancel  [g] View source  [Esc] Back".into()
         } else if self.selected() > 0 {
             format!(
-                "[Enter] Ask {} selected  [Space] Select  [m] More  [Esc] Back",
+                "[Enter] Ask {} selected  [m] More  [Esc] Back",
                 self.selected()
             )
         } else if q.selected_answer.is_some() {
-            "[f] Follow up  [g] View source  [m] More  [Esc] Back".into()
+            "[f] Follow up  [m] More  [Esc] Back".into()
         } else {
-            "[Enter] Ask this question  [Space] Select  [m] More  [Esc] Back".into()
+            "[Enter] Ask this question  [m] More  [Esc] Back".into()
         }
     }
     fn checkpoint(
@@ -863,6 +863,8 @@ impl Panel {
         }
         if self.more && q.interrupted.is_none() {
             text.insert_str(0,"[Space] Select   [g] View source   [l] Toggle reference\n[o] Ask independently   [Shift+J/K] Reorder\n");
+        } else if self.follow_up.is_none() && q.due.is_none() {
+            text.push_str("\n[g] View source");
         }
         if self.more && q.due.is_none() && q.interrupted.is_none() {
             text.push_str(
@@ -1193,7 +1195,8 @@ fn ask_now_saves_only_the_selected_instruction_and_retains_followups() {
     p.key(Down);
     assert!(p.text().contains("Answer 2") && !p.poll(later()));
     assert!(p.text().contains("> Answer 2"));
-    assert!(p.footer().contains("View source"));
+    assert!(p.footer().contains("Follow up"));
+    assert!(p.text().contains("View source"));
     p.key(Enter);
     assert!(!p.poll(later()));
     c.question_key(&mut app, Char('m'));

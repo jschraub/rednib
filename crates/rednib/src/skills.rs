@@ -7,6 +7,7 @@ mod analysis;
 
 #[derive(Default)]
 pub struct Panel {
+    pub more: bool,
     pub preview: Option<String>,
     change: Option<Action>,
     pub companion: Option<String>,
@@ -272,6 +273,10 @@ impl Panel {
     fn navigate(&mut self, db: &mut Journal, key: KeyEvent, index: Option<usize>) -> bool {
         use KeyCode::*;
         match key.code {
+            Char('m') => {
+                self.more = !self.more;
+                return true;
+            }
             Esc => return false,
             PageUp => {
                 self.scroll = self.scroll.saturating_sub(4);
@@ -416,6 +421,12 @@ fn personal_rules_remain_editable_without_an_open_diff() {
             .collect::<String>()
     };
     assert!(draw(&mut c, &app, &mut hits).contains("Repeated review feedback"));
+    c.skill_key(Char('m').into());
+    assert!(draw(&mut c, &app, &mut hits).contains("Link skill"));
+    c.skills.as_mut().unwrap().notice = "Storage unavailable".into();
+    assert!(draw(&mut c, &app, &mut hits).contains("Storage unavailable"));
+    c.skills.as_mut().unwrap().notice.clear();
+    c.skill_key(Char('m').into());
     let id = c.skills.as_ref().unwrap().list.items()[0].reviews[0];
     let mut peer = Journal::shared(home.path()).unwrap();
     let propose = || Action::Suggest {

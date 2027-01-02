@@ -130,6 +130,9 @@ impl Analysis {
             },
             self.browsing
         );
+        if self.pending.is_none() && !self.confirm {
+            out.push_str("[Up/Down] Browse  [R] Next review  [W] Scope\n");
+        }
         if self.pending.is_some() {
             return format!("{out}Analyzing selected text…");
         }
@@ -162,7 +165,7 @@ impl Analysis {
         } else if self.confirm {
             "[Ctrl+G] Send to agent  [PgUp/PgDn] Read  [Esc] Back"
         } else {
-            "[↑/↓] Browse [R] Next review [W] Scope [Space] Select [Enter] Preview [Esc] Back"
+            "[Space] Select  [Enter] Preview  [Esc] Back"
         }
     }
 }
