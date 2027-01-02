@@ -1971,7 +1971,7 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         .as_ref()
         .and_then(|_| app.state.index(&app.changes))
         .map(|i| &app.changes[i]);
-    let identity = current.map_or_else(
+    let mut identity = current.map_or_else(
         || controls.inbox_label.to_owned(),
         |row| {
             row.number.map_or_else(
@@ -1992,6 +1992,9 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
             )
         },
     );
+    if controls.demo {
+        identity = format!("Demo {identity}");
+    }
     let session = controls
         .local
         .active
