@@ -171,7 +171,7 @@ def gitlab(binary, open_diff=False, threads=False, submission=False):
             if threads:
                 for key in (b"\x10", *map(lambda ch: bytes([ch]), b"threads"), b"\r"):
                     data += step(fd, key)
-                data = completed(fd, data, lambda d: b"42#note_2" in d or "Refresh failed" in header(d, target=2))
+                data = completed(fd, data, lambda d: b"Select thread" in d or b"42#note_2" in d or "Refresh failed" in header(d, target=2))
             if submission:
                 for key in (DOWN, b"c", b"\x1b[200~Please cover the empty file case.\x1b[201~", b"\x13", b"P"):
                     data += step(fd, key)

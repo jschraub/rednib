@@ -154,7 +154,7 @@ class Host(BaseHTTPRequestHandler):
                 nodes.append(dict(id="old", path="prior.rs", diffSide="LEFT", originalLine=7,
                     isOutdated=True, isResolved=False, viewerCanReply=False, viewerCanResolve=False,
                     viewerCanUnresolve=False, comments=dict(nodes=[], pageInfo=dict(hasNextPage=False))))
-                if self.server.mode in replies:
+                if self.server.mode in replies or self.server.mode=="conversations":
                     messages = [dict(id="root", state="SUBMITTED", body="Review this",
                         author=dict(login="ren"), authorAssociation="MEMBER", viewerDidAuthor=False,
                         viewerCanUpdate=False, viewerCanDelete=False, url="https://github.com/org/ui/pull/9",
@@ -164,6 +164,9 @@ class Host(BaseHTTPRequestHandler):
                                              body=request["variables"]["input"]["body"]))
                     nodes.append(dict(nodes[0], id="active", isOutdated=False, viewerCanReply=True, viewerCanResolve=True,
                                       comments=dict(nodes=messages, pageInfo=dict(hasNextPage=False))))
+                    if self.server.mode=="conversations":
+                        nodes[-1].update(path="example.rs",line=1)
+                        nodes.append(dict(nodes[-1],id="second",comments=dict(nodes=[dict(messages[0],id="other",body="Another question")],pageInfo=dict(hasNextPage=False))))
             data = dict(node={field: dict(nodes=nodes, pageInfo=dict(hasNextPage=more, endCursor="more"))})
         self.reply(dict(data=data))
 
@@ -171,6 +174,7 @@ class Host(BaseHTTPRequestHandler):
 def workflow(test):
     for mode in ("opening", "cached", "retarget", "stale", "switched", "parallel", "success", "lost", "crash", "verify", "ambiguous", "pending", "push", *replies, *corrections):
         scenario(test, mode)
+    scenario(test,"conversations")
 
 
 @contextmanager
@@ -247,6 +251,24 @@ def scenario(test, mode):
                     expected = ("d"*40 + "..." + head) if mode == "retarget" else (base + "..." + "c"*40)
                     assert len(host.compares) == 2 and expected in host.compares[-1], host.compares
                 os.write(fd, b"q")
+                return
+            if mode=="conversations":
+                data=command(fd,b"threads")
+                if b"Outdated" not in data:
+                    data+=receive(fd,b"Outdated")
+                assert "outside" in header(data+step(fd,b"\r"),target=2)
+                step(fd,DOWN)
+                step(fd,b"\x1b[<0;10;6M")
+                step(fd,b"\r")
+                assert b"Local" in step(fd,b"r")
+                paste(fd,b"Check the second case")
+                step(fd,b"\x13")
+                step(fd,b"\x1b")
+                with sqlite3.connect(next(Path(home).rglob("reviews.sqlite"))) as db:
+                    item=json.loads(db.execute("select work from reviews").fetchone()[0])["items"][0]
+                    assert item["link"]=={"Reply":"second"},item
+                assert not host.writes
+                process.terminate()
                 return
             preview = palette_action(fd, b"submit review") if mode == "success" else command(fd, b"submit")
             if b"Submission" not in preview:

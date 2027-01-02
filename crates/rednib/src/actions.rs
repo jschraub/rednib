@@ -163,8 +163,9 @@ impl Task {
                 "Inspect GitLab paths, version, line ranges and rendered suggestions locally."
             }
             "include" => "Add an eligible draft back to the submission.",
-            "reply" => "Write a local reply to a numbered thread.",
-            "thread" => "Jump to a numbered discussion in the pinned diff.",
+            "reply" => "Write a local reply to the selected conversation.",
+            "thread" => "Jump to the selected discussion in the pinned diff.",
+            "conversation-details" => "Inspect exact dates, links and message identifiers.",
             "receipts" => "Inspect confirmed and interrupted actions.",
             "check-publication" => {
                 "Read current host discussions and verify receipts without sending feedback."
@@ -234,6 +235,12 @@ impl Task {
                     || crate::controls::membership(app).is_none()) =>
             {
                 Some("Select a line in a current stack member")
+            }
+            Scope::Discussion
+                if matches!(self.action, "thread" | "reply" | "conversation-details")
+                    && c.board.current().is_none() =>
+            {
+                Some("Select a discussion first")
             }
             Scope::Discussion if c.board.data.is_none() => Some("Open review discussions"),
             Scope::Submission
@@ -646,8 +653,14 @@ pub fn register(entries: &mut Vec<Binding>) {
         "import",
         Value("Pending item number"),
     );
-    add(Discussion, "Reply to thread", "reply", thread);
-    add(Discussion, "Go to thread in diff", "thread", thread);
+    add(Discussion, "Reply to thread", "reply", Run);
+    add(Discussion, "Go to thread in diff", "thread", Run);
+    add(
+        Discussion,
+        "Discussion details",
+        "conversation-details",
+        Run,
+    );
     add(Feedback, "Post item now", "post", item);
     add(Feedback, "Reply now", "reply-now", item);
     add(Feedback, "Reply and resolve", "reply-resolve", item);

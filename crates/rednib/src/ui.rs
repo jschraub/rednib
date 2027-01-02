@@ -1,4 +1,5 @@
 mod annotations;
+mod conversations;
 use crate::controls::{Command, Controls};
 use crate::mouse::{Hits, Target};
 use ratatui::style::{Color, Modifier};
@@ -1571,6 +1572,8 @@ fn review(
         });
     let reserved = if editing.is_some() && lines.height >= 4 {
         7
+    } else if c.board.anchor_open() {
+        12
     } else if let Some(g) = opened
         && lines.height >= 5
     {
@@ -2454,6 +2457,30 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         return;
     }
     if let Some(e) = &controls.local.editor {
+        let inline = if let Some(slot) = inline
+            && controls.board.anchor_open()
+            && !e.expanded
+            && slot.height >= 9
+        {
+            let [context, draft] = Layout::vertical([Fill(1), Length(7)]).areas(slot);
+            let thread =
+                &controls.board.data.as_ref().unwrap().threads[controls.board.current().unwrap()];
+            let text = thread.messages.last().map_or_else(String::new, |m| {
+                format!(
+                    "{}\n{}",
+                    conversations::byline(m, crate::live::now()),
+                    m.body
+                )
+            });
+            frame.render_widget(
+                Paragraph::new(description_lines(&text).collect::<Vec<_>>())
+                    .wrap(Wrap { trim: false }),
+                context,
+            );
+            Some(draft)
+        } else {
+            inline.filter(|_| !e.expanded)
+        };
         let (area, extra_area) = match inline {
             Some(slot) if show && slot.height >= 5 => (
                 Rect {
@@ -2469,6 +2496,9 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         clear_overlay(frame, area);
         let a = e.item.location();
         let label = match e.item.replacement {
+            None if matches!(e.item.link, Some(rednib_core::discussion::Link::Reply(_))) => {
+                "Local reply"
+            }
             None if e.item.stack_note() => "Private stack note",
             None if e.item.destination == rednib_core::annotation::Destination::Instruction => {
                 if controls.findings.enabled() {
@@ -2570,7 +2600,11 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         }
         return;
     }
-    if controls.board.visible {
+    if controls.board.current().is_some() && !controls.board.conversation.details {
+        hits.clear();
+        hits.add(command_rect, Target::Shortcut(Palette));
+        conversations::draw(frame, inline.unwrap_or(body), controls, hits);
+    } else if controls.board.visible {
         hits.clear();
         if !controls.sending() {
             hits.add(command_rect, Target::Shortcut(Palette));
@@ -3777,6 +3811,71 @@ mod tests {
             .collect();
         let (_, after) = screen.split_once("Question").unwrap();
         assert!(after.split_once("@response").unwrap().0.contains("────"));
+        c.local.active = Some(rednib_core::session::Session {
+            id: 1,
+            version: 1,
+            source: app.changes[0].clone(),
+            work: work.clone(),
+        });
+        let d = c.board.data.as_mut().unwrap();
+        d.threads.push(Thread {
+            id: "old".into(),
+            is_outdated: true,
+            original_line: Some(5),
+            ..Default::default()
+        });
+        d.threads.push(Thread {
+            id: "done".into(),
+            is_resolved: true,
+            ..Default::default()
+        });
+        let mut hits = Hits::default();
+        let mut pointer = crate::mouse::Pointer::default();
+        for row in [3, 5, 5] {
+            term.draw(|f| draw(f, &app, &mut c, &mut hits)).unwrap();
+            let screen: String = term
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(screen.contains("Outdated") && screen.contains("Resolved"));
+            assert!(screen.contains(if c.board.current() == Some(0) {
+                "My local reply"
+            } else {
+                "expand in Details"
+            }));
+            use crossterm::event::*;
+            let _ = pointer.handle(
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: 10,
+                    row,
+                    modifiers: KeyModifiers::NONE,
+                },
+                &hits,
+                &mut c,
+                &mut app,
+            );
+        }
+        assert_eq!(c.board.current(), Some(2));
+        assert_eq!(c.submitted.take().as_deref(), Some("thread"));
+        c.board.visible = false;
+        let _ = pointer.handle(
+            crossterm::event::MouseEvent {
+                kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                column: 10,
+                row: 5,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+            &hits,
+            &mut c,
+            &mut app,
+        );
+        assert!(c.submitted.is_none());
+        c.board.visible = true;
+        c.local.active = None;
         c.board.preview = true;
         c.board.fresh = true;
         term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
