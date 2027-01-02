@@ -92,6 +92,20 @@ fn page(index: usize, height: u16) -> usize {
     index / count * count
 }
 
+fn light_foreground(color: Color) -> Color {
+    match color {
+        Color::Reset => Color::Black,
+        Color::Cyan => Color::Rgb(0, 86, 105),
+        Color::Green => Color::Rgb(19, 93, 49),
+        Color::Red => Color::Rgb(161, 32, 42),
+        Color::Yellow => Color::Rgb(115, 76, 0),
+        Color::Blue => Color::Rgb(32, 72, 152),
+        Color::Magenta => Color::Rgb(118, 44, 135),
+        Color::DarkGray => Color::Rgb(82, 87, 96),
+        other => other,
+    }
+}
+
 fn divider_style(theme: Theme) -> Style {
     match theme {
         Theme::Terminal | Theme::Dark | Theme::Enhanced => Style::new().fg(Color::Rgb(78, 78, 78)),
@@ -3274,7 +3288,11 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
         .resolved
         .as_ref()
         .and_then(|r| r.settings.appearance.accent)
-        .unwrap_or(Accent::ROSE));
+        .unwrap_or(if theme == Theme::Light {
+            Accent([153, 28, 88])
+        } else {
+            Accent::ROSE
+        }));
     for cell in &mut frame.buffer_mut().content {
         let accented = cell.fg == ACCENT;
         if accented && cell.symbol() == "▶" && !controls.prefs.show_icons() {
@@ -3303,9 +3321,7 @@ pub fn draw(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hi
             if cell.bg == Color::Reset {
                 cell.bg = Color::White;
             }
-            if cell.fg == Color::Reset {
-                cell.fg = Color::Black;
-            }
+            cell.fg = light_foreground(cell.fg);
         } else if theme != Theme::Terminal {
             if cell.bg == Color::Reset {
                 cell.bg = Color::Rgb(25, 25, 25);
@@ -4324,6 +4340,18 @@ mod tests {
                 assert_eq!(buf[(x + 1, y)].fg, expected);
             }
         }
+        c.prefs.theme = Theme::Light;
+        term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+            .unwrap();
+        let light = term.backend().buffer();
+        assert_eq!(light[(26, 3)].fg, Color::Rgb(153, 28, 88));
+        assert_eq!(light[(26, 4)].fg, Color::Rgb(153, 28, 88));
+        std::fs::write(&path, "[appearance]\naccent='#FF91C8'").unwrap();
+        c.reload();
+        c.prefs.theme = Theme::Light;
+        term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
+            .unwrap();
+        assert_eq!(term.backend().buffer()[(26, 3)].fg, ACCENT);
         c.plain = true;
         term.draw(|f| draw(f, &app, &mut c, &mut Hits::default()))
             .unwrap();
@@ -4334,6 +4362,38 @@ mod tests {
                 .iter()
                 .all(|cell| cell.fg == Color::Reset)
         );
+    }
+
+    #[test]
+    fn light_text_meets_contrast_on_selected_rows() {
+        let luminance = |r: u8, g: u8, b: u8| {
+            let linear = |n: u8| {
+                let v = f64::from(n) / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        };
+        for color in [
+            Color::Cyan,
+            Color::Green,
+            Color::Red,
+            Color::Yellow,
+            Color::Blue,
+            Color::Magenta,
+            Color::DarkGray,
+            Color::Rgb(153, 28, 88),
+        ] {
+            let foreground = light_foreground(color);
+            assert!(
+                matches!(foreground, Color::Rgb(r,g,b)
+                    if (luminance(226,230,235)+0.05)/(luminance(r,g,b)+0.05)>=4.5),
+                "{color:?}: {foreground:?}"
+            );
+        }
     }
 
     #[test]
@@ -4354,7 +4414,14 @@ mod tests {
                 .unwrap();
             let after = term.backend().buffer();
             let start = (25..120).find(|&x| after[(x, 3)].symbol() == "l").unwrap();
-            assert_eq!(after[(start, 3)].fg, Color::Cyan);
+            assert_eq!(
+                after[(start, 3)].fg,
+                if theme == Theme::Light {
+                    Color::Rgb(0, 86, 105)
+                } else {
+                    Color::Cyan
+                }
+            );
             for x in start..120 {
                 let (a, b) = (&before[(x, 3)], &after[(x, 3)]);
                 assert_eq!((a.fg, a.modifier), (b.fg, b.modifier));
