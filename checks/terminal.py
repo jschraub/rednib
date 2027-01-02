@@ -940,6 +940,33 @@ def inline_groups(binary, home):
         os.write(fd, b"q")
 
 
+def low_color_editor(binary, home, preset, theme):
+    config(home, f'theme="{theme}"\nmouse=false\n[keyboard]\npreset="{preset}"\n')
+    with session([binary, "--demo"], home) as (fd, proc, data):
+        data += step(fd, b"\r")
+        data += step(fd, b"D")
+        assert b"Before" in data
+        data += step(fd, b"c")
+        data += step(fd, b"\x1b[200~Check-fallback\x1b[201~")
+        for height, width in [(15, 48), (36, 120)]:
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
+            proc.send_signal(signal.SIGWINCH)
+            resized = completed(fd, b"", lambda frame: b"Check-fallback" in frame)
+            assert (b"Before" in resized) == (width == 120)
+            data += resized
+        data += step(fd, b"\x10")
+        data += step(fd, b"\x1b")
+        data += step(fd, b"!")
+        data += step(fd, b"\x13")
+        assert b"?1006h" not in data
+        assert not re.search(rb"\x1b\[[0-9;]*(?:38|48);(?:2|5);", data)
+        if theme == "ascii":
+            assert data.isascii(), set(data.decode()) - set(map(chr, range(128)))
+        os.write(fd, b"q")
+    exported = subprocess.check_output([binary, "export", "1"], env={"HOME": str(home)})
+    assert exported.count(b"Check-fallback!") == 1
+
+
 def vim_palette(binary, home):
     config(home, '[keyboard]\npreset="vim"\n')
     with session([binary, "--demo"], home) as (fd, _, data):
@@ -1812,6 +1839,9 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as home:
             test_case(binary, Path(home))
     for vim in [False, True]:
+        for theme in ("ascii", "mono"):
+            with tempfile.TemporaryDirectory() as home:
+                low_color_editor(binary, Path(home), "vim" if vim else "standard", theme)
         with tempfile.TemporaryDirectory() as home:
             round_trip(binary, Path(home), vim)
     with tempfile.TemporaryDirectory() as home:

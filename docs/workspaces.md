@@ -102,6 +102,7 @@ Use `[workspace]` for the default workspace or `[workspaces.<name>]` for named w
 
 ```toml
 [appearance]
+confirmation_seconds = 2
 preset = "enhanced"
 accent = "#FF91C8"
 footer = false
@@ -138,7 +139,9 @@ For each preference, the most specific applicable value wins: built-in, global, 
 
 Use exact repository overrides, for example `[workspaces.work.overrides."studio/payments".review]`. Group discovery can enroll repositories without applying per-pattern settings. Select [named review profiles](findings.md#named-review-profiles) explicitly. Defer automatic profile selection by path or repository pattern.
 
-Appearance presets are `terminal`, `rednib` and `enhanced`. Individual appearance settings override the preset. Remember interface choices locally, including theme, footer visibility, pane sizes, last workspace, diff layout, keyboard preset and mouse preferences. Keep agent, model, depth, focus, style and investigation choices within the current review. Leave reviewer-maintained files untouched. V1 omits preference export and promotion between scopes.
+Appearance presets include `terminal`, `dark` (also `rednib`), `light`, `enhanced`, `mono` and `ascii`. Individual appearance settings override the preset. Routine confirmations last two seconds by default. Set `confirmation_seconds` to a whole number from 1 to 65535 for a different interval, or `0` to keep the last confirmation visible. Errors take priority and do not use this timer.
+
+Remember interface choices locally, including theme, footer visibility, pane sizes, last workspace, diff layout, keyboard preset and mouse preferences. Keep agent, model, depth, focus, style and investigation choices within the current review. Leave reviewer-maintained files untouched. V1 omits preference export and promotion between scopes.
 
 For example, a reviewer can set Claude Code as the work default and select OpenCode for one repository or review. Show the effective agent before launch. Never silently substitute an agent or provider. All agents must satisfy the [Managed execution safeguards](agents.md).
 

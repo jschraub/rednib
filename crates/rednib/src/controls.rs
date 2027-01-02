@@ -1153,10 +1153,15 @@ impl Controls {
         self.confirmation = Some((message.into(), std::time::Instant::now()));
     }
     pub fn expire_confirmation(&mut self) -> bool {
-        if self
-            .confirmation
+        let seconds = self
+            .resolved
             .as_ref()
-            .is_some_and(|(_, start)| start.elapsed() >= std::time::Duration::from_secs(2))
+            .and_then(|s| s.settings.appearance.confirmation_seconds)
+            .unwrap_or(2);
+        if seconds != 0
+            && self.confirmation.as_ref().is_some_and(|(_, start)| {
+                start.elapsed() >= std::time::Duration::from_secs(seconds.into())
+            })
         {
             self.confirmation = None;
             return true;
@@ -2348,6 +2353,79 @@ agent="unknown"
         }
         assert_eq!(c.results(&app)[0].command, Command::FindChange);
         assert!(c.submitted.is_none());
+    }
+
+    #[test]
+    fn confirmation_timing_respects_explicit_zero_and_preserves_errors() {
+        let mut c = Controls::default();
+        c.confirm_action("Saved");
+        c.confirmation.as_mut().unwrap().1 -= std::time::Duration::from_secs(3);
+        assert!(c.expire_confirmation());
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings.toml");
+        std::fs::write(&path, "[appearance]\nconfirmation_seconds=10\n[workspace.overrides.'org/ui'.appearance]\nconfirmation_seconds=0").unwrap();
+        c.config = Some(path.clone());
+        c.reload();
+        c.confirm_action("Saved");
+        c.confirmation.as_mut().unwrap().1 -= std::time::Duration::from_secs(4);
+        assert!(!c.expire_confirmation());
+        c.repository = Some("org/ui".into());
+        c.reload();
+        c.confirmation.as_mut().unwrap().1 -= std::time::Duration::from_secs(12);
+        assert!(!c.expire_confirmation());
+        assert_eq!(c.feedback(), "Saved");
+        std::fs::write(path, "[appearance]\nconfirmation_seconds=-1").unwrap();
+        c.reload();
+        assert!(!c.expire_confirmation());
+        assert!(!c.notice.is_empty());
+        assert_eq!(c.feedback(), c.notice);
+    }
+
+    #[test]
+    fn enabled_keyboard_actions_are_discoverable_by_display_name() {
+        for preset in [settings::Preset::Standard, settings::Preset::Vim] {
+            let mut settings = settings::Settings::default();
+            settings.keyboard.preset = preset;
+            let mut c = Controls::default();
+            c.configure(&settings).unwrap();
+            let mut app = App::load(&Demo);
+            for screen in ["Repositories", "Inbox", "Code", "Files"] {
+                c.inbox_label = screen;
+                if screen == "Code" {
+                    let _ = app.dispatch(Action::Open);
+                }
+                if screen == "Files" {
+                    app.state.review.as_mut().unwrap().focus = Pane::Files;
+                }
+                let before = app.state.clone();
+                let actions: Vec<_> = c
+                    .available(&app)
+                    .iter()
+                    .map(|b| (b.command, b.display_label(&c), b.disabled(&app, &c)))
+                    .collect();
+                for (command, label, reason) in actions {
+                    assert!(!label.trim().is_empty());
+                    if let Some(reason) = reason {
+                        assert!(!reason.trim().is_empty(), "{screen}: {label}");
+                        continue;
+                    }
+                    c.dialog = Some(Dialog {
+                        help: command == Command::Queue,
+                        query: label.into(),
+                        ..Default::default()
+                    });
+                    let results = c.results(&app);
+                    assert!(
+                        results.iter().any(|b| b.command == command),
+                        "{screen}: {label}"
+                    );
+                    assert_eq!(results[0].display_label(&c), label);
+                    c.dialog = None;
+                }
+                assert_eq!(app.state, before);
+                assert!(c.submitted.is_none());
+            }
+        }
     }
 
     #[test]
