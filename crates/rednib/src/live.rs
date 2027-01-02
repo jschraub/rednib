@@ -493,6 +493,7 @@ fn fold_stacks(
 }
 
 pub struct Live {
+    previewed: Option<(u64, std::time::Instant)>,
     validation: Option<Validation>,
     comparison: Option<Opening>,
     selections: std::collections::BTreeMap<ViewPosition, u64>,
@@ -770,6 +771,7 @@ impl Live {
         c.picker = Default::default();
         source.navigation(c);
         let mut live = Self {
+            previewed: None,
             comparison: None,
             validation: None,
             selections: Default::default(),
@@ -1044,6 +1046,7 @@ impl Live {
         self.pulls = pulls;
     }
     fn render(&mut self, app: &mut App) {
+        self.previewed = None;
         let previous = app.state.index(&app.changes).unwrap_or(0);
         app.changes = self.source.rows(&self.pulls, &self.decisions);
         self.source
@@ -1436,6 +1439,68 @@ impl Live {
             saved,
         })
     }
+    fn preview_stack(&mut self, app: &App, c: &mut Controls) {
+        let member = crate::controls::membership(app)
+            .filter(|_| app.state.review.is_none() && !app.state.preview_hidden && !c.zoom);
+        let Some(member) = member else {
+            self.previewed = None;
+            c.stack_preview = None;
+            return;
+        };
+        let id = app.state.selected.unwrap();
+        if self
+            .previewed
+            .is_some_and(|(previous, at)| previous == id && at.elapsed().as_secs() == 0)
+        {
+            return;
+        }
+        self.previewed = Some((id, std::time::Instant::now()));
+        c.stack_preview = self.stack_view(app, c).ok().map(|view| {
+            let members: Vec<_> = view
+                .ids
+                .iter()
+                .map(|id| self.pulls.iter().find(|p| p.id == *id).unwrap())
+                .collect();
+            let selected = members.iter().find(|p| p.id == id).unwrap();
+            let time = now();
+            let activity = members
+                .iter()
+                .filter_map(|p| p.since_update(time))
+                .min()
+                .map_or_else(|| "unknown".into(), rednib_core::inbox::compact_age);
+            let prefix = if self.source.gitlab { '!' } else { '#' };
+            let order = members
+                .iter()
+                .map(|p| format!("{prefix}{}", p.number))
+                .collect::<Vec<_>>()
+                .join("  ");
+            let mut text = format!(
+                "{}Stack #{}  /  {}/{}  /  Updated {activity}\nVisible order: {order}",
+                member.origin.prefix(),
+                member.number,
+                member.position,
+                member.size
+            );
+            if let Some(saved) = view.saved {
+                let done = members
+                    .iter()
+                    .filter(|p| {
+                        saved
+                            .get(&p.id.to_string())
+                            .is_some_and(|r| r.state == "completed" && same_comparison(p, r))
+                    })
+                    .count();
+                text += &format!(
+                    "\n{done}/{} visible complete\n{}",
+                    members.len(),
+                    round_label(selected, saved.get(&id.to_string()))
+                );
+            } else {
+                text.push_str("\nLocal progress unavailable");
+            }
+            text
+        });
+    }
     fn continue_stack(&self, app: &mut App, c: &Controls) -> Result<(), &'static str> {
         let StackView { rows, ids, saved } = self.stack_view(app, c)?;
         let saved = saved.ok_or("Local progress unavailable / open a member directly")?;
@@ -1816,6 +1881,12 @@ impl Live {
         true
     }
     pub fn poll(&mut self, app: &mut App, c: &mut Controls) -> bool {
+        let changed = self.poll_host(app, c);
+        let previous = c.stack_preview.clone();
+        self.preview_stack(app, c);
+        changed || previous != c.stack_preview
+    }
+    fn poll_host(&mut self, app: &mut App, c: &mut Controls) -> bool {
         if self.check_cached(app) {
             return true;
         }
@@ -3218,6 +3289,7 @@ fn refresh_during_composition_keeps_the_pinned_view() {
         repo: Some(old.repo.clone()),
     };
     let mut live = Live {
+        previewed: None,
         comparison: None,
         validation: None,
         selections: Default::default(),
@@ -3493,6 +3565,13 @@ fn check_stack_navigation(live: &mut Live) {
             .collect::<String>()
     };
     assert!(draw(&app, &mut c, 120).contains("Stack #17  1/3"));
+    live.preview_stack(&app, &mut c);
+    assert!(draw(&app, &mut c, 120).contains("Local progress unavailable"));
+    live.preview_stack(&app, &mut c);
+    app.state.preview_hidden = true;
+    live.preview_stack(&app, &mut c);
+    assert!(c.stack_preview.is_none());
+    app.state.preview_hidden = false;
     assert!(
         c.binding(&app, Command::StackDiff)
             .disabled(&app, &c)
@@ -3511,6 +3590,9 @@ fn check_stack_navigation(live: &mut Live) {
     let workspace = tempfile::tempdir().unwrap();
     c.storage = Some(workspace.path().to_string_lossy().into_owned());
     assert!(live.stack_overview(&app, &c).contains("Not started"));
+    live.preview_stack(&app, &mut c);
+    assert!(draw(&app, &mut c, 120).contains("0/3 visible complete"));
+    assert!(!workspace.path().join("reviews.sqlite").exists());
     let original = live.pulls.clone();
     for p in &mut live.pulls {
         p.repo_id = 7;
@@ -3530,6 +3612,8 @@ fn check_stack_navigation(live: &mut Live) {
         .insert("gitlab.com/org/ui".into(), vec![vec![3, 1, 2]]);
     live.render(&mut app);
     assert!(live.stack_overview(&app, &c).contains("Local Stack #3"));
+    live.preview_stack(&app, &mut c);
+    assert!(draw(&app, &mut c, 120).contains("Visible order: !3  !1  !2"));
     assert_eq!(app.changes[0].id, 3);
     assert!(live.stack_overview(&app, &c).contains("!2"));
     live.source.gitlab = false;
@@ -3780,6 +3864,13 @@ fn check_continue_stack(live: &mut Live, app: &mut App, c: &mut Controls) {
     }
     live.action(&action, app, c);
     assert!(c.notice.contains("All visible"));
+    live.preview_stack(app, c);
+    assert!(
+        c.stack_preview
+            .as_ref()
+            .unwrap()
+            .contains("3/3 visible complete")
+    );
     assert!(app.state.review.is_none());
     live.pulls[1].target_revision = "d".repeat(40);
     live.action(&action, app, c);

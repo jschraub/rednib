@@ -39,6 +39,11 @@ def capture(binary):
                 view.update(data)
                 return view
             inbox = screen()
+            if "--preview" in sys.argv:
+                assert ("0/3 visible complete" in inbox.text()) == (binary == Path(sys.argv[2])), inbox.text()
+                os.write(fd, b"q")
+                assert not host.writes
+                return {"stack-preview":inbox.image()}
             if "--inferred" in sys.argv:
                 assert ("Inferred Stack #9" in inbox.text()) == (binary == Path(sys.argv[2])), inbox.text()
                 os.write(fd, b"q")
