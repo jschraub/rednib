@@ -61,7 +61,10 @@ fn installed_controls() {
             .env("REDNIB_FAKE_CHILD", "1")
             .env("REDNIB_TEST_PORT", port.trim())
             .env("REDNIB_OPENCODE", "1");
-        cmd.envs(std::env::vars_os().filter(|(k, _)| k == "LLVM_PROFILE_FILE"));
+        cmd.envs(
+            std::env::vars_os()
+                .filter(|(k, _)| k == "LLVM_PROFILE_FILE" || k == "REDNIB_CANCEL_BUDGET"),
+        );
         let status = cmd
             .args([
                 "--exact",
@@ -701,19 +704,52 @@ fn check_recovery(c: &mut Controls, app: &App, root: &Path) {
     assert!(!c.findings.running());
     let pid = fs::read_to_string(root.join("probing")).unwrap();
     until(|| !Path::new("/proc").join(pid.trim()).exists());
+    let samples = cancellation_samples(std::env::var_os("REDNIB_CANCEL_BUDGET").is_some());
+    let mut acknowledgement = Vec::new();
+    let mut disconnect = Vec::new();
+    for _ in 0..samples {
+        let before = requests();
+        launch(c, "backoff");
+        until(|| requests() > before);
+        let start = Instant::now();
+        c.queue_action(app, QueueAction::CancelAll);
+        acknowledgement.push(start.elapsed());
+        assert!(!c.findings.running());
+        until(|| root.join("disconnected").exists());
+        disconnect.push(start.elapsed());
+        fs::remove_file(root.join("disconnected")).unwrap();
+        assert_eq!(requests(), before + 1);
+    }
+    for (label, values) in [
+        ("acknowledgement", &mut acknowledgement),
+        ("disconnect", &mut disconnect),
+    ] {
+        values.sort_unstable();
+        eprintln!(
+            "{label} n={samples} median={:?} p95={:?} max={:?}",
+            (values[(samples - 1) / 2] + values[samples / 2]) / 2,
+            values[(95 * samples).div_ceil(100) - 1],
+            values[samples - 1]
+        );
+    }
+    assert!(acknowledgement[samples - 1] < Duration::from_millis(100));
     let before = requests();
     launch(c, "backoff");
-    until(|| requests() > before);
-    let start = Instant::now();
-    c.queue_action(app, QueueAction::CancelAll);
-    assert!(start.elapsed() < Duration::from_millis(100));
-    until(|| root.join("disconnected").exists());
-    launch(c, "backoff");
-    until(|| requests() == before + 2);
+    until(|| requests() == before + 1);
     restore(c);
     assert!(!c.findings.running());
     assert_eq!(c.findings.runs[0].report.status, Status::Incomplete);
     c.queue_action(app, QueueAction::Discard);
     assert!(c.local.active.as_ref().unwrap().work.agent_report.is_none());
-    assert_eq!(requests(), before + 2);
+    assert_eq!(requests(), before + 1);
+}
+
+fn cancellation_samples(benchmark: bool) -> usize {
+    if benchmark { 100 } else { 1 }
+}
+
+#[test]
+fn cancellation_distribution_is_opt_in() {
+    assert_eq!(cancellation_samples(false), 1);
+    assert_eq!(cancellation_samples(true), 100);
 }
