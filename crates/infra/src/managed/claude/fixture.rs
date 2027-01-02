@@ -1,5 +1,6 @@
 //! Synthetic protocol exercise only. No registration, installed CLI or credentials.
 mod questions;
+mod writer;
 use crate::{
     Demo,
     managed::{broker::Broker, read_guidance, results::Stream},
