@@ -352,12 +352,94 @@ fn supplied_context_uses_checked_team_policy_and_a_clean_process() {
     fs::write(file, "Check public input").unwrap();
     let prepared = inspect();
     let raw = prepared.launch(good, &change, cwd.path()).unwrap();
-    let reply: Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(reply["type"], "result");
     let mut stream = Stream::new(&approval);
-    stream.response(reply["result"].as_str().unwrap());
+    review_result(&mut stream, &raw);
     let report = stream.finish(true);
     assert_eq!(report.status, Status::Empty);
     assert_eq!(report.covered, approval.patch_paths().collect::<Vec<_>>());
     assert_eq!(fs::read_to_string(cwd.path().join("sent")).unwrap(), "1");
+}
+
+// A Claude JSON invocation yields one result. Only our caller can begin a
+// replacement attempt. Never interpret a model-provided retry as authorization.
+fn review_result(stream: &mut Stream<'_>, raw: &str) {
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+    enum Envelope {
+        Result { is_error: bool, result: String },
+    }
+    match serde_json::from_str(raw) {
+        Ok(Envelope::Result {
+            is_error: false,
+            result,
+        }) => stream.response(&result),
+        Ok(Envelope::Result { is_error: true, .. }) => {
+            stream.invalid("Claude reported failure", "")
+        }
+        Err(_) => stream.invalid("Invalid Claude result", ""),
+    }
+}
+
+#[test]
+fn claude_results_preserve_evidence_across_failed_attempts() {
+    use crate::managed::results::tests::{approval, finding};
+    let approval = approval();
+    let wrap = |text: &str| json!({"type":"result","is_error":false,"result":text}).to_string();
+    let valid = json!({"findings":[finding()],"covered":["lib.rs"]}).to_string();
+    let mut reference = Stream::new(&approval);
+    reference.event(&json!({"type":"text","part":{"text":valid}}).to_string());
+    let reference = reference.finish(true);
+    for (field, value) in [
+        ("path", json!(".env")),
+        ("side", json!("Before")),
+        ("last", json!(4)),
+        ("confidence", json!("sure")),
+        ("blocking", json!(true)),
+    ] {
+        let mut bad = finding();
+        bad[field] = value;
+        let mut stream = Stream::new(&approval);
+        let mixed = json!({"findings":[bad,finding()],"covered":["lib.rs",".env"]});
+        review_result(&mut stream, &wrap(&mixed.to_string()));
+        assert_eq!(stream.report.findings, reference.findings);
+        assert_eq!(stream.report.covered, reference.covered);
+        assert_eq!(stream.report.fragments.len(), 2);
+        stream.retry();
+        review_result(&mut stream, &wrap(&valid));
+        let report = stream.finish(true);
+        assert_eq!(report.status, Status::Complete);
+        assert_eq!(report.findings, reference.findings);
+        assert_eq!(report.fragments[0].attempt, 1);
+        assert_eq!(report.pins, reference.pins);
+    }
+    for raw in [
+        "{".to_string(),
+        json!({"type":"retry"}).to_string(),
+        json!({"type":"result","result":valid}).to_string(),
+        json!({"type":"result","is_error":true,"result":valid}).to_string(),
+        wrap(r#"{"answer":"No issue"}"#),
+        wrap(r#"{"findings":[],"answer":"No issue"}"#),
+    ] {
+        let mut stream = Stream::new(&approval);
+        review_result(&mut stream, &raw);
+        let report = stream.finish(true);
+        assert_eq!(report.status, Status::Incomplete);
+        assert!(report.findings.is_empty());
+    }
+    let mut stream = Stream::new(&approval);
+    review_result(&mut stream, &wrap(r#"{"findings":["#));
+    stream.retry();
+    review_result(&mut stream, &wrap("]}"));
+    let report = stream.finish(true);
+    assert_eq!(report.status, Status::Incomplete);
+    assert_eq!(report.fragments[0].text, r#"{"findings":["#);
+    assert_eq!(report.fragments[1].attempt, 2);
+    let mut stream = Stream::new(&approval);
+    review_result(&mut stream, &wrap(&valid));
+    let report = stream.finish(false);
+    assert_eq!(report.status, Status::Incomplete);
+    assert_eq!(report.findings, reference.findings);
+    let mut stream = Stream::new(&approval);
+    review_result(&mut stream, &wrap(r#"{"findings":[]}"#));
+    assert_eq!(stream.finish(true).status, Status::Empty);
 }
