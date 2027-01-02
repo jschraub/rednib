@@ -47,6 +47,7 @@ pub enum Command {
     Stack,
     PinStack,
     StackOverview,
+    StackDiff,
     ContinueStack,
     StackStep(bool),
     AnalyzeSkills,
@@ -105,6 +106,7 @@ impl Binding {
             | TogglePin
             | PinStack
             | StackOverview
+            | StackDiff
             | ContinueStack
             | Refresh
             | Review(Action::TogglePreview) => "Inbox",
@@ -146,6 +148,7 @@ impl Binding {
             PinStack => "Keep this stack at the top of the inbox. Member pins stay independent.",
             StackStep(_) => "Move one position in the stack. Leave review tabs unchanged.",
             StackOverview => "Inspect stack order, dependencies and saved review progress.",
+            StackDiff => "Read the combined changes from the stack base to its tip.",
             ContinueStack => {
                 "Open the first visible member without a completed review at its current revision."
             }
@@ -309,6 +312,7 @@ impl Binding {
             Command::Stack
             | Command::PinStack
             | Command::StackOverview
+            | Command::StackDiff
             | Command::ContinueStack
                 if membership(app).is_none() =>
             {
@@ -326,7 +330,10 @@ impl Binding {
             Command::StackStep(next) if neighbor(app, next).is_none() => {
                 Some("No adjacent stack member in this view")
             }
-            Command::StackStep(_) if controls.sending() || controls.explorer.preview.is_some() => {
+            Command::StackDiff if pane.is_none() => Some("Open a stack member first"),
+            Command::StackStep(_) | Command::StackDiff
+                if controls.sending() || controls.explorer.preview.is_some() =>
+            {
                 Some("Finish the current operation first")
             }
             Command::AgentQueue(action)
@@ -500,6 +507,7 @@ pub fn bindings(inbox: bool, repositories: bool) -> Vec<Binding> {
     let mut entries = vec![
         (Stack,"Toggle stack navigator","expand collapse files",""),
         (StackOverview,"Stack overview","dependencies progress discussions findings",""),
+        (StackDiff,"Combined stack diff","base tip comparison read only",""),
         (ContinueStack,"Continue stack review","next unfinished resume",""),
         (PinStack,"Pin or unpin stack","group favorite priority",""),
         (StackStep(false),"Previous stack member","parent pull request","{"),
@@ -942,7 +950,12 @@ pub fn neighbor(app: &App, next: bool) -> Option<&rednib_core::Change> {
     })
 }
 
+pub enum StackRequest {
+    Overview,
+    Combined,
+}
 pub struct Controls {
+    pub stack_request: Option<StackRequest>,
     pub stack_expanded: bool,
     pub stack_step: Option<bool>,
     pub skills: Option<crate::skills::Panel>,
@@ -1013,6 +1026,7 @@ impl Default for Controls {
             skills: None,
             stack_expanded: false,
             stack_step: None,
+            stack_request: None,
             feedback: None,
             summary: None,
             board: Default::default(),
@@ -1429,7 +1443,8 @@ impl Controls {
                 self.submitted = Some("toggle stack".into())
             }
             Command::Stack => self.stack_expanded = !self.stack_expanded,
-            Command::StackOverview => self.submitted = Some("stack overview".into()),
+            Command::StackOverview => self.stack_request = Some(StackRequest::Overview),
+            Command::StackDiff => self.stack_request = Some(StackRequest::Combined),
             Command::ContinueStack => self.submitted = Some("continue stack".into()),
             Command::Review(Action::Open)
                 if app.state.review.is_none()

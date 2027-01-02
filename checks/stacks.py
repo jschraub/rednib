@@ -1,4 +1,4 @@
-"""python3 checks/stacks.py BASE_TEST_BINARY HEAD_TEST_BINARY OUT [--fold|--pin|--overview|--continue]"""
+"""python3 checks/stacks.py BASE_TEST_BINARY HEAD_TEST_BINARY OUT [--fold|--pin|--overview|--continue|--combined]"""
 import os
 from pathlib import Path
 import sys
@@ -31,6 +31,26 @@ def capture(binary):
                 view.update(data)
                 return view
             inbox = screen()
+            if "--combined" in sys.argv:
+                data += step(fd, b"\r")
+                data = completed(fd, data, lambda d: b"example.rs" in d)
+                for ch in b"\x10combined stack diff":
+                    data += step(fd, bytes([ch]))
+                after = binary == Path(sys.argv[2])
+                if after:
+                    data += step(fd, b"\r")
+                    def combined(d):
+                        current = Screen()
+                        current.update(d + FRAME)
+                        return "Combined / Read-only" in current.text() and "dddddddd" in current.text()
+                    data = completed(fd, data, combined)
+                    assert host.compares[-1].endswith(base + "..." + "d"*40)
+                view = screen()
+                data += step(fd, b"\x1b")
+                assert "Stack 1/3" in screen().text(), screen().text()
+                os.write(fd, b"q")
+                assert not host.writes
+                return {"combined": view.image()}
             if "--continue" in sys.argv:
                 for ch in b"\x10toggle stack navigator\r":
                     data += step(fd, bytes([ch]))

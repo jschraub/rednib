@@ -1847,7 +1847,13 @@ fn surface(frame: &mut Frame, app: &App, controls: &mut Controls, hits: &mut Hit
         || controls.inbox_label.to_owned(),
         |row| {
             row.number.map_or_else(
-                || safe(&row.project),
+                || {
+                    if controls.explorer.preview.is_some() {
+                        safe(&row.title)
+                    } else {
+                        safe(&row.project)
+                    }
+                },
                 |n| {
                     if let Some(m) = crate::controls::membership(app) {
                         format!("#{n}  Stack {}/{}", m.position, m.size)

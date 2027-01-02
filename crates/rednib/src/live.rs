@@ -1081,12 +1081,6 @@ impl Live {
             }
             return;
         }
-        if action == "stack overview" {
-            c.configuration = Default::default();
-            c.stack_info = Some(self.stack_overview(app, c));
-            c.inspect = true;
-            return;
-        }
         if matches!(action, "toggle stack" | "pin stack") {
             if app.state.review.is_none()
                 && let Some(index) = app.state.index(&app.changes)
@@ -1286,6 +1280,22 @@ impl Live {
         }
         self.render(app);
     }
+    fn combined(&self, app: &App, c: &mut Controls) -> Result<String, &'static str> {
+        let view = app
+            .state
+            .review
+            .as_ref()
+            .ok_or("Open a stack member first")?;
+        let ids = self.stack_view(app, c)?.ids;
+        let rows: Vec<_> = ids
+            .iter()
+            .filter_map(|id| self.pulls.iter().find(|p| p.id == *id))
+            .collect();
+        let stack = rednib_infra::github::stacks::Stack::capture(&rows)
+            .ok_or("Need a complete stack with matching parents / refresh the inbox")?;
+        let current = &app.changes[app.state.index(&app.changes).unwrap()];
+        c.explorer.combined(view, current, stack)
+    }
     fn stack_view(&self, app: &App, c: &Controls) -> Result<StackView, &'static str> {
         let Some(member) = crate::controls::membership(app) else {
             return Err("Select a stacked pull request");
@@ -1449,6 +1459,20 @@ impl Live {
         c.notice = note;
     }
     pub fn after_input(&mut self, app: &mut App, c: &mut Controls) {
+        if let Some(request) = c.stack_request.take() {
+            use crate::controls::StackRequest;
+            match request {
+                StackRequest::Overview => {
+                    c.configuration = Default::default();
+                    c.stack_info = Some(self.stack_overview(app, c));
+                    c.inspect = true;
+                }
+                StackRequest::Combined => {
+                    c.notice = self.combined(app, c).unwrap_or_else(str::to_owned)
+                }
+            }
+            return;
+        }
         if let Some(next) = c.stack_step.take()
             && let Some(destination) = crate::controls::neighbor(app, next)
         {
@@ -2005,6 +2029,12 @@ fn gitlab_inbox_keeps_cached_rows_separate_from_github() {
                 }
                 let body = if request.starts_with("GET /user ") {
                     r#"{"id":7,"login":"sam"}"#
+                } else if request.contains("/stacks/17 ") {
+                    r#"{"id":42,"number":17,"open":true,"base":{"ref":"main"},"pull_requests":[
+                    {"id":31,"number":12,"state":"open","base":{"ref":"main","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":{"id":1}},"head":{"ref":"one","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","repo":{"id":1}}},
+                    {"id":32,"number":13,"state":"open","base":{"ref":"one","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","repo":{"id":1}},"head":{"ref":"two","sha":"cccccccccccccccccccccccccccccccccccccccc","repo":{"id":1}}}]}"#
+                } else if request.contains("/compare/aaaaaaaa") {
+                    r#"{"base_commit":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"merge_base_commit":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"files":[{"filename":"vendor/lib.rs","status":"modified","patch":"@@ -1 +1 @@\n-old\n+new"},{"filename":"main.rs","status":"modified","patch":"@@ -1 +1 @@\n-old\n+new"}]}"#
                 } else if request.contains("/git/trees/aaaaaaaa") {
                     "{}"
                 } else if request.contains("/git/trees/ffffffff") {
@@ -2521,6 +2551,7 @@ esac"#);
         std::thread::yield_now();
     }
     assert!(app.changes[0].excerpt.ends_with(&"a".repeat(40)));
+    check_combined(&mut github, &mut app, &mut c);
     drop(github);
     let args = [
         "open",
@@ -3049,6 +3080,98 @@ fn refresh_during_composition_keeps_the_pinned_view() {
 }
 
 #[cfg(test)]
+fn check_combined(live: &mut Live, app: &mut App, c: &mut Controls) {
+    use crate::controls::Command;
+    live.pulls = [("main", "one", "a", "b"), ("one", "two", "b", "c")]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (target, source, base, head))| Pull {
+            id: 31 + i as u64,
+            number: 12 + i as u64,
+            repo: "team/api".into(),
+            repo_id: 1,
+            target: target.into(),
+            source: source.into(),
+            target_revision: base.repeat(40),
+            revision: head.repeat(40),
+            stack: Some(rednib_core::inbox::Membership {
+                id: 42,
+                number: 17,
+                position: 1 + i as u32,
+                size: 2,
+                base: "main".into(),
+                revision: "a".repeat(40).try_into().unwrap(),
+            }),
+            ..Default::default()
+        })
+        .collect();
+    live.render(app);
+    let original = app.changes[0].clone();
+    let wait = |app: &mut App, c: &mut Controls| {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(note) = c.explorer.poll(app) {
+                break note;
+            }
+            assert!(start.elapsed().as_secs() < 4);
+            std::thread::yield_now();
+        }
+    };
+    let _ = c.invoke(app, Command::StackOverview);
+    live.after_input(app, c);
+    assert!(c.stack_info.is_some());
+    let _ = c.key(app, crossterm::event::KeyCode::Esc.into());
+    let open = |live: &mut Live, app: &mut App, c: &mut Controls| {
+        let _ = c.invoke(app, Command::StackDiff);
+        live.after_input(app, c);
+    };
+    open(live, app, c);
+    assert!(c.notice.contains("Checking stack"), "{}", c.notice);
+    assert!(live.combined(app, c).is_err());
+    let note = wait(app, c);
+    assert!(note.contains("Esc Return"), "{note}");
+    let result = c.local_action(
+        &mut app.changes[0],
+        app.state.review.as_mut().unwrap(),
+        "comment",
+    );
+    assert!(result.unwrap_err().contains("Read-only") && c.local.editor.is_none());
+    assert!(app.changes[0].files[0].lines.is_empty());
+    assert!(!app.changes[0].files[1].lines.is_empty());
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 24)).unwrap();
+    terminal
+        .draw(|f| crate::ui::draw(f, app, c, &mut Default::default()))
+        .unwrap();
+    assert!(
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+            .contains("Combined")
+    );
+    assert!(c.explorer.back(app));
+    assert_eq!(app.changes[0], original);
+    open(live, app, c);
+    app.state.selected = Some(32);
+    assert!(wait(app, c).contains("switching reviews"));
+    app.state.selected = Some(31);
+    live.pulls[1].revision = "f".repeat(40);
+    open(live, app, c);
+    assert!(wait(app, c).contains("diverged"));
+    for p in &mut live.pulls {
+        p.stack.as_mut().unwrap().number = 18;
+    }
+    live.render(app);
+    open(live, app, c);
+    assert!(wait(app, c).contains("Unexpected GitHub"));
+    live.pulls.pop();
+    assert!(live.combined(app, c).is_err());
+}
+
+#[cfg(test)]
 fn check_stack_navigation(live: &mut Live) {
     use crate::controls::Command;
     use ratatui::{Terminal, backend::TestBackend};
@@ -3090,9 +3213,13 @@ fn check_stack_navigation(live: &mut Live) {
             .collect::<String>()
     };
     assert!(draw(&app, &mut c, 120).contains("Stack #17  1/3"));
+    assert!(
+        c.binding(&app, Command::StackDiff)
+            .disabled(&app, &c)
+            .is_some()
+    );
     let _ = c.invoke(&mut app, Command::StackOverview);
-    let overview = c.submitted.take().unwrap();
-    live.action(&overview, &mut app, &mut c);
+    live.after_input(&mut app, &mut c);
     let screen = draw(&app, &mut c, 120);
     assert!(
         screen.contains("Stack overview") && screen.contains("Local progress unavailable"),

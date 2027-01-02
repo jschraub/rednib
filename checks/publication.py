@@ -41,6 +41,10 @@ class Host(BaseHTTPRequestHandler):
             self.reply(dict(base_commit=dict(sha=target), merge_base_commit=dict(sha=base),
                             files=[dict(filename="example.rs", status="modified",
                                         patch=getattr(self.server, "patch", "@@ -1 +1 @@\n-old\n+new"))]))
+        elif self.server.mode == "stack" and path.endswith("/stacks/42"):
+            self.reply(dict(id=130, number=42, open=True, base=dict(ref="main"),
+                            pull_requests=[dict(row, head=dict(row["head"], repo=row["base"]["repo"]))
+                                           for row in reversed(self.server.stack)]))
         elif self.server.mode == "stack" and "/pulls" in path:
             rows = self.server.stack
             if path.endswith("/pulls"):

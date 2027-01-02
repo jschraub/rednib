@@ -36,6 +36,8 @@ Press Enter on a collapsed stack or choose **Continue stack review** to open the
 
 In a diff, **Toggle stack navigator** shows adjacent members above Files. Use `{` and `}` for the previous and next member. These shortcuts stop at gaps in the current inbox. `<` and `>` still switch local review tabs. Each PR keeps its own feedback and verdict.
 
+Choose **Combined stack diff** inside a member to inspect the changes from the stack base to the tip. RedNib checks the complete GitHub stack before and after fetching the diff. All members must be visible, open and linked by matching branches and commits in one repository. If a parent changes, refresh the inbox. Press Esc to return to the member and leave feedback there. The combined comparison is read-only.
+
 Press **Ctrl+P** or click **Commands** at the top right, beside the agent status. Narrow screens show just the clickable shortcut. Type words in any order to search names, descriptions, categories and shortcuts. Use **Tab** and **Shift+Tab** to cycle through matching categories, or click the category beside the search field. **Ctrl+U** clears the search. **Esc** cancels.
 
 Choose **Filter inbox** and enter the search text, or choose **Snooze** and enter the number of minutes. The palette also works inside GitHub discussions and the submission preview. The `:` forms below remain available as shortcuts.
